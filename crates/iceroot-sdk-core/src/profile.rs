@@ -282,6 +282,57 @@ pub struct ChainIdentity {
     pub genesis_hash: Option<String>,
 }
 
+impl ChainIdentity {
+    /// The pinned chain id as a number, if one is pinned. A value that is not a chain id (see
+    /// [`parse_chain_id`]) is refused with [`Error::InvalidProfile`].
+    pub fn pinned_chain_id(&self) -> Result<Option<u64>, Error> {
+        self.chain_id
+            .as_deref()
+            .map(|text| parse_chain_id(text).ok_or(CHAIN_ID_REASON))
+            .transpose()
+            .map_err(|reason| Error::InvalidProfile { reason })
+    }
+
+    /// The pinned genesis hash as 32 bytes, if one is pinned. A value that is not 64 hex digits
+    /// is refused with [`Error::InvalidProfile`].
+    pub fn pinned_genesis_hash(&self) -> Result<Option<[u8; 32]>, Error> {
+        self.genesis_hash
+            .as_deref()
+            .map(|text| parse_genesis_hash(text).ok_or(GENESIS_HASH_REASON))
+            .transpose()
+            .map_err(|reason| Error::InvalidProfile { reason })
+    }
+}
+
+const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1";
+const GENESIS_HASH_REASON: &str = "a genesis hash is 64 hex digits";
+
+/// The chain id in `text`: ASCII digits without a leading zero, from 1 to 2^64 - 1.
+pub fn parse_chain_id(text: &str) -> Option<u64> {
+    if text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok().filter(|id| *id != 0)
+}
+
+/// The genesis hash in `text`: 64 hex digits in either case.
+pub fn parse_genesis_hash(text: &str) -> Option<[u8; 32]> {
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() || pairs.len() != 32 {
+        return None;
+    }
+    let nibble = |byte: u8| {
+        char::from(byte)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let mut hash = [0u8; 32];
+    for (slot, [high, low]) in hash.iter_mut().zip(pairs) {
+        *slot = (nibble(*high)? << 4) | nibble(*low)?;
+    }
+    Some(hash)
+}
+
 /// Where a profile's node API is served.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Endpoints {
@@ -424,6 +475,39 @@ impl Profile {
             self.chain.network_byte = Some(network_byte);
         }
         self
+    }
+
+    /// The same profile with the chain id `chain_id` pinned (see [`parse_chain_id`]), for a
+    /// profile in the IceRoot formats. Anything else is refused with [`Error::InvalidProfile`].
+    pub fn with_chain_id(mut self, chain_id: &str) -> Result<Profile, Error> {
+        self.require_chain_identity()?;
+        let number = parse_chain_id(chain_id).ok_or(Error::InvalidProfile {
+            reason: CHAIN_ID_REASON,
+        })?;
+        self.chain.chain_id = Some(number.to_string());
+        Ok(self)
+    }
+
+    /// The same profile with the genesis hash `genesis_hash` pinned (64 hex digits, in either
+    /// case, kept in lower case), for a profile in the IceRoot formats. Anything else is refused
+    /// with [`Error::InvalidProfile`].
+    pub fn with_genesis_hash(mut self, genesis_hash: &str) -> Result<Profile, Error> {
+        self.require_chain_identity()?;
+        let hash = parse_genesis_hash(genesis_hash).ok_or(Error::InvalidProfile {
+            reason: GENESIS_HASH_REASON,
+        })?;
+        self.chain.genesis_hash = Some(hash.iter().map(|byte| format!("{byte:02x}")).collect());
+        Ok(self)
+    }
+
+    fn require_chain_identity(&self) -> Result<(), Error> {
+        if self.backend == Backend::IceRoot {
+            Ok(())
+        } else {
+            Err(Error::InvalidProfile {
+                reason: "this profile has no chain id or genesis hash",
+            })
+        }
     }
 
     /// The same profile with the network hash `nethash` pinned (64 hex digits, in either case).
@@ -638,6 +722,81 @@ mod tests {
             assert_eq!(Capability::parse(capability.as_str()), Some(capability));
         }
         assert_eq!(Capability::parse("teleport"), None);
+    }
+
+    #[test]
+    fn chain_identity_is_pinned_and_read_back() {
+        let profile = Profile::id_devnet(IdDevnetOptions::default());
+        assert_eq!(profile.chain().pinned_chain_id(), Ok(None));
+        assert_eq!(profile.chain().pinned_genesis_hash(), Ok(None));
+        let hash = "aB".repeat(32);
+        let pinned = profile
+            .with_chain_id("27668")
+            .unwrap()
+            .with_genesis_hash(&hash)
+            .unwrap();
+        assert_eq!(pinned.chain().pinned_chain_id(), Ok(Some(27668)));
+        assert_eq!(pinned.chain().chain_id.as_deref(), Some("27668"));
+        assert_eq!(
+            pinned.chain().genesis_hash.as_deref(),
+            Some("ab".repeat(32).as_str())
+        );
+        assert_eq!(pinned.chain().pinned_genesis_hash(), Ok(Some([0xab; 32])));
+        let largest = Profile::id_devnet(IdDevnetOptions::default())
+            .with_chain_id("18446744073709551615")
+            .unwrap();
+        assert_eq!(largest.chain().pinned_chain_id(), Ok(Some(u64::MAX)));
+    }
+
+    #[test]
+    fn chain_identity_refusals() {
+        let id = || Profile::id_devnet(IdDevnetOptions::default());
+        for text in [
+            "",
+            "0",
+            "007",
+            "+1",
+            "-1",
+            "1.0",
+            "1e3",
+            " 1",
+            "18446744073709551616",
+        ] {
+            assert_eq!(
+                id().with_chain_id(text),
+                Err(Error::InvalidProfile {
+                    reason: CHAIN_ID_REASON
+                }),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "",
+            "12",
+            &"zz".repeat(32),
+            &"ab".repeat(33),
+            &"ab".repeat(31),
+        ] {
+            assert_eq!(
+                id().with_genesis_hash(text),
+                Err(Error::InvalidProfile {
+                    reason: GENESIS_HASH_REASON
+                }),
+                "{text:?}"
+            );
+        }
+        // A profile in today's formats has no such identity.
+        let devnet = Profile::devnet(DevnetOptions::default());
+        assert!(devnet.clone().with_chain_id("27668").is_err());
+        assert!(devnet.with_genesis_hash(&"ab".repeat(32)).is_err());
+        // Values given through the options are read back with the same rules.
+        let loose = Profile::id_devnet(IdDevnetOptions {
+            chain_id: Some("007".to_owned()),
+            genesis_hash: Some("ab".to_owned()),
+            ..IdDevnetOptions::default()
+        });
+        assert!(loose.chain().pinned_chain_id().is_err());
+        assert!(loose.chain().pinned_genesis_hash().is_err());
     }
 
     #[test]

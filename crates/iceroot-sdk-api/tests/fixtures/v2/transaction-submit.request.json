@@ -1,0 +1,14 @@
+{
+  "network_identifier": {
+    "blockchain": "iceroot",
+    "network": "iceroot-devnet"
+  },
+  "transactions": [
+    {
+      "signed_transaction": "0102030405"
+    },
+    {
+      "signed_transaction": "06070809"
+    }
+  ]
+}

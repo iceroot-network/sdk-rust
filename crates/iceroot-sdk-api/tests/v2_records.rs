@@ -1,0 +1,655 @@
+//! The submit, validator, round, name and asset routes of the v2 client against the examples of
+//! the API specification: the request of every route, the reading of every answer, the typed
+//! refusals of a submission, the node's errors, the rate limit and the pin.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use iceroot_sdk_api::Response;
+use iceroot_sdk_api::v2::{
+    Api, Call, ChainPin, Error, ErrorCode, ExcessReason, Hash32, Paging, Refusal, Submission,
+    TransactionIdentifier, Unchecked, ValidatorId, ValidatorStatus,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+const GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
+const VALIDATOR: &str = "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5";
+const POOL_TX: &str = "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378";
+
+fn bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
+    fs::read(path.join(name)).unwrap()
+}
+
+fn value(name: &str) -> Value {
+    serde_json::from_slice(&bytes(name)).unwrap()
+}
+
+fn answer(name: &str) -> Response {
+    Response::new(200, bytes(name))
+}
+
+fn api() -> Api {
+    let pin = ChainPin::new(
+        Some(27668),
+        Some(*Hash32::from_hex(GENESIS).unwrap().as_bytes()),
+    )
+    .unwrap();
+    let relay = Unchecked::new(pin, "iceroot-devnet").unwrap();
+    let configuration = relay
+        .configuration()
+        .decode(&answer("network-configuration.answer.json"))
+        .unwrap();
+    relay.accept(&configuration).unwrap()
+}
+
+fn sends<T>(call: &Call<T>, route: &str, fixture: &str) {
+    let request = call.request();
+    assert_eq!(request.path(), route);
+    let body: Value = serde_json::from_str(request.body().unwrap()).unwrap();
+    assert_eq!(body, value(fixture), "{route}");
+}
+
+fn loses_nothing<T: DeserializeOwned + Serialize>(fixture: &str, read: &T) {
+    assert_eq!(serde_json::to_value(read).unwrap(), value(fixture));
+}
+
+/// An answer of the fixture with `edit` applied to its JSON: a well-formed answer that breaks
+/// one stated rule of the route.
+fn edited(fixture: &str, edit: impl FnOnce(&mut Value)) -> Response {
+    let mut document = value(fixture);
+    edit(&mut document);
+    Response::new(200, document.to_string())
+}
+
+fn node_error<T: std::fmt::Debug>(result: Result<T, Error>) -> iceroot_sdk_api::v2::NodeError {
+    match result {
+        Err(Error::Node(error)) => error,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn bad<T: std::fmt::Debug>(result: Result<T, Error>) {
+    assert!(
+        matches!(result, Err(Error::BadResponse { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn validators_are_listed_and_read_by_name_or_address() {
+    let api = api();
+    let call = api.validator_list(&[ValidatorStatus::Active], Paging::first(), false);
+    sends(&call, "/validator/list", "validator-list.request.json");
+    let page = call.decode(&answer("validator-list.answer.json")).unwrap();
+    loses_nothing("validator-list.answer.json", &page);
+    let validator = &page.validators[0];
+    assert_eq!(validator.name, "exampleval");
+    assert_eq!(validator.ranking.rank, Some(1));
+    assert_eq!(validator.ranking.vote_weight, 250_000_000_000_000_000_000);
+    assert_eq!(validator.status, ValidatorStatus::Active);
+    assert_eq!(page.next_offset, None);
+
+    let all = api.validator_list(&[], Paging::first(), false);
+    let body: Value = serde_json::from_str(all.request().body().unwrap()).unwrap();
+    assert!(body.get("status").is_none() && body.get("include_keys").is_none());
+    assert!(all.decode(&answer("validator-list.answer.json")).is_ok());
+
+    let by_name = ValidatorId::Name("exampleval".into());
+    let call = api.validator(&by_name, false).unwrap();
+    sends(&call, "/validator", "validator.request.json");
+    let one = call.decode(&answer("validator.answer.json")).unwrap();
+    loses_nothing("validator.answer.json", &one);
+    assert_eq!(one.validator, *validator);
+
+    // By address, written in capitals; the request carries lower case.
+    let by_address = ValidatorId::Address(VALIDATOR.to_ascii_uppercase());
+    let call = api.validator(&by_address, false).unwrap();
+    let body: Value = serde_json::from_str(call.request().body().unwrap()).unwrap();
+    assert_eq!(
+        body["validator_identifier"],
+        json!({ "address": VALIDATOR })
+    );
+    assert!(call.decode(&answer("validator.answer.json")).is_ok());
+
+    // With keys: the keys, the pending consensus key and the terms are kept.
+    let call = api.validator(&by_name, true).unwrap();
+    let body: Value = serde_json::from_str(call.request().body().unwrap()).unwrap();
+    assert_eq!(body["include_keys"], json!(true));
+    let full = call.decode(&answer("validator.full.answer.json")).unwrap();
+    loses_nothing("validator.full.answer.json", &full);
+    let keys = &full.validator.keys;
+    assert_eq!(
+        keys.pending_consensus.as_ref().unwrap().active_from_round,
+        Some(3)
+    );
+    assert_eq!(
+        full.validator.terms.as_ref().unwrap().share_basis_points,
+        2500
+    );
+    // Keys were asked for and the relay left them out: not the answer asked for.
+    bad(api
+        .validator(&by_name, true)
+        .unwrap()
+        .decode(&answer("validator.answer.json")));
+}
+
+#[test]
+fn a_validator_answer_must_be_the_one_asked_for() {
+    let api = api();
+    // The relay answers another validator than the one named.
+    let other = ValidatorId::Name("someoneelse".into());
+    bad(api
+        .validator(&other, false)
+        .unwrap()
+        .decode(&answer("validator.answer.json")));
+    // A status the request did not ask for.
+    let call = api.validator_list(
+        &[ValidatorStatus::ResignedPermanent],
+        Paging::first(),
+        false,
+    );
+    bad(call.decode(&answer("validator-list.answer.json")));
+    // An address of another network prefix.
+    let foreign = edited("validator.answer.json", |document| {
+        document["validator"]["address"] = json!(VALIDATOR.replacen("tice", "ice", 1));
+    });
+    bad(api
+        .validator(&ValidatorId::Name("exampleval".into()), false)
+        .unwrap()
+        .decode(&foreign));
+    // The arguments are the route's: names are 1 to 20 lowercase letters.
+    for name in ["", "Upper", "digits1", &"a".repeat(21)] {
+        assert!(
+            api.validator(&ValidatorId::Name(name.into()), false)
+                .is_err()
+        );
+    }
+    assert!(
+        api.validator(&ValidatorId::Address("not-an-address".into()), false)
+            .is_err()
+    );
+}
+
+#[test]
+fn voters_page_by_weight() {
+    let api = api();
+    let id = ValidatorId::Name("exampleval".into());
+    let call = api.validator_voters(&id, Paging::first()).unwrap();
+    sends(&call, "/validator/voters", "validator-voters.request.json");
+    let page = call
+        .decode(&answer("validator-voters.answer.json"))
+        .unwrap();
+    loses_nothing("validator-voters.answer.json", &page);
+    assert_eq!(page.total_count, 2);
+    assert!(page.voters[0].weight > page.voters[1].weight && page.voters.iter().all(|v| v.counts));
+    // A page that is not in the order of the specification (weight descending).
+    let reversed = edited("validator-voters.answer.json", |document| {
+        document["voters"].as_array_mut().unwrap().reverse();
+    });
+    bad(api
+        .validator_voters(&id, Paging::first())
+        .unwrap()
+        .decode(&reversed));
+    // Paging follows the rules: a second page says where the first ended.
+    let second = Paging::new(1, 1).unwrap();
+    let more = edited("validator-voters.answer.json", |document| {
+        document["voters"].as_array_mut().unwrap().remove(0);
+    });
+    assert!(
+        api.validator_voters(&id, second)
+            .unwrap()
+            .decode(&more)
+            .is_ok()
+    );
+    let first_of_two = Paging::new(0, 1).unwrap();
+    bad(api
+        .validator_voters(&id, first_of_two)
+        .unwrap()
+        .decode(&answer("validator-voters.answer.json")));
+    let error = node_error(api.validator_voters(&id, Paging::first()).unwrap().decode(
+        &Response::new(404, bytes("error-validator-not-found.answer.json")),
+    ));
+    assert_eq!(
+        (error.code, error.retriable),
+        (ErrorCode::ValidatorNotFound, false)
+    );
+}
+
+#[test]
+fn the_round_is_the_one_the_relay_holds() {
+    let api = api();
+    let call = api.round_validators(None).unwrap();
+    sends(&call, "/round/validators", "round-validators.request.json");
+    let round = call
+        .decode(&answer("round-validators.answer.json"))
+        .unwrap();
+    loses_nothing("round-validators.answer.json", &round);
+    assert_eq!((round.round, round.first_height, round.seats), (2, 2, 1));
+    assert_eq!(round.validators[0].blocks_produced, 1);
+
+    let asked = api.round_validators(Some(2)).unwrap();
+    let body: Value = serde_json::from_str(asked.request().body().unwrap()).unwrap();
+    assert_eq!(body["round"], json!(2));
+    assert!(
+        asked
+            .decode(&answer("round-validators.answer.json"))
+            .is_ok()
+    );
+    // Another round than the one asked for.
+    bad(api
+        .round_validators(Some(3))
+        .unwrap()
+        .decode(&answer("round-validators.answer.json")));
+    // A round the relay does not hold names the current one.
+    let error = node_error(
+        api.round_validators(Some(1))
+            .unwrap()
+            .decode(&Response::new(
+                404,
+                bytes("error-round-not-found.answer.json"),
+            )),
+    );
+    assert_eq!(
+        (error.code, error.current_round),
+        (ErrorCode::RoundNotFound, Some(2))
+    );
+    assert!(api.round_validators(Some(0)).is_err());
+    // More seated validators than seats.
+    let crowded = edited("round-validators.answer.json", |document| {
+        document["seats"] = json!(0);
+    });
+    bad(api.round_validators(None).unwrap().decode(&crowded));
+}
+
+#[test]
+fn names_are_read_and_their_refusals_are_typed() {
+    let api = api();
+    let call = api.name("exampleval").unwrap();
+    sends(&call, "/name", "name.request.json");
+    let found = call.decode(&answer("name.answer.json")).unwrap();
+    loses_nothing("name.answer.json", &found);
+    assert!(found.name.validator && found.name.registration_height == 1);
+    assert_eq!(
+        (found.name.transfer_count, found.name.last_claim_height),
+        (0, 0)
+    );
+    // The relay answers another name than the one asked for.
+    bad(api
+        .name("another")
+        .unwrap()
+        .decode(&answer("name.answer.json")));
+    // The name rule is checked before anything is sent.
+    for name in ["", "Exampleval", "example1", &"a".repeat(21)] {
+        assert!(api.name(name).is_err(), "{name:?}");
+    }
+    let missing = node_error(api.name("unheldname").unwrap().decode(&Response::new(
+        404,
+        bytes("error-name-not-found.answer.json"),
+    )));
+    assert_eq!(missing.code, ErrorCode::NameNotFound);
+    let refused = node_error(
+        api.name("exampleval")
+            .unwrap()
+            .decode(&Response::new(400, bytes("error-bad-name.answer.json"))),
+    );
+    assert_eq!(
+        (
+            refused.code,
+            refused.refusal.as_deref(),
+            refused.field.as_deref()
+        ),
+        (ErrorCode::InvalidRequest, Some("bad_name"), Some("name"))
+    );
+}
+
+#[test]
+fn assets_are_read_with_their_counters() {
+    let api = api();
+    let root = Hash32::from_bytes([0; 32]);
+    let call = api.asset(root);
+    sends(&call, "/asset", "asset.request.json");
+    let one = call.decode(&answer("asset.answer.json")).unwrap();
+    loses_nothing("asset.answer.json", &one);
+    assert_eq!(one.asset.currency.symbol, "ROOT");
+    assert_eq!(one.asset.counters.hosted, one.asset.supply);
+    assert_eq!(
+        one.asset.root.unwrap().block_rewards,
+        1_800_000_000_000_000_000
+    );
+
+    let list = api.asset_list(Paging::first());
+    sends(&list, "/asset/list", "asset-list.request.json");
+    let page = list.decode(&answer("asset-list.answer.json")).unwrap();
+    loses_nothing("asset-list.answer.json", &page);
+    assert_eq!(page.total_count, 1);
+
+    // The asset answered is the one asked for.
+    bad(api
+        .asset(Hash32::from_bytes([1; 32]))
+        .decode(&answer("asset.answer.json")));
+    // The counters hold hosted = issued - burned - migrated_out; ROOT never exits.
+    let off_by_one = edited("asset.answer.json", |document| {
+        document["asset"]["counters"]["burned"] = json!("1");
+    });
+    bad(api.asset(root).decode(&off_by_one));
+    let exits = edited("asset.answer.json", |document| {
+        document["asset"]["counters"]["migrated_out"] = json!("1");
+        document["asset"]["counters"]["hosted"] = json!("100000000800000000000000000");
+        document["asset"]["supply"] = json!("100000000800000000000000000");
+    });
+    bad(api.asset(root).decode(&exits));
+    let missing = node_error(
+        api.asset(Hash32::from_bytes([1; 32]))
+            .decode(&Response::new(
+                404,
+                bytes("error-asset-not-found.answer.json"),
+            )),
+    );
+    assert_eq!(missing.code, ErrorCode::AssetNotFound);
+}
+
+#[test]
+fn every_record_route_holds_the_relay_to_the_pinned_chain() {
+    let api = api();
+    // A well-formed answer of another chain: stamped with a genesis block of another hash.
+    let other = "5c97".repeat(16);
+    let stamp = |document: &mut Value| {
+        document["block_identifier"] = json!({ "index": 1, "hash": other });
+    };
+    let id = ValidatorId::Name("exampleval".into());
+    let wrong = |result: Result<(), Error>| assert!(matches!(result, Err(Error::WrongChain(_))));
+    wrong(
+        api.validator_list(&[], Paging::first(), false)
+            .decode(&edited("validator-list.answer.json", stamp))
+            .map(drop),
+    );
+    wrong(
+        api.validator(&id, false)
+            .unwrap()
+            .decode(&edited("validator.answer.json", stamp))
+            .map(drop),
+    );
+    wrong(
+        api.validator_voters(&id, Paging::first())
+            .unwrap()
+            .decode(&edited("validator-voters.answer.json", stamp))
+            .map(drop),
+    );
+    wrong(
+        api.round_validators(None)
+            .unwrap()
+            .decode(&edited("round-validators.answer.json", stamp))
+            .map(drop),
+    );
+    wrong(
+        api.name("exampleval")
+            .unwrap()
+            .decode(&edited("name.answer.json", stamp))
+            .map(drop),
+    );
+    wrong(
+        api.asset_list(Paging::first())
+            .decode(&edited("asset-list.answer.json", stamp))
+            .map(drop),
+    );
+    wrong(
+        api.asset(Hash32::from_bytes([0; 32]))
+            .decode(&edited("asset.answer.json", stamp))
+            .map(drop),
+    );
+    // A route answered before the relay's configuration was checked has no decoder: the only
+    // request of an unchecked relay is its configuration, and a client made from the
+    // configuration of another chain is refused.
+    let relay = Unchecked::new(*api.pin(), "iceroot-devnet").unwrap();
+    let foreign: iceroot_sdk_api::v2::Configuration =
+        serde_json::from_slice(&bytes("network-configuration.other-genesis.answer.json")).unwrap();
+    assert!(matches!(relay.accept(&foreign), Err(Error::WrongChain(_))));
+}
+
+#[test]
+fn rate_limits_and_errors_of_every_new_route_are_values() {
+    let api = api();
+    let limited = Response::new(429, bytes("rate-limited.answer.json"));
+    let expected = Error::RateLimited {
+        retry_after: Some(Duration::from_secs(60)),
+    };
+    let id = ValidatorId::Name("exampleval".into());
+    let submission = [Submission::signed(&[1, 2, 3]).unwrap()];
+    assert_eq!(
+        api.submit(&submission)
+            .unwrap()
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        api.validator_list(&[], Paging::first(), false)
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        api.validator(&id, false)
+            .unwrap()
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        api.validator_voters(&id, Paging::first())
+            .unwrap()
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        api.round_validators(None)
+            .unwrap()
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        api.name("exampleval")
+            .unwrap()
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        api.asset_list(Paging::first())
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        api.asset(Hash32::from_bytes([0; 32]))
+            .decode(&limited)
+            .unwrap_err(),
+        expected
+    );
+    assert!(expected.is_retryable());
+}
+
+fn tx(text: &str) -> TransactionIdentifier {
+    TransactionIdentifier {
+        hash: Hash32::from_hex(&text.repeat(64 / text.len())).unwrap(),
+    }
+}
+
+fn thirteen() -> Vec<Submission> {
+    (0u8..13)
+        .map(|n| Submission::signed(&[n, 1, 2]).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_submission_is_built_and_its_verdict_is_read() {
+    let api = api();
+    let pair = [
+        Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
+        Submission::signed(&[6, 7, 8, 9]).unwrap(),
+    ];
+    let call = api.submit(&pair).unwrap();
+    sends(
+        &call,
+        "/transaction/submit",
+        "transaction-submit.request.json",
+    );
+
+    // The specification's example: one accepted, one duplicate refused.
+    let verdict = call
+        .decode(&answer("transaction-submit.answer.json"))
+        .unwrap();
+    loses_nothing("transaction-submit.answer.json", &verdict);
+    let pooled = TransactionIdentifier {
+        hash: Hash32::from_hex(POOL_TX).unwrap(),
+    };
+    assert!(verdict.any_accepted() && verdict.is_accepted(&pooled));
+    assert_eq!(verdict.broadcast, verdict.accepted);
+    assert_eq!(verdict.refusal_at(1), Some(Refusal::AlreadyInPool));
+    assert_eq!(verdict.refusal_at(0), None);
+    // The typed form is passed as an object, untouched.
+    let typed = Submission::typed(json!({ "format": 1 })).unwrap();
+    let call = api.submit(&[typed]).unwrap();
+    let body: Value = serde_json::from_str(call.request().body().unwrap()).unwrap();
+    assert_eq!(
+        body["transactions"],
+        json!([{ "transaction": { "format": 1 } }])
+    );
+}
+
+#[test]
+fn every_refusal_the_specification_lists_is_a_typed_value() {
+    let api = api();
+    let call = api.submit(&thirteen()).unwrap();
+    let verdict = call
+        .decode(&answer("transaction-submit.refusals.answer.json"))
+        .unwrap();
+    loses_nothing("transaction-submit.refusals.answer.json", &verdict);
+    // The eight pool refusals inside `invalid`, in the order of the specification's table.
+    let listed = [
+        (Refusal::AlreadyInPool, "already_in_pool", false),
+        (Refusal::AlreadyConfirmed, "already_confirmed", false),
+        (Refusal::ValidatorOffline, "validator_offline", false),
+        (Refusal::HolderPending, "holder_pending", false),
+        (Refusal::ClaimPending, "claim_pending", false),
+        (Refusal::PoolDisabled, "pool_disabled", false),
+        (Refusal::VerifierUnavailable, "verifier_unavailable", true),
+        (Refusal::ViewUnavailable, "view_unavailable", true),
+    ];
+    for (offset, (refusal, code, again)) in listed.iter().enumerate() {
+        let index = u32::try_from(offset + 1).unwrap();
+        let got = verdict.refusal_at(index).unwrap();
+        assert_eq!(&got, refusal, "{code}");
+        assert_eq!(got.code(), *code);
+        assert_eq!(Refusal::from_code(code), *refusal);
+        assert_eq!(got.send_again_later(), *again, "{code}");
+        // The error inside is code 3000, never a retriable one.
+        let error = &verdict.invalid[offset].error;
+        assert_eq!(
+            (error.code, error.message.as_str(), error.retriable),
+            (3000, "transaction_refused", false)
+        );
+    }
+    // The rules of the transaction keep the node's own code.
+    assert_eq!(
+        verdict.refusal_at(9),
+        Some(Refusal::Rule("bad_nonce".into()))
+    );
+    assert_eq!(
+        verdict.refusal_at(10),
+        Some(Refusal::Rule("fee_too_low".into()))
+    );
+    assert!(!verdict.refusal_at(9).unwrap().send_again_later());
+    // The two reasons of `excess`; both say to try again later.
+    assert_eq!(
+        verdict.excess_reason(&tx("d1")),
+        Some(ExcessReason::PoolFull)
+    );
+    assert_eq!(
+        verdict.excess_reason(&tx("d2")),
+        Some(ExcessReason::SenderPoolLimit)
+    );
+    assert_eq!(verdict.excess_reason(&tx("ee")), None);
+}
+
+#[test]
+fn http_status_and_the_answer_must_agree() {
+    let api = api();
+    // 422: none was accepted.
+    let none = Response::new(422, bytes("transaction-submit.none-accepted.answer.json"));
+    let verdict = api.submit(&thirteen()).unwrap().decode(&none).unwrap();
+    assert!(!verdict.any_accepted());
+    loses_nothing("transaction-submit.none-accepted.answer.json", &verdict);
+    assert_eq!(verdict.refusal_at(0), Some(Refusal::AlreadyConfirmed));
+    // A 200 with nothing accepted, and a 422 with something accepted, break that rule.
+    let wrong_ok = Response::new(200, bytes("transaction-submit.none-accepted.answer.json"));
+    bad(api.submit(&thirteen()).unwrap().decode(&wrong_ok));
+    let wrong_unprocessable = Response::new(422, bytes("transaction-submit.answer.json"));
+    bad(api
+        .submit(&thirteen())
+        .unwrap()
+        .decode(&wrong_unprocessable));
+    // An index the request did not have (the example refuses the second of two).
+    let one = [Submission::signed(&[1]).unwrap()];
+    bad(api
+        .submit(&one)
+        .unwrap()
+        .decode(&answer("transaction-submit.answer.json")));
+    // More verdicts than submissions.
+    bad(api
+        .submit(&one)
+        .unwrap()
+        .decode(&answer("transaction-submit.refusals.answer.json")));
+    // A pool reason in the wrong list, and a broadcast of what was not accepted.
+    let reason_in_invalid = edited("transaction-submit.answer.json", |document| {
+        document["invalid"][0]["error"]["details"]["refusal"] = json!("pool_full");
+    });
+    bad(api.submit(&thirteen()).unwrap().decode(&reason_in_invalid));
+    let ghost = edited("transaction-submit.answer.json", |document| {
+        document["broadcast"] = json!([{ "hash": "cc".repeat(32) }]);
+    });
+    bad(api.submit(&thirteen()).unwrap().decode(&ghost));
+}
+
+#[test]
+fn a_node_that_is_behind_refuses_the_whole_request() {
+    let api = api();
+    let behind = Response::new(503, bytes("error-node-syncing.answer.json"));
+    let error = node_error(api.submit(&thirteen()).unwrap().decode(&behind));
+    assert_eq!(
+        (error.code, error.retriable),
+        (ErrorCode::NodeSyncing, true)
+    );
+    assert!(Error::Node(error).is_retryable());
+    let unavailable = json!({ "code": 6001, "message": "unavailable", "retriable": true });
+    let error = node_error(
+        api.submit(&thirteen())
+            .unwrap()
+            .decode(&Response::new(503, unavailable.to_string())),
+    );
+    assert_eq!(error.code, ErrorCode::Unavailable);
+}
+
+#[test]
+fn the_limits_of_a_submission_are_the_specifications() {
+    let api = api();
+    assert!(api.submit(&[]).is_err());
+    let one = Submission::signed(&[1]).unwrap();
+    assert!(api.submit(&vec![one.clone(); 40]).is_ok());
+    assert!(api.submit(&vec![one.clone(); 41]).is_err());
+    assert!(Submission::signed(&[]).is_err());
+    assert!(Submission::typed(json!([1])).is_err());
+}

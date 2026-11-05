@@ -1,0 +1,8 @@
+{
+  "code": 2005,
+  "message": "round_not_found",
+  "retriable": false,
+  "details": {
+    "current_round": 2
+  }
+}

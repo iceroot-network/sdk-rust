@@ -112,6 +112,7 @@ impl ApiError {
         }
     }
 
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
     pub(crate) fn invalid(reason: impl Into<String>) -> Self {
         ApiError::InvalidRequest {
             reason: reason.into(),

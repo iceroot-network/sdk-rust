@@ -39,10 +39,10 @@ iceroot-keystore = { path = "crates/iceroot-keystore" }
 iceroot-sdk-id = { path = "crates/iceroot-sdk-id" }
 iceroot-sdk-legacy = { path = "crates/iceroot-sdk-legacy" }
 
-# Heartwood Core's byte-exact layer: keys, addresses, signatures, the transaction codec, the
-# milestone rules, the fee floor and the message signing domain, at its tagged release. No feature
-# is enabled here; tools/check-deps.sh keeps it that way. The consensus crates of heartwood-core
-# are never dependencies of the SDK.
+# Heartwood Core's byte-exact layer of the last classical release (the tag `crypto-v0.1.0`): the
+# keys, Base58Check addresses and BIP340 signatures of the Solar ownership proofs. Only the legacy
+# proof package (`iceroot-sdk-legacy`) depends on it. No feature is enabled here; tools/check-deps.sh
+# keeps it that way. The consensus crates of heartwood-core are never dependencies of the SDK.
 heartwood-crypto = { git = "https://github.com/iceroot-network/heartwood-core.git", tag = "crypto-v0.1.0" }
 
 # The post-quantum formats of Heartwood Core (ML-DSA-65 keys, Bech32m addresses, the signing
@@ -52,11 +52,6 @@ heartwood-crypto = { git = "https://github.com/iceroot-network/heartwood-core.gi
 # signatures, which heartwood-crypto does not re-export. No feature is enabled here.
 heartwood-crypto-id = { package = "heartwood-crypto", git = "https://github.com/iceroot-network/heartwood-core.git", tag = "crypto-id-v1" }
 heartwood-primitives-id = { package = "heartwood-primitives", git = "https://github.com/iceroot-network/heartwood-core.git", tag = "crypto-id-v1" }
-
-# The same exact version as heartwood-crypto's own pin. The SDK uses it directly for one operation
-# only, the scalar addition of the hardened BIP32 step; every key, address and signature still
-# comes from heartwood-crypto.
-secp256k1 = { version = "=0.33.1", default-features = false, features = ["std"] }
 
 # Recovery phrases and wallet derivation: SHA-256 and SHA-512 (digest 0.11, as heartwood-crypto),
 # HMAC-SHA512, PBKDF2 and the NFKD normalisation BIP39 requires. The normaliser is ICU4X's, with its

@@ -32,6 +32,7 @@
 //! them.
 
 pub mod api;
+pub mod digest;
 pub mod error;
 #[cfg(feature = "id")]
 pub mod id;

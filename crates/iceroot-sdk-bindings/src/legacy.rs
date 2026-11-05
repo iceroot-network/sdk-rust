@@ -160,6 +160,14 @@ pub fn ownership_call(operation: &str, first: &str, second: &str, now_ms: f64) -
     }
 }
 
+/// The auxiliary randomness of a test signature: exactly 32 bytes.
+#[cfg(feature = "fixed-aux")]
+pub fn fixed_aux(aux: &[u8]) -> Result<Aux> {
+    <[u8; 32]>::try_from(aux)
+        .map(Aux::fixed)
+        .map_err(|_| BindingError::argument("the auxiliary bytes must be 32 bytes"))
+}
+
 fn problem(problem: ProofProblem) -> BindingError {
     BindingError::from(Error::InvalidProof { problem })
 }

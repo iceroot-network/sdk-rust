@@ -6,23 +6,26 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::id::IdState;
+
 /// An isolated set of opaque keys. Calls must be serialized by the host.
 #[derive(Default)]
 pub struct Session {
     keys: BTreeMap<u32, Box<Key>>,
     next: u32,
+    ids: IdState,
 }
 
-fn field<'a>(v: &'a Value, name: &str) -> Result<&'a Value> {
+pub(crate) fn field<'a>(v: &'a Value, name: &str) -> Result<&'a Value> {
     v.get(name)
         .ok_or_else(|| BindingError::argument(format!("missing {name}")))
 }
-fn text<'a>(v: &'a Value, name: &str) -> Result<&'a str> {
+pub(crate) fn text<'a>(v: &'a Value, name: &str) -> Result<&'a str> {
     field(v, name)?
         .as_str()
         .ok_or_else(|| BindingError::argument(format!("{name} must be text")))
 }
-fn number(v: &Value, name: &str) -> Result<u32> {
+pub(crate) fn number(v: &Value, name: &str) -> Result<u32> {
     field(v, name)?
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
@@ -35,23 +38,23 @@ fn optional_number(v: &Value, name: &str) -> Result<Option<u32>> {
         Some(_) => number(v, name).map(Some),
     }
 }
-fn bytes(v: &Value, name: &str) -> Result<Vec<u8>> {
+pub(crate) fn bytes(v: &Value, name: &str) -> Result<Vec<u8>> {
     hex::decode(text(v, name)?).map_err(|_| BindingError::argument(format!("{name} must be hex")))
 }
-fn secret_bytes(v: &Value, name: &str) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn secret_bytes(v: &Value, name: &str) -> Result<Zeroizing<Vec<u8>>> {
     bytes(v, name).map(Zeroizing::new)
 }
-fn raw(v: &Value, name: &str) -> Result<String> {
+pub(crate) fn raw(v: &Value, name: &str) -> Result<String> {
     Ok(field(v, name)?.to_string())
 }
 /// A wait in whole milliseconds.
 fn milliseconds(wait: Duration) -> u64 {
     u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
 }
-fn parsed(s: String) -> Result<Value> {
+pub(crate) fn parsed(s: String) -> Result<Value> {
     serde_json::from_str(&s).map_err(|_| BindingError::argument("invalid JSON response"))
 }
-fn profile(v: &Value) -> Result<Profile> {
+pub(crate) fn profile(v: &Value) -> Result<Profile> {
     b::profile::from_json(&raw(v, "profile")?)
 }
 fn wipe(v: &mut Value) {
@@ -450,6 +453,7 @@ impl Session {
                     parsed(plan.finish()?)
                 }
             }
+            op if op.starts_with("id") => self.ids.call(op, v),
             _ => Err(BindingError::argument("unknown operation")),
         }
     }

@@ -7,8 +7,13 @@
 
 mod abi;
 mod dispatch;
+mod id;
 pub use dispatch::Session;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests_id;

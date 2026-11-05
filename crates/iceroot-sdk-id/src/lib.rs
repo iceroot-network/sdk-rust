@@ -17,6 +17,9 @@
 //!   transaction ([`IdTransaction`]).
 //! - [`names`]: [`NameRules`], the rules a new name must meet, and [`NameAuthorization`], the
 //!   holder's signed permission for a name claim.
+//! - [`message`] and [`signin`]: message signatures (ML-DSA-65 over the off-chain message tag, the
+//!   chain id and the genesis hash), the plain path that refuses sign-in text, and the sign-in
+//!   message of version 2 with its checked signing path and the server's verification.
 //! - [`ceremony`]: [`IdCeremony`], the context of the signatures inside the genesis block.
 //! - [`chain`]: [`IdChain`], the network description bound to an ID profile: chain id, genesis
 //!   hash, address prefix, and the signing scope.
@@ -57,8 +60,10 @@ pub mod derive;
 pub mod error;
 pub mod fee;
 pub mod key;
+pub mod message;
 pub mod names;
 pub mod relay;
+pub mod signin;
 pub mod wire;
 
 pub use crate::account::IdAccount;

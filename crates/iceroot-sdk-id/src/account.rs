@@ -2,11 +2,11 @@
 
 use std::fmt;
 
-use heartwood_primitives_id::{Address, Hrp};
 use iceroot_sdk_core::derivation::DerivationPath;
-use iceroot_sdk_core::profile::{Capability, KeyScheme, Profile};
+use iceroot_sdk_core::profile::{Capability, Hrp, KeyScheme, Profile};
 use iceroot_sdk_core::{AccountOptions, Mnemonic};
 
+use crate::address::IdAddress;
 use crate::derive;
 use crate::error::Error;
 use crate::key::MlDsaKey;
@@ -67,7 +67,7 @@ impl IdAccount {
     }
 
     /// The account's address.
-    pub fn address(&self) -> Address {
+    pub fn address(&self) -> IdAddress {
         self.key.address()
     }
 

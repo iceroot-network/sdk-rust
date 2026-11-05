@@ -1,6 +1,6 @@
 [package]
 name = "iceroot-sdk-id"
-description = "The IceRoot SDK for the network's own chain: ML-DSA-65 accounts from recovery phrases, validator keys from seeds, and signing"
+description = "The IceRoot SDK for the network's own chain: ML-DSA-65 accounts and signing, Bech32m addresses, ROOT amounts and the chain identity"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -18,6 +18,7 @@ use heartwood_primitives_id::signing::{
     AnySecretKey, ChainIdentity, SigningContext, SigningScope, offchain_message,
 };
 use heartwood_primitives_id::{AnyPublicKey, AnySignature, MlDsaSeed, SchemeId};
+use iceroot_sdk_core::profile::Hrp as SdkHrp;
 use iceroot_sdk_id::{Error, MlDsaKey};
 use zeroize::Zeroizing;
 
@@ -66,8 +67,8 @@ fn a_seed_makes_one_key_and_one_address() {
         "a node id is not the key id"
     );
     // The address is the key's Bech32m text with the network's prefix.
-    assert!(first.address().to_text(Hrp::Tice).starts_with("tice1"));
-    assert!(first.address().to_text(Hrp::Ice).starts_with("ice1"));
+    assert!(first.address().to_text(SdkHrp::Tice).starts_with("tice1"));
+    assert!(first.address().to_text(SdkHrp::Ice).starts_with("ice1"));
 }
 
 #[test]

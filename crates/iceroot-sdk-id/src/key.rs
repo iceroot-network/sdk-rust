@@ -7,9 +7,10 @@ use heartwood_crypto_id::transactions::signer::sign_entry;
 use heartwood_primitives_id::errors::SigError;
 use heartwood_primitives_id::keyid::node_id;
 use heartwood_primitives_id::signing::{self, AnySecretKey, SigningMessage, SigningScope};
-use heartwood_primitives_id::{Address, AnyPublicKey, AnySignature, KeyId, MlDsaSeed};
+use heartwood_primitives_id::{AnyPublicKey, AnySignature, KeyId, MlDsaSeed};
 use zeroize::Zeroizing;
 
+use crate::address::IdAddress;
 use crate::error::Error;
 
 /// The length of an ML-DSA-65 key generation seed.
@@ -66,8 +67,8 @@ impl MlDsaKey {
     }
 
     /// The address of this key used as an account key.
-    pub fn address(&self) -> Address {
-        Address::from_public_key(&self.public_key)
+    pub fn address(&self) -> IdAddress {
+        IdAddress::from_public_key(&self.public_key)
     }
 
     /// A signature of `message` by this key: hedged, and checked by the verifier before it is

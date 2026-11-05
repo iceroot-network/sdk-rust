@@ -8,6 +8,11 @@
 //! - [`key`]: [`MlDsaKey`], a seed with its public key, key id, node id and address, which signs
 //!   messages and transaction witnesses through Heartwood Core.
 //! - [`account`]: [`IdAccount`], the key at `m/44'/coin'/account'/0'/index'` of a recovery phrase.
+//! - [`address`]: [`IdAddress`], an account address and its Bech32m text (`tice` or `ice`).
+//! - [`amount`]: ROOT amounts, 128 bits at 18 decimals, in display text and in the base-unit
+//!   text of the wire.
+//! - [`chain`]: [`IdChain`], the network description bound to an ID profile: chain id, genesis
+//!   hash, address prefix, and the signing scope.
 //!
 //! Heartwood Core makes every public key, address, key id and signature; this crate adds the
 //! derivation, which Heartwood does not have, and the wiping of secrets. A validator's consensus
@@ -30,10 +35,15 @@
 )]
 
 pub mod account;
+pub mod address;
+pub mod amount;
+pub mod chain;
 pub mod derive;
 pub mod error;
 pub mod key;
 
 pub use crate::account::IdAccount;
-pub use crate::error::Error;
+pub use crate::address::IdAddress;
+pub use crate::chain::IdChain;
+pub use crate::error::{ChainProblem, Error};
 pub use crate::key::MlDsaKey;

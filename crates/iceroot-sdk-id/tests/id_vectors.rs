@@ -29,7 +29,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The classes of the manifest's `operations` table that have a copy here, with their record
 /// counts as the manifest states them.
-const COPIED: &[(&str, usize)] = &[("I01", 136)];
+const COPIED: &[(&str, usize)] = &[("I01", 136), ("I14", 69)];
 
 #[test]
 fn the_manifest_and_every_copied_file_agree() {
@@ -107,8 +107,8 @@ fn the_copy_is_listed_in_the_directory_manifest() {
             checked += 1;
         }
     }
-    // The manifest, the README, one class file, and the phrase and seeds of the fixture.
-    assert_eq!(checked, 5);
+    // The manifest, the README, two class files, and the phrase and seeds of the fixture.
+    assert_eq!(checked, 6);
 }
 
 fn hrp_of(prefix: &str) -> Hrp {
@@ -139,7 +139,10 @@ fn i01_address_from_key_through_the_sdk_key_type() {
                 let seed = hex::decode(seed_of_label(label)).unwrap();
                 let key = MlDsaKey::from_seed_bytes(&seed).unwrap();
                 assert_eq!(key.public_key(), &public_key, "{label}");
-                assert_eq!(key.address(), Address::from_public_key(&public_key));
+                assert_eq!(
+                    key.address().to_wire(),
+                    Address::from_public_key(&public_key)
+                );
                 assert_eq!(hex::encode(key.node_id()), text(output, "node_id"));
                 with_secret += 1;
                 key.key_id()

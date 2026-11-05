@@ -97,7 +97,7 @@ The transfer follows the [crate documentation example](crates/iceroot-sdk/src/li
 | [`iceroot-sdk-ffi`](crates/iceroot-sdk-ffi/README.md) | WebAssembly exports embedded by the Go SDK using wazero. |
 | [`iceroot-link-cli`](crates/iceroot-link-cli/README.md) | Offline signing, revocation and verification of account links. |
 | [`iceroot-keystore`](crates/iceroot-keystore/README.md) | Password-encrypted recovery-phrase entropy with Argon2id and XChaCha20-Poly1305. |
-| [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md) | ML-DSA-65 accounts from recovery phrases, validator keys from seeds, and signing, for the network's own chain. In development. |
+| [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md) | ML-DSA-65 accounts from recovery phrases, validator keys from seeds, signing, Bech32m addresses, ROOT amounts at 18 decimals and the chain identity, for the network's own chain. In development. |
 
 ## Documentation
 

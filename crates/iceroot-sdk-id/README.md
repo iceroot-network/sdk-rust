@@ -1,14 +1,19 @@
 # iceroot-sdk-id
 
-Keys and signing for the IceRoot network's own chain, whose accounts and validators use ML-DSA-65.
+Keys, signing and the formats of the IceRoot network's own chain, whose accounts and validators use ML-DSA-65: addresses, ROOT amounts and the chain identity.
 
 - `derive`: a 32-byte ML-DSA-65 seed from a BIP39 seed by hardened derivation. The master node is `HMAC-SHA512("ML-DSA-65 seed", seed)`, a step at index `i` (at least 2^31) is `HMAC-SHA512(chain code, 0x00 || key || i)`, and the seed is the key part of the last node. Non-hardened steps do not exist.
 - `MlDsaKey`: a seed with its public key, key id, node id and address. It signs messages and transaction witness entries through Heartwood Core, and shows nothing of its seed.
 - `IdAccount`: the key at `m/44'/coin'/account'/0'/index'` of a recovery phrase of 18, 21 or 24 words, with the coin type of the profile.
+- `IdAddress`: an account address (32 bytes) and its Bech32m text, `tice1...` on every network but mainnet and `ice1...` on mainnet. The text is lower case; all-upper-case text is read as lower case; mixed case, the other network's prefix, a wrong checksum or length, or a Base58Check address is refused with a stable code.
+- `amount`: ROOT amounts, 128 bits at 18 decimals. The display text (`1.5`) and the base-unit text of the wire (`1500000000000000000`) are separate functions and are not interchangeable.
+- `IdChain`: the network description (`network.json`) read with Heartwood Core's strict loader and bound to an ID profile. The first load pins the chain id and genesis hash in the profile; a later load of another chain is refused, and `check_identity` holds a node's reported chain id and genesis hash to the pinned ones. `signing_scope` gives the chain and context that signatures are made under.
 
 A validator's consensus and node keys are never derived from a phrase: they are made from 32-byte seeds (`MlDsaKey::from_seed`).
 
-The derivation is checked against the reference of Heartwood Core's specification tools: its published vectors, and the whole public development seed fixture (three allocation accounts and the account, consensus and node seeds of 53 validators) in `vectors/heartwood/id/devnet-fixtures/`. The public keys, key ids, node ids and addresses of 30 keys with known seeds are checked against the copy of the `I01` class.
+The profile's chain identity can also be set by hand: `Profile::with_chain_id` (a decimal number from 1 to 2^64 - 1) and `Profile::with_genesis_hash` (64 hex digits).
+
+The derivation is checked against the reference of Heartwood Core's specification tools: its published vectors, and the whole public development seed fixture (three allocation accounts and the account, consensus and node seeds of 53 validators) in `vectors/heartwood/id/devnet-fixtures/`. The public keys, key ids, node ids and addresses of 30 keys with known seeds are checked against the copy of the `I01` class, which also supplies the address texts and the BIP-350 strings; the `I14` class supplies the amount texts, asset ids and ROOT's constants.
 
 ## Status
 

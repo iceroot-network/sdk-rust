@@ -24,7 +24,8 @@
 //!
 //! The [`StreamCursor`] is what survives a connection: the id of the last event delivered, the
 //! stream epoch of the last `hello` and the server's reconnection time. A cursor moves only on
-//! an event that was delivered whole, so a frame cut off by a dropped connection is sent again
+//! an event that was delivered whole, on a `hello` that opens a stream (the stream goes on after
+//! the newest event it names) and on a `reset`, so a frame cut off by a dropped connection is sent again
 //! by the indexer (`after` the last delivered id) and nothing is lost or delivered twice. After
 //! a `reset` the ids mean nothing any more: the host reads what it missed from
 //! [`Indexer::events_blocks`](super::Indexer) or a search and carries on from the stream.
@@ -63,7 +64,9 @@ pub const MAX_EVENT_BYTES: usize = 262_144;
 /// One event as the format carries it, before it is typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseFrame {
-    /// The `id` field of the frame, if it had one.
+    /// The `id` field of this frame, if it had one. The format also lets a reader carry the last
+    /// id on to frames without one; this parser does not, because the stream states the id of
+    /// every event that has one and `hello` and `reset` have none.
     pub id: Option<String>,
     /// The `event` field; `None` when the frame had none (the format's name for it is
     /// `message`).
@@ -187,7 +190,14 @@ impl SseParser {
         match name {
             "event" => self.event = Some(value.to_owned()),
             "data" => {
-                if self.data.len().saturating_add(value.len()) >= MAX_EVENT_BYTES {
+                // The separator that joins the lines counts.
+                if self
+                    .data
+                    .len()
+                    .saturating_add(value.len())
+                    .saturating_add(1)
+                    > MAX_EVENT_BYTES
+                {
                     return Err(SseError::EventTooLarge);
                 }
                 self.data.push_str(value);
@@ -331,17 +341,17 @@ impl StreamEvent {
 
     /// The data of the event in the stream's JSON form (an unknown event's text as a string).
     pub fn data(&self) -> Value {
-        let json = |value: Result<Value, serde_json::Error>| value.unwrap_or(Value::Null);
+        fn json<T: Serialize>(data: &T) -> Value {
+            serde_json::to_value(data).unwrap_or(Value::Null)
+        }
         match self {
-            StreamEvent::BlockApplied(data) | StreamEvent::BlockReverted(data) => {
-                json(serde_json::to_value(data))
-            }
+            StreamEvent::BlockApplied(data) | StreamEvent::BlockReverted(data) => json(data),
             StreamEvent::TransactionApplied(data) | StreamEvent::TransactionReverted(data) => {
-                json(serde_json::to_value(data))
+                json(data)
             }
-            StreamEvent::BlockFinalized(data) => json(serde_json::to_value(data)),
-            StreamEvent::Hello(data) => json(serde_json::to_value(data)),
-            StreamEvent::Reset(data) => json(serde_json::to_value(data)),
+            StreamEvent::BlockFinalized(data) => json(data),
+            StreamEvent::Hello(data) => json(data),
+            StreamEvent::Reset(data) => json(data),
             StreamEvent::Other { data, .. } => Value::String(data.clone()),
         }
     }
@@ -460,21 +470,25 @@ impl StreamCursor {
     }
 
     /// A cursor that resumes after the event `last_id` the host saw before (and, if it kept it,
-    /// the stream epoch of that session; 16 lowercase hexadecimal digits).
+    /// the stream epoch of that session; 16 lowercase hexadecimal digits). `None` for an epoch
+    /// that is not 16 lowercase hexadecimal digits. An id of 0 means that no event was seen: the
+    /// indexer sends its whole retained log, or starts with a `reset` when it keeps no event
+    /// from the first.
     pub fn resuming(last_id: u64, epoch: Option<&str>) -> Option<StreamCursor> {
         let epoch = match epoch {
             Some(text) if epoch_ok(text) => Some(text.to_owned()),
             Some(_) => return None,
             None => None,
         };
-        (last_id >= 1).then_some(StreamCursor {
+        Some(StreamCursor {
             last_id: Some(last_id),
             epoch,
             retry_ms: None,
         })
     }
 
-    /// The id of the last event delivered.
+    /// The id of the last event delivered, or the newest id the stream started after (0 when the
+    /// indexer's log was empty); `None` for a stream not yet opened.
     pub fn last_id(&self) -> Option<u64> {
         self.last_id
     }
@@ -594,7 +608,7 @@ pub struct EventStream {
     hello_seen: bool,
     reset_seen: bool,
     id_seen: bool,
-    awaiting_reset: bool,
+    awaiting_reset: Option<String>,
     failed: Option<StreamError>,
 }
 
@@ -616,7 +630,7 @@ impl EventStream {
             hello_seen: false,
             reset_seen: false,
             id_seen: false,
-            awaiting_reset: false,
+            awaiting_reset: None,
             failed: None,
         }
     }
@@ -652,7 +666,7 @@ impl EventStream {
 
     /// The connection ended (the host read to the end of the body, or it dropped): the advice
     /// for the next one and whether a frame was cut off.
-    pub fn end(&mut self) -> StreamEnd {
+    pub fn end(&self) -> StreamEnd {
         StreamEnd {
             partial_dropped: self.parser.is_partial(),
             reconnect: self.reconnect(),
@@ -722,6 +736,10 @@ impl EventStream {
 
     fn event(&mut self, frame: &SseFrame) -> Result<StreamItem, StreamError> {
         let name = frame.event.as_deref().unwrap_or("message");
+        // The request carries `epoch`, so `hello` comes first; nothing else is read before it.
+        if name != "hello" && !self.hello_seen {
+            return Err(StreamError::HelloMissing);
+        }
         let id = Self::id_of(frame)?;
         let event = self.typed(name, &frame.data)?;
         match &event {
@@ -731,7 +749,7 @@ impl EventStream {
                         event: name.to_owned(),
                     });
                 }
-                if self.hello_seen || self.reset_seen || self.id_seen {
+                if self.hello_seen {
                     return Err(StreamError::HelloLate);
                 }
                 self.range_ok(hello.oldest_id, hello.newest_id)?;
@@ -748,17 +766,21 @@ impl EventStream {
                     .is_some_and(|held| held != hello.epoch)
                 {
                     // Another file: the ids held mean nothing in it, and a reset must follow.
-                    self.awaiting_reset = true;
-                    self.cursor.last_id = None;
+                    // The cursor keeps its old position and epoch until it does, so a
+                    // connection that drops before the reset asks the same question again.
+                    self.awaiting_reset = Some(hello.epoch.clone());
                     self.expected_next = None;
-                } else if self.cursor.last_id.is_none() {
-                    // Fresh start: the stream goes on after the newest event.
-                    self.expected_next = hello.newest_id.checked_add(1);
+                } else {
+                    self.cursor.epoch = Some(hello.epoch.clone());
+                    if self.cursor.last_id.is_none() {
+                        // A fresh start: the stream goes on after the newest event, so a
+                        // reconnection before the first event resumes from there.
+                        self.cursor.last_id = Some(hello.newest_id);
+                        self.expected_next = hello.newest_id.checked_add(1);
+                    }
                 }
-                self.cursor.epoch = Some(hello.epoch.clone());
                 self.hello_seen = true;
             }
-            _ if !self.hello_seen => return Err(StreamError::HelloMissing),
             StreamEvent::Reset(reset) => {
                 if id.is_some() {
                     return Err(StreamError::UnexpectedId {
@@ -770,8 +792,12 @@ impl EventStream {
                 }
                 self.range_ok(reset.oldest_id, reset.newest_id)?;
                 self.reset_seen = true;
-                self.awaiting_reset = false;
-                self.cursor.last_id = None;
+                if let Some(epoch) = self.awaiting_reset.take() {
+                    self.cursor.epoch = Some(epoch);
+                }
+                // The stream goes on after the newest event; what came before is read from the
+                // block event log.
+                self.cursor.last_id = Some(reset.newest_id);
                 self.expected_next = reset.newest_id.checked_add(1);
             }
             StreamEvent::Other { .. } => {
@@ -800,7 +826,7 @@ impl EventStream {
     }
 
     fn accept_id(&mut self, id: u64) -> Result<(), StreamError> {
-        if self.awaiting_reset {
+        if self.awaiting_reset.is_some() {
             return Err(StreamError::ResetMissing);
         }
         if let Some(expected) = self.expected_next {

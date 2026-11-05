@@ -470,7 +470,12 @@ fn the_reconnection_time_of_the_indexer_is_advice_and_is_kept_across_connections
 
 #[test]
 fn a_cursor_names_a_position_the_indexer_could_hold_and_nothing_else() {
-    assert!(StreamCursor::resuming(0, None).is_none());
+    // Nothing seen yet: the indexer sends the whole retained log.
+    let nothing = StreamCursor::resuming(0, None).unwrap();
+    assert_eq!(
+        indexer().event_stream(nothing).request().path_and_query(),
+        "/events?after=0&epoch="
+    );
     assert!(StreamCursor::resuming(1, Some("0123456789abcde")).is_none());
     assert!(StreamCursor::resuming(1, Some("0123456789ABCDEF")).is_none());
     let cursor = StreamCursor::resuming(41, Some(EPOCH)).unwrap();
@@ -593,11 +598,47 @@ fn a_stream_of_another_epoch_begins_with_a_reset_and_the_ids_start_again_hand_wr
     );
     assert_eq!(error, None);
     assert_eq!(names(&outputs), ["hello", "reset"]);
-    assert_eq!(stream.cursor().last_id(), None);
-    // The client reads what it missed from the block event log, then resumes after the newest.
+    // The stream goes on after the newest event of the new file; the client reads what it
+    // missed from the block event log.
+    assert_eq!(stream.cursor().last_id(), Some(10));
     assert_eq!(
         stream.reconnect().request.path_and_query(),
-        format!("/events?epoch={OTHER_EPOCH}")
+        format!("/events?after=10&epoch={OTHER_EPOCH}")
+    );
+}
+
+#[test]
+fn a_connection_that_drops_before_the_first_event_or_the_reset_loses_no_position_hand_written_from_the_spec()
+ {
+    let node = indexer();
+    // A fresh stream opened on a log of three events, dropped before an event: the next
+    // connection resumes after event 3, so events 4 to 30 written meanwhile are not skipped.
+    let mut stream = node.event_stream(StreamCursor::new());
+    let (_, error) = feed(&mut stream, &hello(EPOCH, 1, 3), 0);
+    assert_eq!(error, None);
+    assert_eq!(
+        stream.end().reconnect.request.path_and_query(),
+        format!("/events?after=3&epoch={EPOCH}")
+    );
+    // The same on an empty log: the whole log is asked for.
+    let mut stream = node.event_stream(StreamCursor::new());
+    let (_, error) = feed(&mut stream, &hello(EPOCH, 0, 0), 0);
+    assert_eq!(error, None);
+    assert_eq!(
+        stream.reconnect().request.path_and_query(),
+        format!("/events?after=0&epoch={EPOCH}")
+    );
+    // A `hello` of another file, dropped before its `reset`: the position and the epoch held
+    // stay, so the next connection asks the same question and is told to reset again.
+    let held = StreamCursor::resuming(5, Some(EPOCH)).unwrap();
+    let mut stream = node.event_stream(held);
+    let (_, error) = feed(&mut stream, &hello(OTHER_EPOCH, 1, 10), 0);
+    assert_eq!(error, None);
+    assert_eq!(stream.cursor().last_id(), Some(5));
+    assert_eq!(stream.cursor().epoch(), Some(EPOCH));
+    assert_eq!(
+        stream.reconnect().request.path_and_query(),
+        format!("/events?after=5&epoch={EPOCH}")
     );
 }
 
@@ -621,7 +662,8 @@ fn an_event_of_another_network_is_refused_plain_word_edit_of_the_network_name() 
     let (outputs, error) = feed(&mut stream, &format!("{}{changed}", hello(EPOCH, 0, 0)), 0);
     assert_eq!(error, Some(StreamError::OtherNetwork));
     assert!(ids(&outputs).is_empty());
-    assert_eq!(stream.cursor().last_id(), None);
+    // Only the position `hello` gave: nothing of the refused event counted.
+    assert_eq!(stream.cursor().last_id(), Some(0));
 }
 
 #[test]

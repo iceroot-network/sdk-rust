@@ -36,12 +36,21 @@ iceroot-sdk-core = { path = "crates/iceroot-sdk-core" }
 iceroot-sdk-api = { path = "crates/iceroot-sdk-api" }
 iceroot-vote = { path = "crates/iceroot-vote" }
 iceroot-keystore = { path = "crates/iceroot-keystore" }
+iceroot-sdk-id = { path = "crates/iceroot-sdk-id" }
 
 # Heartwood Core's byte-exact layer: keys, addresses, signatures, the transaction codec, the
 # milestone rules, the fee floor and the message signing domain, at its tagged release. No feature
 # is enabled here; tools/check-deps.sh keeps it that way. The consensus crates of heartwood-core
 # are never dependencies of the SDK.
 heartwood-crypto = { git = "https://github.com/iceroot-network/heartwood-core.git", tag = "crypto-v0.1.0" }
+
+# The post-quantum formats of Heartwood Core (ML-DSA-65 keys, Bech32m addresses, the signing
+# message), for the IceRoot network's own chain. These are renamed because the tag above is a
+# different release of the same crates; the crates of the two releases are separate packages and
+# share no types. Only `iceroot-sdk-id` depends on them. Primitives hold the keys, addresses and
+# signatures, which heartwood-crypto does not re-export. No feature is enabled here.
+heartwood-crypto-id = { package = "heartwood-crypto", git = "https://github.com/iceroot-network/heartwood-core.git", tag = "crypto-id-v1" }
+heartwood-primitives-id = { package = "heartwood-primitives", git = "https://github.com/iceroot-network/heartwood-core.git", tag = "crypto-id-v1" }
 
 # The same exact version as heartwood-crypto's own pin. The SDK uses it directly for one operation
 # only, the scalar addition of the hardened BIP32 step; every key, address and signature still

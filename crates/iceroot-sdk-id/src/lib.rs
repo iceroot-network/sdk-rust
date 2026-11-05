@@ -1,0 +1,39 @@
+//! `iceroot-sdk-id`: keys and signing for the IceRoot network's own chain.
+//!
+//! The chain's accounts and validators use ML-DSA-65 keys. This crate holds what a client needs
+//! to make them, and nothing else:
+//!
+//! - [`derive`](mod@derive): a 32-byte ML-DSA-65 seed from a BIP39 seed by hardened derivation (HMAC-SHA512
+//!   with the key `"ML-DSA-65 seed"`, then hardened steps), and the parser of a hardened path.
+//! - [`key`]: [`MlDsaKey`], a seed with its public key, key id, node id and address, which signs
+//!   messages and transaction witnesses through Heartwood Core.
+//! - [`account`]: [`IdAccount`], the key at `m/44'/coin'/account'/0'/index'` of a recovery phrase.
+//!
+//! Heartwood Core makes every public key, address, key id and signature; this crate adds the
+//! derivation, which Heartwood does not have, and the wiping of secrets. A validator's consensus
+//! and node keys are never derived from a phrase: they come from 32-byte seeds
+//! ([`MlDsaKey::from_seed`]).
+//!
+//! Rules for the whole crate: no unsafe code, no panics on untrusted input, no I/O and no clock,
+//! and no secret in any `Debug` output or error.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+pub mod account;
+pub mod derive;
+pub mod error;
+pub mod key;
+
+pub use crate::account::IdAccount;
+pub use crate::error::Error;
+pub use crate::key::MlDsaKey;

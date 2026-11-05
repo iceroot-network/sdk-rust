@@ -1,6 +1,7 @@
 //! The readers of the indexer's answers: each holds an answer to what was asked and to the
 //! rules and formulas the specification states.
 
+use super::declaration::{Declaration, DeclarationField, MEMO_MAX_BYTES, value_problem};
 use super::models::{
     AccountKeys, BlockEventLog, BlockSearchAnswer, DeclarationRecord, DeclarationSummary,
     DeclarationsAnswer, FundingAnswer, IndexerStatus, IntervalState, KeyEventKind,
@@ -17,7 +18,6 @@ use crate::v2::types::{BlockIdentifier, TransactionMetadata};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const MEMO_PREFIX: &str = "iceroot:decl:v1";
 /// A seat held for this long makes a reliability figure exist.
 const SEATED_FOR_FIGURE: u64 = 604_800;
 
@@ -781,75 +781,9 @@ pub(super) fn sharing(response: &Response, context: &Context) -> Result<SharingA
     Ok(answer)
 }
 
-/// The fields of a memo that has the declaration grammar's shape (the version prefix, each
-/// field once, a name of the three, a value of unreserved characters and percent escapes),
-/// decoded, in the order operator, host, country; `None` for any other memo.
-fn memo_fields(memo: &str) -> Option<[Option<String>; 3]> {
-    let mut parts = memo.split(' ');
-    if parts.next()? != MEMO_PREFIX {
-        return None;
-    }
-    let mut fields: [Option<String>; 3] = [None, None, None];
-    for part in parts {
-        let (name, value) = part.split_once('=')?;
-        let slot = match name {
-            "operator" => 0,
-            "host" => 1,
-            "country" => 2,
-            _ => return None,
-        };
-        let cell = fields.get_mut(slot)?;
-        if cell.is_some() {
-            return None;
-        }
-        *cell = Some(percent_decoded(value)?);
-    }
-    Some(fields)
-}
-
-fn percent_decoded(value: &str) -> Option<String> {
-    if value.is_empty() {
-        return None;
-    }
-    let digit = |byte: u8| {
-        char::from(byte)
-            .to_digit(16)
-            .and_then(|d| u8::try_from(d).ok())
-    };
-    let mut bytes = value.bytes();
-    let mut decoded = Vec::new();
-    while let Some(byte) = bytes.next() {
-        match byte {
-            b'%' => {
-                let high = digit(bytes.next()?)?;
-                let low = digit(bytes.next()?)?;
-                decoded.push((high << 4) | low);
-            }
-            b'-' | b'.' | b'_' | b'~' => decoded.push(byte),
-            other if other.is_ascii_alphanumeric() => decoded.push(other),
-            _ => return None,
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
-/// A text a validator declared, by the rules of the grammar that need no Unicode tables: 1 to
-/// 64 bytes, no control or white-space character other than inner spaces (every such character
-/// is in the categories Cc, Zs, Zl or Zp), and no space at either end. (The format category Cf
-/// needs the tables of the memo reader.)
-fn declared_text_ok(text: Option<&String>) -> bool {
-    text.is_none_or(|text| {
-        (1..=64).contains(&text.len())
-            && !text.starts_with(' ')
-            && !text.ends_with(' ')
-            && text
-                .chars()
-                .all(|c| c == ' ' || !(c.is_control() || c.is_whitespace()))
-    })
-}
-
-fn country_ok(text: Option<&String>) -> bool {
-    text.is_none_or(|text| text.len() == 2 && text.bytes().all(|b| b.is_ascii_uppercase()))
+/// A declared text meets the rules of the values of the declaration memo.
+fn declared_ok(field: DeclarationField, text: Option<&String>) -> bool {
+    text.is_none_or(|text| value_problem(field, text).is_none())
 }
 
 fn declaration_ok(
@@ -859,35 +793,27 @@ fn declaration_ok(
 ) -> Result<(), Error> {
     entry_ok(context, stamp, &record.block_identifier)?;
     let fields = [&record.operator, &record.host, &record.country];
-    let shape_ok = if record.parsed {
-        // The fields are the memo's: the grammar's shape, decoded (its character rules, which
-        // need the Unicode category tables, are the memo reader's).
-        memo_fields(&record.memo)
-            == Some([
-                record.operator.clone(),
-                record.host.clone(),
-                record.country.clone(),
-            ])
-            && record.complete == Some(fields.iter().all(|field| field.is_some()))
-    } else {
-        // A memo of all-ASCII values that meet the rules above is a declaration: the
-        // character categories are the only thing that could make another memo unparsed.
-        let surely_parsed = memo_fields(&record.memo).is_some_and(|decoded| {
-            decoded
-                .iter()
-                .all(|value| value.as_ref().is_none_or(|text| text.is_ascii()))
-                && decoded.iter().all(|value| declared_text_ok(value.as_ref()))
-                && country_ok(decoded.get(2).and_then(Option::as_ref))
-        });
-        !surely_parsed && record.complete.is_none() && fields.iter().all(|field| field.is_none())
+    let shape_ok = match Declaration::parse(&record.memo) {
+        // The fields are the memo's, and `complete` says whether all three are there.
+        Ok(declared) => {
+            record.parsed
+                && declared
+                    == Declaration {
+                        operator: record.operator.clone(),
+                        host: record.host.clone(),
+                        country: record.country.clone(),
+                    }
+                && record.complete == Some(declared.complete())
+        }
+        // An unparsed memo declares nothing.
+        Err(_) => {
+            !record.parsed
+                && record.complete.is_none()
+                && fields.iter().all(|field| field.is_none())
+        }
     };
     ensure(
-        !record.memo.is_empty()
-            && record.memo.len() <= 255
-            && shape_ok
-            && declared_text_ok(record.operator.as_ref())
-            && declared_text_ok(record.host.as_ref())
-            && country_ok(record.country.as_ref()),
+        !record.memo.is_empty() && record.memo.len() <= MEMO_MAX_BYTES && shape_ok,
         "a declaration does not follow the specification",
     )
 }
@@ -1027,9 +953,9 @@ fn summary_ok(declaration: &DeclarationSummary) -> bool {
         &declaration.country,
     ];
     declaration.complete == fields.iter().all(|field| field.is_some())
-        && declared_text_ok(declaration.operator.as_ref())
-        && declared_text_ok(declaration.host.as_ref())
-        && country_ok(declaration.country.as_ref())
+        && declared_ok(DeclarationField::Operator, declaration.operator.as_ref())
+        && declared_ok(DeclarationField::Host, declaration.host.as_ref())
+        && declared_ok(DeclarationField::Country, declaration.country.as_ref())
 }
 
 pub(super) fn snapshot(response: &Response, context: &Context) -> Result<SnapshotAnswer, Error> {

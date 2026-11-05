@@ -38,9 +38,16 @@
 //! display escapes it.
 
 mod check;
+mod declaration;
 mod models;
 mod routes;
+mod stream;
 
+pub use declaration::{
+    Declaration, DeclarationField, DeclarationProblem, MEMO_MAX_BYTES, MEMO_PREFIX,
+    VALUE_MAX_BYTES, ValueProblem, escape_for_display,
+};
 pub use models::*;
 pub(super) use routes::Asked;
 pub use routes::{Indexer, IndexerUnchecked, MEASUREMENT_WINDOWS};
+pub use stream::*;

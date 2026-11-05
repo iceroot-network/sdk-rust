@@ -1627,25 +1627,21 @@ fn the_memos_of_the_specifications_table_are_read_with_the_parsed_flag_it_gives(
             "{memo}"
         );
     }
-    // The opposite reading is refused where no Unicode table is needed to judge the memo: a
-    // memo of the grammar's shape with plain characters is a declaration (claiming it
-    // unparsed is refused), and one that breaks the grammar, or has a control character, an
-    // edge space or a lower-case country, is not (claiming it parsed is refused).
+    // The opposite reading is refused for every memo of the table: a memo that follows the
+    // grammar and the rules of the values is a declaration (claiming it unparsed is refused),
+    // and one that breaks them is not (claiming it parsed is refused).
     for (memo, fields) in &table {
-        let needs_tables = memo.contains("%C2") || memo.contains("%E2");
-        if !needs_tables {
-            let spec_says_parsed = fields.is_some();
-            let claimed_fields = if spec_says_parsed {
-                None
-            } else {
-                Some([Some("x"), None, None])
-            };
-            assert!(
-                call.decode(&record(memo, &claimed_fields, !spec_says_parsed))
-                    .is_err(),
-                "{memo}"
-            );
-        }
+        let spec_says_parsed = fields.is_some();
+        let claimed_fields = if spec_says_parsed {
+            None
+        } else {
+            Some([Some("x"), None, None])
+        };
+        assert!(
+            call.decode(&record(memo, &claimed_fields, !spec_says_parsed))
+                .is_err(),
+            "{memo}"
+        );
     }
     // A no-break space is a white-space character (category Zs): a record that declares it is
     // refused, and the memo that carries it is read as unparsed (the table above).

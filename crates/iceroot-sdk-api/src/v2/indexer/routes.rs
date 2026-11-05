@@ -11,6 +11,7 @@ use super::models::{
     SnapshotAnswer, TermsTimeline, TransactionSearch, TransactionSearchAnswer, VoteSearch,
     VoteSearchAnswer,
 };
+use super::stream::{EventStream, StreamCursor};
 use crate::v2::error::{ChainMismatch, Error, IndexerProblem};
 use crate::v2::records::ValidatorId;
 use crate::v2::routes::{Api, Call, ChainPin, Context, Paging, Unchecked, identifier};
@@ -186,6 +187,13 @@ impl Indexer {
     /// `/account/all-balances`, `/asset`, `/asset/list`).
     pub fn api(&self) -> &Api {
         &self.api
+    }
+
+    /// One connection of the event stream (`GET /events`), resuming at `cursor`
+    /// ([`StreamCursor::new`] for a first connection). See the module documentation of the
+    /// stream for the rules it holds the indexer to.
+    pub fn event_stream(&self, cursor: StreamCursor) -> EventStream {
+        EventStream::new(self.api.network(), self.api.hrp(), *self.api.pin(), cursor)
     }
 
     /// The chain the indexer was found to serve.

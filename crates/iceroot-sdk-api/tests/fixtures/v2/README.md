@@ -89,3 +89,12 @@ the specification's formula), `indexer-validator-sharing.voter` and `.settling`,
 an unparsed and an incomplete memo), `indexer-validator-funding.zero`,
 `indexer-validator-reliability.history` (a window without a figure for lack of seat time next to two with figures, as-of second 8,000,000 so that the three windows are different ranges) and `.no-slots`,
 `indexer-validator-snapshot.two` and `.page`, and the three `indexer-error-*` files.
+
+## The event stream (`indexer-events.*`)
+
+`indexer-events.spec.frame.txt` is the specification's example frame (event 3), byte for byte.
+`indexer-events.stream.txt` holds ten events in the stream's format: event 3 is that frame, the other
+events and the keepalive comment and the `retry` block between them are hand written from the
+specification's tables (blocks and transactions applied and reverted, a finality event and an event
+the client does not know). The `hello` and `reset` events are written by the tests from the table of
+section 4. The tests cut and join these bytes and read them at different positions; none is edited.

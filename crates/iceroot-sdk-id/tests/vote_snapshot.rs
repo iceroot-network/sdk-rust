@@ -134,6 +134,13 @@ fn pages_that_are_not_the_successive_pages_of_one_read_are_named() {
         vote_snapshot(&[second.clone(), first.clone()]),
         Err(SnapshotProblem::PagesOutOfOrder)
     );
+    // A validator out of its place in a page.
+    let mut swapped = both.clone();
+    swapped.validators.reverse();
+    assert_eq!(
+        vote_snapshot(&[swapped]),
+        Err(SnapshotProblem::PagesOutOfOrder)
+    );
     assert!(vote_snapshot(&[first, second]).is_ok());
 }
 

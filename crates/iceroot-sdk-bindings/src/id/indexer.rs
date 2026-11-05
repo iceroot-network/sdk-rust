@@ -43,16 +43,16 @@
 
 use iceroot_sdk::Profile;
 use iceroot_sdk::api::v2::{
-    BlockSearch, Configuration, Currency, Hash32, Indexer, IndexerStatus, IndexerUnchecked,
-    MissedSlotSearch, OperationStatusFilter, Operator, Paging, ReceivedKind, ReceivedQuery,
-    SharingQuery, TransactionSearch, ValidatorId, VoteSearch,
+    BlockSearch, ChainMismatch, Configuration, Currency, Error, Indexer, IndexerStatus,
+    IndexerUnchecked, MissedSlotSearch, OperationStatusFilter, Operator, Paging, ReceivedKind,
+    ReceivedQuery, SharingQuery, TransactionSearch, ValidatorId, VoteSearch,
 };
 use iceroot_sdk_id::relay;
 use serde_json::{Map, Value};
 
 use super::api::{
-    PreparedCall, erase, flag, hash, height, optional_block, paging, pin_json, prepare_relay,
-    unchecked,
+    PreparedCall, currency_of, erase, flag, hash, height, optional_block, paging, pin_json,
+    prepare_relay, unchecked,
 };
 use super::stream::IndexerStream;
 use super::{decimal_u64, only};
@@ -166,7 +166,22 @@ impl IndexerSession {
         let response = response(status, headers, body)?;
         let read = match &self.held {
             Held::Unchecked { indexer, .. } => indexer.configuration().decode(&response)?,
-            Held::Checked { indexer, .. } => indexer.api().configuration().decode(&response)?,
+            Held::Checked {
+                indexer,
+                configuration,
+                ..
+            } => {
+                let read = indexer.api().configuration().decode(&response)?;
+                // A later read names the ceremony the indexer was accepted with.
+                if read.ceremony_id != configuration.ceremony_id {
+                    return Err(Error::WrongChain(ChainMismatch::CeremonyId {
+                        expected: configuration.ceremony_id.to_hex(),
+                        actual: read.ceremony_id.to_hex(),
+                    })
+                    .into());
+                }
+                read
+            }
         };
         let text = to_text(&read)?;
         match &mut self.held {
@@ -180,7 +195,8 @@ impl IndexerSession {
     /// [`IndexerSession::reaches`] and [`IndexerSession::lag`] speak of. An indexer bound to
     /// another chain id or genesis hash is refused (`WrongChain`) before anything else of it is
     /// returned. A status whose state is `chain_mismatch` or `halted` is returned and kept: it
-    /// is [`IndexerSession::accept`] (or `reaches`) that refuses to use the indexer.
+    /// is [`IndexerSession::accept`] (or [`IndexerSession::reaches`]) that refuses to use the
+    /// indexer.
     pub fn accept_status(&mut self, status: u16, headers: &str, body: &[u8]) -> Result<String> {
         let response = response(status, headers, body)?;
         let read = match &self.held {
@@ -198,10 +214,18 @@ impl IndexerSession {
     /// Accepts the indexer once both answers are held: they must name the same chain, genesis
     /// block and ceremony, the pin must hold, and the state must be `following` or `catching_up`
     /// (`WrongChain`, or `Indexer` with `problem` `relay-of-other-chain` or `halted`). Returns the
-    /// pin as [`super::api::Session::pin`] does. A session that is checked returns it again.
+    /// pin as [`super::api::Session::pin`] does. A session that is checked judges the status it
+    /// holds again, so a later status of a halted indexer, or of one whose relay is of another
+    /// chain, is refused here as well as by [`IndexerSession::reaches`]; the calls it can
+    /// prepare stay available (the state is the host's to read before a request).
     pub fn accept(&mut self) -> Result<String> {
         let checked = match &self.held {
-            Held::Checked { indexer, .. } => return Ok(pin_json(indexer.api())),
+            Held::Checked {
+                indexer, status, ..
+            } => {
+                status.reaches(0)?;
+                return Ok(pin_json(indexer.api()));
+            }
             Held::Unchecked {
                 indexer,
                 configuration: Some(configuration),
@@ -486,24 +510,11 @@ fn small(args: &Map<String, Value>, key: &str) -> Result<Option<u32>> {
         .transpose()
 }
 
-/// The currency filter: `ROOT` (or 64 zeros) is the one currency until further assets are
-/// specified.
+/// The currency filter: `ROOT` (or 64 zeros).
 fn currency(args: &Map<String, Value>) -> Result<Option<Currency>> {
-    let Some(id) = json::optional_string(args, "currency")? else {
-        return Ok(None);
-    };
-    let asset = if id == "ROOT" {
-        Hash32::from_bytes([0; 32])
-    } else {
-        hash(id)?
-    };
-    if asset == Hash32::from_bytes([0; 32]) {
-        Ok(Some(Currency::root()))
-    } else {
-        Err(BindingError::argument(
-            "ROOT is the one currency until further assets are specified",
-        ))
-    }
+    json::optional_string(args, "currency")?
+        .map(currency_of)
+        .transpose()
 }
 
 fn kinds(args: &Map<String, Value>) -> Result<Vec<ReceivedKind>> {
@@ -566,30 +577,40 @@ fn optional_validator(args: &Map<String, Value>) -> Result<Option<ValidatorId>> 
         .transpose()
 }
 
-/// The page that follows `answer`'s, as `{ offset, limit }` JSON, for a host that reads a listing
-/// to its end: `answer` is a paged answer (any `*Answer` or history with `next_offset`) in the
-/// node's JSON and `asked` the page it was asked for. `null` when the list ends. A listing the
-/// node's paging does not reach (an offset above 1,000,000) is `InvalidRequest`.
+/// The page that follows the one that was asked for, as `{ offset, limit }` JSON, for a host that
+/// reads a listing to its end: `answer` is a paged answer of a route (one with `total_count`,
+/// every search, the rounds, terms, sharing, declarations and snapshot routes) in the node's JSON
+/// and `asked` the page it was asked for (`{ offset, limit }` as given to `page`; empty for the
+/// first page of 100 that a call without `page` asks for). `None` when the list ends. A listing the node's paging does not reach (an offset
+/// above 1,000,000) is `InvalidRequest`, not the end; an answer that is not a paged answer is
+/// `InvalidArgument`.
 pub fn next_page(answer: &str, asked: &str) -> Result<Option<String>> {
     let answer: Value = serde_json::from_str(answer)
         .map_err(|error| BindingError::argument(format!("the answer is not JSON: {error}")))?;
-    let asked = json::parse_object(asked, "the page")?;
-    only(&asked, &["offset", "limit"], "the page")?;
-    let limit = u32::try_from(json::unsigned(
-        &asked,
-        "limit",
-        u64::from(Paging::MAX_LIMIT),
-    )?)
-    .map_err(|_| BindingError::argument("limit is out of range"))?;
+    let asked = if asked.trim().is_empty() {
+        Paging::first()
+    } else {
+        let mut args = Map::new();
+        args.insert(
+            "page".to_owned(),
+            Value::Object(json::parse_object(asked, "the page")?),
+        );
+        paging(&args)?
+    };
+    if !answer.get("total_count").is_some_and(Value::is_number) {
+        return Err(BindingError::argument(
+            "the answer is not a paged answer: it has no total_count",
+        ));
+    }
     let Some(next) = answer.get("next_offset").filter(|next| !next.is_null()) else {
         return Ok(None);
     };
     let next = next
         .as_u64()
         .ok_or_else(|| BindingError::argument("next_offset is not a number"))?;
-    let offset = u32::try_from(next)
+    let page = u32::try_from(next)
         .ok()
-        .and_then(|offset| Paging::new(offset, limit).ok())
+        .and_then(|offset| Paging::new(offset, asked.limit()).ok())
         .ok_or_else(|| {
             BindingError::new(
                 "InvalidRequest",
@@ -597,6 +618,6 @@ pub fn next_page(answer: &str, asked: &str) -> Result<Option<String>> {
             )
         })?;
     Ok(Some(
-        serde_json::json!({ "offset": offset.offset(), "limit": offset.limit() }).to_string(),
+        serde_json::json!({ "offset": page.offset(), "limit": page.limit() }).to_string(),
     ))
 }

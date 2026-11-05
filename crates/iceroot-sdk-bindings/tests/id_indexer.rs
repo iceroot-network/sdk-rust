@@ -865,18 +865,39 @@ fn the_next_page_follows_next_offset_and_ends_with_it() {
     assert_eq!(next, json!({ "offset": 1, "limit": 1 }));
     let last = json!({ "total_count": 2 }).to_string();
     assert_eq!(next_page(&last, &asked).unwrap(), None);
+    // A call without `page` asked for the first page of 100.
+    let more = json!({ "next_offset": 100, "total_count": 250 }).to_string();
+    let next: Value = serde_json::from_str(&next_page(&more, "").unwrap().unwrap()).unwrap();
+    assert_eq!(next, json!({ "offset": 100, "limit": 100 }));
     // A listing the node's paging does not reach is an error, not the end.
-    let far = json!({ "next_offset": 1_000_001 }).to_string();
+    let far = json!({ "next_offset": 1_000_001, "total_count": 2_000_000 }).to_string();
     assert_eq!(code(&fails(next_page(&far, &asked))), "InvalidRequest");
+    // What is not a page asked for (a page the node would refuse is `InvalidRequest`, as for
+    // `page`), or not a paged answer, is not read as the end of a list.
     assert_eq!(code(&fails(next_page("[", &asked))), "InvalidArgument");
     assert_eq!(
-        code(&fails(next_page(&first, r#"{"limit":500}"#))),
+        code(&fails(next_page(&first, r#"{"offset":0,"limit":500}"#))),
+        "InvalidRequest"
+    );
+    assert_eq!(
+        code(&fails(next_page(&first, r#"{"offset":0,"limit":0}"#))),
+        "InvalidRequest"
+    );
+    assert_eq!(
+        code(&fails(next_page(&first, r#"{"limit":1}"#))),
         "InvalidArgument"
     );
     assert_eq!(
         code(&fails(next_page(&first, r#"{"offset":0,"limit":1,"x":1}"#))),
         "InvalidArgument"
     );
+    for not_paged in [r#"{"next_offset":1}"#, r#"{"events":[]}"#, "[]", "null"] {
+        assert_eq!(
+            code(&fails(next_page(not_paged, &asked))),
+            "InvalidArgument",
+            "{not_paged}"
+        );
+    }
 }
 
 #[test]
@@ -899,4 +920,67 @@ fn the_page_of_the_recorded_first_snapshot_page_leads_to_the_second() {
     )
     .unwrap();
     assert_eq!(next, json!({ "offset": 1, "limit": 1 }));
+}
+
+// ---- an indexer that changes after it was accepted ----
+
+#[test]
+fn a_status_of_a_halted_indexer_read_after_accept_is_refused_by_accept_and_reaches() {
+    for (fixture_name, problem) in [
+        ("indexer-status.halted.answer.json", "halted"),
+        (
+            "indexer-status.chain-mismatch.answer.json",
+            "relay-of-other-chain",
+        ),
+    ] {
+        let mut session = checked();
+        session
+            .accept_status(200, "", fixture(fixture_name).as_bytes())
+            .unwrap();
+        // The status is kept as read, and the indexer is no longer usable.
+        let error = fails(session.accept());
+        assert_eq!(code(&error), "Indexer", "{fixture_name}");
+        assert_eq!(error.details()["problem"], problem);
+        assert_eq!(code(&fails(session.reaches("1"))), "Indexer");
+        // A status that is fine again makes it usable again.
+        session
+            .accept_status(200, "", fixture("indexer-status.answer.json").as_bytes())
+            .unwrap();
+        session.accept().unwrap();
+        session.reaches("2").unwrap();
+    }
+}
+
+#[test]
+fn a_configuration_of_another_ceremony_is_refused_whether_it_comes_before_or_after_accept() {
+    // Before: the configuration names the ceremony 1e1e..., the status the one of the recorded
+    // example.
+    let mut session = new_session();
+    read(
+        &mut session,
+        "network-configuration.other-ceremony.answer.json",
+        "indexer-status.answer.json",
+    );
+    let error = fails(session.accept());
+    assert_eq!(code(&error), "WrongChain");
+    assert_eq!(error.details()["problem"], "ceremony-id");
+    assert!(!session.is_checked());
+    // After: a checked indexer whose configuration is read again names the same ceremony.
+    let mut session = checked();
+    let error = fails(session.accept_configuration(
+        200,
+        "",
+        fixture("network-configuration.other-ceremony.answer.json").as_bytes(),
+    ));
+    assert_eq!(code(&error), "WrongChain");
+    assert_eq!(error.details()["problem"], "ceremony-id");
+    assert!(error.details()["expected"] != error.details()["actual"]);
+    session
+        .accept_configuration(
+            200,
+            "",
+            fixture("network-configuration.answer.json").as_bytes(),
+        )
+        .unwrap();
+    assert!(session.is_checked());
 }

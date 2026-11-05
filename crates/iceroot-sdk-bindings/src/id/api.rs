@@ -501,7 +501,7 @@ pub(super) fn paging(args: &Map<String, Value>) -> Result<Paging> {
     Ok(Paging::new(number("offset")?, number("limit")?)?)
 }
 
-pub(super) fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {
+fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {
     let Some(block) = json::optional(args, "block") else {
         return Ok(PartialBlockIdentifier::default());
     };
@@ -531,22 +531,29 @@ fn currencies(args: &Map<String, Value>) -> Result<Vec<Currency>> {
         .ok_or_else(|| BindingError::argument("currencies is not an array"))?
         .iter()
         .map(|currency| {
-            let id = currency
-                .as_str()
-                .ok_or_else(|| BindingError::argument("a currency is \"ROOT\""))?;
-            if asset(id)? == Hash32::from_bytes([0; 32]) {
-                Ok(Currency::root())
-            } else {
-                Err(BindingError::argument(
-                    "ROOT is the one currency until further assets are specified",
-                ))
-            }
+            currency_of(
+                currency
+                    .as_str()
+                    .ok_or_else(|| BindingError::argument("a currency is \"ROOT\""))?,
+            )
         })
         .collect()
 }
 
+/// The currency with the asset id `id` (`ROOT` or 64 hexadecimal digits): ROOT is the one
+/// currency until further assets are specified.
+pub(super) fn currency_of(id: &str) -> Result<Currency> {
+    if asset(id)? == Hash32::from_bytes([0; 32]) {
+        Ok(Currency::root())
+    } else {
+        Err(BindingError::argument(
+            "ROOT is the one currency until further assets are specified",
+        ))
+    }
+}
+
 /// An asset id: `ROOT` or 64 hexadecimal digits.
-pub(super) fn asset(text: &str) -> Result<Hash32> {
+fn asset(text: &str) -> Result<Hash32> {
     if text == "ROOT" {
         return Ok(Hash32::from_bytes([0; 32]));
     }

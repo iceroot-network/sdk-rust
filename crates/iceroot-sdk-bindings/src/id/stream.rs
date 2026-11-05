@@ -21,8 +21,8 @@
 //!
 //! `details.problem` of a stream error is one of `framing` (with `reason`: `line-too-long`,
 //! `event-too-large`, `not-utf8`), `bad-id`, `missing-id`, `unexpected-id` (with `event`),
-//! `bad-event` (with `event` and `reason`), `other-network`, `chain` (with the `WrongChain`
-//! details), `gap` and `duplicate` (with `expected` and `got`, decimal strings), `hello-missing`,
+//! `bad-event` (with `event` and `reason`), `other-network`, `chain` (with `mismatch`, the
+//! `WrongChain` details of the genesis block's hash), `gap` and `duplicate` (with `expected` and `got`, decimal strings), `hello-missing`,
 //! `hello-late`, `reset-missing`, `reset-unexpected`, `bad-range` and `not-opened`.
 
 use iceroot_sdk::api::v2::{
@@ -31,6 +31,7 @@ use iceroot_sdk::api::v2::{
 use serde_json::{Value, json};
 
 use super::api::mismatch_details;
+use super::problem_details;
 use crate::api::response;
 use crate::error::{BindingError, Result};
 use crate::json;
@@ -203,7 +204,10 @@ fn error_value(error: &StreamError) -> Value {
             ("bad-event", json!({ "event": event, "reason": reason }))
         }
         StreamError::OtherNetwork => ("other-network", json!({})),
-        StreamError::Chain(mismatch) => ("chain", mismatch_details(mismatch)),
+        // The mismatch keeps its own `problem` (`genesis-hash`) one level down.
+        StreamError::Chain(mismatch) => {
+            ("chain", json!({ "mismatch": mismatch_details(mismatch) }))
+        }
         StreamError::Gap { expected, got } => (
             "gap",
             json!({ "expected": expected.to_string(), "got": got.to_string() }),
@@ -219,9 +223,99 @@ fn error_value(error: &StreamError) -> Value {
         StreamError::BadRange => ("bad-range", json!({})),
         StreamError::NotOpened => ("not-opened", json!({})),
     };
-    let mut details = json!({ "problem": problem });
-    if let (Some(details), Some(extra)) = (details.as_object_mut(), extra.as_object()) {
-        details.extend(extra.clone());
+    json!({
+        "code": "EventStream",
+        "message": error.to_string(),
+        "details": problem_details(problem, extra),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iceroot_sdk::api::v2::ChainMismatch;
+
+    /// Every problem of the stream is a value with its own `problem`, and the members of the
+    /// problem do not replace it (model values; no frame is involved).
+    #[test]
+    fn each_stream_problem_keeps_its_name_and_its_members() {
+        let chain = error_value(&StreamError::Chain(ChainMismatch::GenesisHash {
+            expected: "aa".to_owned(),
+            actual: "bb".to_owned(),
+        }));
+        assert_eq!(chain["code"], "EventStream");
+        assert_eq!(
+            chain["details"],
+            json!({
+                "problem": "chain",
+                "mismatch": { "problem": "genesis-hash", "expected": "aa", "actual": "bb" }
+            })
+        );
+        let cases = [
+            (StreamError::BadId, "bad-id"),
+            (StreamError::OtherNetwork, "other-network"),
+            (StreamError::HelloMissing, "hello-missing"),
+            (StreamError::HelloLate, "hello-late"),
+            (StreamError::ResetMissing, "reset-missing"),
+            (StreamError::ResetUnexpected, "reset-unexpected"),
+            (StreamError::BadRange, "bad-range"),
+            (StreamError::NotOpened, "not-opened"),
+            (StreamError::Framing(SseError::LineTooLong), "framing"),
+            (
+                StreamError::MissingId {
+                    event: "block.applied".to_owned(),
+                },
+                "missing-id",
+            ),
+            (
+                StreamError::UnexpectedId {
+                    event: "hello".to_owned(),
+                },
+                "unexpected-id",
+            ),
+            (
+                StreamError::BadEvent {
+                    event: "block.applied".to_owned(),
+                    reason: "a reason",
+                },
+                "bad-event",
+            ),
+            (
+                StreamError::Gap {
+                    expected: 2,
+                    got: 4,
+                },
+                "gap",
+            ),
+            (
+                StreamError::Duplicate {
+                    expected: 4,
+                    got: 2,
+                },
+                "duplicate",
+            ),
+        ];
+        for (error, problem) in cases {
+            let value = error_value(&error);
+            assert_eq!(value["details"]["problem"], problem, "{error}");
+            assert!(
+                value["message"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+            );
+        }
+        let gap = error_value(&StreamError::Gap {
+            expected: 2,
+            got: 4,
+        });
+        assert_eq!(
+            gap["details"],
+            json!({ "problem": "gap", "expected": "2", "got": "4" })
+        );
+        let framing = error_value(&StreamError::Framing(SseError::NotUtf8));
+        assert_eq!(
+            framing["details"],
+            json!({ "problem": "framing", "reason": "not-utf8" })
+        );
     }
-    json!({ "code": "EventStream", "message": error.to_string(), "details": details })
 }

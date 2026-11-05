@@ -29,7 +29,7 @@ use iceroot_sdk::api::v2::{
 use iceroot_sdk_id::vote::{SnapshotProblem, vote_snapshot};
 use serde_json::{Map, Value, json};
 
-use super::only;
+use super::{only, problem_details};
 use crate::error::{BindingError, Result};
 use crate::json;
 
@@ -38,14 +38,14 @@ fn field_name(field: DeclarationField) -> &'static str {
 }
 
 fn declaration_error(problem: DeclarationProblem) -> BindingError {
-    let details = match problem {
-        DeclarationProblem::Prefix => json!({ "problem": "prefix" }),
-        DeclarationProblem::TooLong => json!({ "problem": "too-long" }),
-        DeclarationProblem::NotAscii => json!({ "problem": "not-ascii" }),
-        DeclarationProblem::Grammar => json!({ "problem": "grammar" }),
-        DeclarationProblem::UnknownField => json!({ "problem": "unknown-field" }),
+    let (name, extra) = match problem {
+        DeclarationProblem::Prefix => ("prefix", json!({})),
+        DeclarationProblem::TooLong => ("too-long", json!({})),
+        DeclarationProblem::NotAscii => ("not-ascii", json!({})),
+        DeclarationProblem::Grammar => ("grammar", json!({})),
+        DeclarationProblem::UnknownField => ("unknown-field", json!({})),
         DeclarationProblem::DuplicateField(field) => {
-            json!({ "problem": "duplicate-field", "field": field_name(field) })
+            ("duplicate-field", json!({ "field": field_name(field) }))
         }
         DeclarationProblem::Value { field, problem } => {
             let (reason, character) = match problem {
@@ -56,19 +56,21 @@ fn declaration_error(problem: DeclarationProblem) -> BindingError {
                 ValueProblem::EdgeSpace => ("edge-space", None),
                 ValueProblem::NotCountryCode => ("not-country-code", None),
             };
-            let mut details = json!({
-                "problem": "value", "field": field_name(field), "reason": reason
-            });
-            if let (Some(character), Some(object)) = (character, details.as_object_mut()) {
+            let mut extra = json!({ "field": field_name(field), "reason": reason });
+            if let (Some(character), Some(object)) = (character, extra.as_object_mut()) {
                 object.insert(
                     "character".to_owned(),
                     json!(format!("U+{:04X}", u32::from(character))),
                 );
             }
-            details
+            ("value", extra)
         }
     };
-    BindingError::with_details("InvalidDeclaration", problem.to_string(), details)
+    BindingError::with_details(
+        "InvalidDeclaration",
+        problem.to_string(),
+        problem_details(name, extra),
+    )
 }
 
 fn declaration_value(declaration: &Declaration) -> Value {
@@ -169,7 +171,9 @@ pub fn name_facts(answer: &str, block_time_seconds: Option<u32>) -> Result<Strin
 /// The vote library's snapshot (JSON, the form `voteCall` reads) of one read of the indexer's
 /// snapshot route: `pages` is a JSON array of the `validatorSnapshot` answers in order, every page
 /// read at the block the first one was read at. Every registered validator is kept, resigned ones
-/// included, so the snapshot knows which accounts may not vote.
+/// included, so the snapshot knows which accounts may not vote. The pages are answers a checked
+/// session decoded (`validatorSnapshot` of an accepted indexer): the function judges that they
+/// are the pages of one read, and the pin and the stamp were judged when each was decoded.
 pub fn vote_snapshot_from_indexer(pages: &str) -> Result<String> {
     let pages: Vec<SnapshotAnswer> = serde_json::from_str(pages).map_err(|error| {
         BindingError::argument(format!("the pages are not snapshot answers: {error}"))
@@ -190,9 +194,9 @@ pub fn vote_snapshot_from_indexer(pages: &str) -> Result<String> {
 }
 
 fn pages_error(problem: &str, error: &SnapshotProblem, extra: Value) -> BindingError {
-    let mut details = json!({ "problem": problem });
-    if let (Some(details), Some(extra)) = (details.as_object_mut(), extra.as_object()) {
-        details.extend(extra.clone());
-    }
-    BindingError::with_details("SnapshotPages", error.to_string(), details)
+    BindingError::with_details(
+        "SnapshotPages",
+        error.to_string(),
+        problem_details(problem, extra),
+    )
 }

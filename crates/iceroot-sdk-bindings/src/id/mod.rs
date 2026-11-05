@@ -51,6 +51,17 @@ use serde_json::{Map, Value};
 use crate::error::{BindingError, Result};
 use crate::json;
 
+/// The `details` of an error: the member `problem` and the members of `extra` (a JSON object, or
+/// nothing). `problem` is written last, so no member of `extra` can replace it.
+pub(crate) fn problem_details(problem: &str, extra: Value) -> Value {
+    let mut details = match extra {
+        Value::Object(members) => members,
+        _ => Map::new(),
+    };
+    details.insert("problem".to_owned(), Value::String(problem.to_owned()));
+    Value::Object(details)
+}
+
 /// The number in the base-unit text of the wire, which `value` must be: ASCII digits only, no
 /// sign, no leading zero, at most 2^128 - 1. A JavaScript number is not accepted, since it could
 /// not hold every value.

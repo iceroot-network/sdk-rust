@@ -632,7 +632,7 @@ impl VoteSnapshot {
     /// Build a snapshot from an indexer's data, marked [`SnapshotSource::Indexer`]: the window's
     /// production, declarations, measured payouts and self-funded shares, which a relay does not
     /// have. A validator that is not resigned is [`ValidatorStatus::Active`] when it holds a seat
-    /// and [`ValidatorStatus::Standby`] when it does not.
+    /// and [`ValidatorStatus::Standby`] when it does not; a resigned one holds no seat here.
     ///
     /// The indexer's units become the library's: seated days are the whole days of the seated
     /// seconds (the part of a day not completed does not count); a measured payout is the
@@ -681,7 +681,9 @@ impl VoteSnapshot {
                 name: validator.name.clone(),
                 address: validator.address.clone(),
                 rank: validator.rank,
-                seated: validator.seated,
+                // A resigned validator holds no seat in the library's terms, whatever the
+                // indexer's snapshot says of the round it resigned in.
+                seated: validator.seated && !status.is_resigned(),
                 status,
                 registered_height: Some(validator.registration_height),
                 seated_days_in_window: Some(seated_days),

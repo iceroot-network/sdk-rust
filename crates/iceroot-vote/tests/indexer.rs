@@ -132,6 +132,17 @@ fn a_validator_without_a_seat_is_standby_and_a_resigned_one_keeps_its_account() 
 }
 
 #[test]
+fn a_resigned_validator_that_the_indexer_still_shows_seated_holds_no_seat_here() {
+    let mut resigned = validator("resigned");
+    resigned.resignation = Some(Resignation::Temporary);
+    assert!(resigned.seated);
+    let built = VoteSnapshot::from_indexer(snapshot(vec![resigned])).unwrap();
+    let record = built.record("resigned").unwrap();
+    assert!(!record.seated);
+    assert_eq!(record.status, ValidatorStatus::ResignedTemporary);
+}
+
+#[test]
 fn seated_seconds_count_whole_days() {
     for (seconds, days) in [
         (0, 0),

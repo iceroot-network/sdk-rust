@@ -12,7 +12,13 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = []
+# The IceRoot chain's own formats (`id`) are on by default. A host that does not use them, such as
+# the WebAssembly module of the core API, turns default features off and leaves out ML-DSA-65 and
+# the version 2 node client.
+default = ["id"]
+# The `id` module: ML-DSA-65 keys, Bech32m addresses, the builders of the chain's transactions,
+# the node API of version 2 and the version 2 sign-in message.
+id = ["dep:iceroot-sdk-id"]
 # Test seam of the bindings' test builds: signatures and ownership proofs with fixed auxiliary
 # randomness, and the vote library's constants and relay-form snapshots. No build that ships may
 # enable it.
@@ -28,7 +34,7 @@ wasm-bindgen = ["dep:js-sys", "dep:wasm-bindgen"]
 [dependencies]
 iceroot-sdk = { workspace = true, features = ["serde", "keystore"] }
 # The IceRoot chain's own formats: ML-DSA-65 keys, Bech32m addresses, ROOT amounts and the builders.
-iceroot-sdk-id.workspace = true
+iceroot-sdk-id = { workspace = true, optional = true }
 # The keystore crate itself, only for the test seam above: the same crate the facade re-exports as
 # `iceroot_sdk::keystore`, with its test-only feature.
 iceroot-keystore = { workspace = true, optional = true, features = ["testing"] }
@@ -41,3 +47,20 @@ zeroize.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
+
+# The integration tests of the `id` module need it.
+[[test]]
+name = "id_api"
+required-features = ["id"]
+
+[[test]]
+name = "id_flows"
+required-features = ["id"]
+
+[[test]]
+name = "id_signin"
+required-features = ["id"]
+
+[[test]]
+name = "id_vectors"
+required-features = ["id"]

@@ -23,6 +23,10 @@
 //!   JavaScript numbers cannot hold every `u64` or `u128`; the TypeScript wrappers make them
 //!   `bigint`.
 //!
+//! The feature `id` (on by default) holds the IceRoot chain's own formats in [`id`]; a host that
+//! turns default features off links none of ML-DSA-65, the Bech32m addresses, the builders and the
+//! version 2 node client.
+//!
 //! The features `fixed-aux` and `keystore-testing` add the test seams of the bindings' test builds
 //! (fixed signing randomness, the keystore vectors' salts and nonces); no build that ships enables
 //! them.
@@ -33,6 +37,7 @@ pub mod api;
 pub mod chain;
 pub mod draft;
 pub mod error;
+#[cfg(feature = "id")]
 pub mod id;
 pub mod json;
 pub mod keys;

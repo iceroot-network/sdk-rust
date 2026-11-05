@@ -9,6 +9,8 @@ The boundary the IceRoot SDK's bindings share. The SDK's TypeScript interface ha
 
 Applications do not depend on this crate. Rust applications use `iceroot-sdk`; web and Tauri applications use the TypeScript package.
 
+The feature `id` (on by default) holds the IceRoot chain's own formats in `id`: ML-DSA-65 keys, Bech32m addresses, the builders of its transactions, the version 2 node API and the version 2 sign-in message. A host that turns default features off, such as the core WebAssembly module of the TypeScript package, links none of it.
+
 The features `fixed-aux` and `keystore-testing` are the test seams of the bindings' test builds (fixed signing randomness, the keystore vectors' salts and nonces). No build that ships enables them; `tools/check-deps.sh` refuses them on any normal edge of the workspace.
 
 `Key::sign_message` refuses, with `InvalidArgument`, an ownership proof's text and any text the sign-in parser accepts for some network, origin, account and time, a lapsed challenge included. A website's sign-in message is signed with `Key::sign_sign_in`, which checks it against the origin of the page that asks and the key's identity first.

@@ -456,6 +456,27 @@ fn a_two_of_three_payment_is_signed_by_two_members_through_the_payload() {
         members,
     };
     read.verify_witness(&record, &scope, &POLICY).unwrap();
+    // One valid signature is not enough for the 2-of-3 account: Heartwood's verifier refuses it.
+    let one = builder(holder, 2)
+        .with_signers(&[0])
+        .unwrap()
+        .transfer(&[(to, root(1))])
+        .unwrap();
+    let one_signed = one.sign(&[(0, &keys[0])]).unwrap();
+    assert!(
+        decodes(&one_signed)
+            .verify_witness(&record, &scope, &POLICY)
+            .is_err()
+    );
+    // Any two of the three members are enough.
+    let other = builder(holder, 2)
+        .with_signers(&[1, 2])
+        .unwrap()
+        .transfer(&[(to, root(1))])
+        .unwrap();
+    decodes(&other.sign(&[(1, &keys[1]), (2, &keys[2])]).unwrap())
+        .verify_witness(&record, &scope, &POLICY)
+        .unwrap();
     // One signature, or the wrong members, are not the planned witness.
     assert!(matches!(
         payment.attach(std::slice::from_ref(&w0)),

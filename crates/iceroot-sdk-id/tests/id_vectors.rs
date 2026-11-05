@@ -90,28 +90,30 @@ fn the_copied_text_names_no_internal_tool_path_or_delivery_id() {
     let dir = vectors_dir();
     let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
     let manifest_text = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+    // Split so that this file does not carry the words itself.
     let internal = [
-        "tools/",
-        "idref",
-        "sign-fixtures",
-        "difftest",
-        // Split so that this file does not carry the words itself.
-        &["hand", "over"].concat(),
-        &["heartwood-", "work"].concat(),
-        "G-VEC",
-        "G-RULES",
-        "G-WIRE",
-        "G-API",
-        "G-MEASURE",
-        "G-GEN",
+        "tools/".to_owned(),
+        ["id", "ref"].concat(),
+        ["sign-", "fixtures"].concat(),
+        ["diff", "test"].concat(),
+        ["hand", "over"].concat(),
+        ["heartwood-", "work"].concat(),
     ];
+    // A delivery id is a step number ("ID-" and a digit) or a gate name ("G-" and a capital letter).
+    let delivery_id = |text: &str| {
+        let bytes = text.as_bytes();
+        bytes
+            .windows(4)
+            .any(|w| w.starts_with(b"ID-") && w[3].is_ascii_digit())
+            || bytes
+                .windows(3)
+                .any(|w| w.starts_with(b"G-") && w[2].is_ascii_uppercase())
+    };
     for (name, text) in [("README.md", &readme), ("manifest.json", &manifest_text)] {
-        for word in internal {
-            assert!(!text.contains(word), "{name} names {word:?}");
+        for word in &internal {
+            assert!(!text.contains(word.as_str()), "{name} names {word:?}");
         }
-        for id in 1..=9 {
-            assert!(!text.contains(&format!("ID-{id}")), "{name} names ID-{id}");
-        }
+        assert!(!delivery_id(text), "{name} names a delivery id");
     }
     let manifest: Value = serde_json::from_str(&manifest_text).unwrap();
     for operation in manifest["operations"].as_array().unwrap() {

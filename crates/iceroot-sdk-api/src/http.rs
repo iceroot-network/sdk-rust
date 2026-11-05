@@ -1,22 +1,9 @@
 //! An async HTTP client over reqwest (feature `http`, native targets only).
 //!
-//! It sends [`Call`]s to a list of relays: reads go to the first relay that answers, a relay that
-//! cannot be reached or answers with a server error is skipped, and HTTP 429 is retried after a
-//! [`Backoff`]; a relay whose retries are spent, or that asks for a wait longer than
-//! [`Backoff::MAX_RETRY_AFTER`], is skipped too. Requests are spent against a [`RequestBudget`]
-//! before they leave, so a busy client waits instead of being refused.
-//!
-//! A client of more than one relay keeps to one chain, so that a failover never takes reads, draft
-//! facts or submissions to a relay of another chain (a devnet generated again, say). Each relay is
-//! asked for its node configuration before its first use, and a relay whose configuration names
-//! another network hash or address byte is never asked anything else by that client. The chain
-//! is the one given ([`HttpClient::for_chain`], or [`HttpOptions::identity`]: a loaded chain's
-//! `Chain::relay_identity` in the core, or a pinned network hash and byte), or else the one of the
-//! first relay the client checks, which it learns then (trust on first use;
-//! [`HttpClient::identity`] says which). A client of one relay without an identity checks nothing,
-//! since it has no relay to fail over to.
-//! The other hosts of the SDK (the TypeScript package, the Tauri plugin and the Go SDK) hold
-//! every relay to the chain they connected to in the same way.
+//! It sends the calls of the chain's node API ([`crate::v2`]) to a relay it was checked against
+//! (see [`CheckedRelay`]): HTTP 429 is waited out once, as the node's `Retry-After` says, and
+//! requests are spent against a [`RequestBudget`] before they leave, so a busy client waits instead
+//! of being refused.
 //!
 //! Requests go to the relays and nowhere else: the client never follows a redirect (the node API
 //! does not redirect), and a relay that answers with one is skipped like a relay that cannot be
@@ -39,16 +26,12 @@
 //!   in the application's `Cargo.lock`; `cargo update -p webpki-root-certs` before each release);
 //! - no revocation is checked: a revoked certificate of a relay is accepted until it expires.
 
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::call::Call;
 use crate::error::ApiError;
 use crate::limits::{Backoff, RateLimit, RequestBudget};
 use crate::request::{MAX_RESPONSE_BYTES, Method, Relay, Request, Response};
-use crate::solar_compat::{SolarCompat, SubmitPlan};
-use crate::types::{RelayIdentity, SubmitReport, TxRecord};
 
 mod v2;
 
@@ -60,7 +43,7 @@ pub use self::v2::{CheckedRelay, V2SendError};
 pub struct HttpOptions {
     /// Time allowed for one request, connection included. Default 15 s.
     pub timeout: Duration,
-    /// The allowance to keep to. Default: the reference implementation's 100 requests a minute.
+    /// The allowance to keep to. Default: 100 requests a minute.
     pub rate_limit: RateLimit,
     /// Retries after HTTP 429.
     pub backoff: Backoff,
@@ -86,33 +69,6 @@ pub struct HttpOptions {
     /// # }
     /// ```
     pub headers: Vec<(String, String)>,
-    /// The chain every relay must serve. The client asks each relay for its node configuration
-    /// before the relay's first use: a relay that names another network hash or byte is skipped
-    /// for the client's lifetime, and one that cannot be checked now (it cannot be reached, or its
-    /// answer is refused) is skipped this time and checked again on the next request.
-    ///
-    /// Default: none. A client of more than one relay then learns the chain from the first relay
-    /// it checks, the first one that answers, and holds every other relay to it; a client of one
-    /// relay checks nothing. Set it when the chain is known beforehand (a pinned network hash, or
-    /// a chain loaded earlier), so that the first relay is held to it too.
-    ///
-    /// ```no_run
-    /// use iceroot_sdk_api::{RelayIdentity, HttpClient, HttpOptions, Relay};
-    ///
-    /// # fn run(nethash: String) -> Result<(), iceroot_sdk_api::ApiError> {
-    /// let options = HttpOptions {
-    ///     identity: Some(RelayIdentity { nethash, network_byte: 90 }),
-    ///     ..HttpOptions::default()
-    /// };
-    /// let relays = vec![
-    ///     Relay::parse("https://devnet.example/api")?,
-    ///     Relay::parse("https://backup.example/api")?,
-    /// ];
-    /// let client = HttpClient::with_options(relays, options)?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub identity: Option<RelayIdentity>,
 }
 
 impl std::fmt::Debug for HttpOptions {
@@ -124,7 +80,6 @@ impl std::fmt::Debug for HttpOptions {
             .field("backoff", &self.backoff)
             .field("user_agent", &self.user_agent)
             .field("headers", &headers)
-            .field("identity", &self.identity)
             .finish()
     }
 }
@@ -137,12 +92,11 @@ impl Default for HttpOptions {
             backoff: Backoff::default(),
             user_agent: concat!("iceroot-sdk-api/", env!("CARGO_PKG_VERSION")).to_owned(),
             headers: Vec::new(),
-            identity: None,
         }
     }
 }
 
-/// Sends [`Call`]s over HTTP.
+/// Sends the calls of the node API over HTTP.
 #[derive(Debug)]
 pub struct HttpClient {
     http: reqwest::Client,
@@ -150,35 +104,10 @@ pub struct HttpClient {
     budget: Mutex<RequestBudget>,
     backoff: Backoff,
     started: Instant,
-    /// The chain every relay must serve, and what is known of each relay's (see
-    /// [`HttpOptions::identity`]).
-    chain: ChainCheck,
-    checked: Vec<AtomicU8>,
 }
-
-/// How an [`HttpClient`] holds its relays to one chain.
-#[derive(Debug)]
-enum ChainCheck {
-    /// One relay and no identity: nothing to fail over to, so nothing is checked.
-    None,
-    /// Every relay must serve the chain given.
-    Given(RelayIdentity),
-    /// Every relay must serve the chain of the first relay checked, learned then.
-    Learned(OnceLock<RelayIdentity>),
-}
-
-/// A relay whose chain is not known yet.
-const UNCHECKED: u8 = 0;
-/// A relay that serves the client's chain.
-const SAME_CHAIN: u8 = 1;
-/// A relay that serves another chain: never asked again.
-const OTHER_CHAIN: u8 = 2;
 
 impl HttpClient {
-    /// A client for `relays`, tried in order, with default options. With more than one relay, it
-    /// learns the chain from the first relay it checks and holds the others to it (see
-    /// [`HttpOptions::identity`]); where the chain is known, [`HttpClient::for_chain`] holds every
-    /// relay to it from the start.
+    /// A client for `relays` with default options.
     ///
     /// # Errors
     ///
@@ -186,35 +115,6 @@ impl HttpClient {
     /// stack cannot be set up (for example no TLS roots).
     pub fn new(relays: Vec<Relay>) -> Result<Self, ApiError> {
         HttpClient::with_options(relays, HttpOptions::default())
-    }
-
-    /// A client for `relays` of the chain `identity`, with default options otherwise: each relay,
-    /// the first one included, is used only once its node configuration names that chain. Give a
-    /// loaded chain's identity (`Chain::relay_identity` in the core), or a pinned network hash
-    /// with the address byte.
-    ///
-    /// ```no_run
-    /// use iceroot_sdk_api::{HttpClient, Relay, RelayIdentity};
-    ///
-    /// # fn run(nethash: String) -> Result<(), iceroot_sdk_api::ApiError> {
-    /// let relays = vec![
-    ///     Relay::parse("https://devnet.example/api")?,
-    ///     Relay::parse("https://backup.example/api")?,
-    /// ];
-    /// let client = HttpClient::for_chain(relays, RelayIdentity { nethash, network_byte: 90 })?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpClient::new`].
-    pub fn for_chain(relays: Vec<Relay>, identity: RelayIdentity) -> Result<Self, ApiError> {
-        let options = HttpOptions {
-            identity: Some(identity),
-            ..HttpOptions::default()
-        };
-        HttpClient::with_options(relays, options)
     }
 
     /// A client for `relays` with explicit options.
@@ -257,38 +157,18 @@ impl HttpClient {
         let http = builder.build().map_err(|e| ApiError::NodeUnavailable {
             detail: format!("HTTP client: {e}"),
         })?;
-        let checked = relays.iter().map(|_| AtomicU8::new(UNCHECKED)).collect();
-        let chain = match options.identity {
-            Some(identity) => ChainCheck::Given(identity),
-            None if relays.len() > 1 => ChainCheck::Learned(OnceLock::new()),
-            None => ChainCheck::None,
-        };
         Ok(HttpClient {
             http,
             relays,
             budget: Mutex::new(RequestBudget::new(options.rate_limit)),
             backoff: options.backoff,
             started: Instant::now(),
-            chain,
-            checked,
         })
     }
 
     /// The relays, in the order they are tried.
     pub fn relays(&self) -> &[Relay] {
         &self.relays
-    }
-
-    /// The chain the client holds its relays to: the one it was given, or the one it learned from
-    /// the first relay it checked (the network hash in lowercase). `None` before a client that
-    /// learns has checked a relay, and for a client of one relay without an identity, which
-    /// checks nothing.
-    pub fn identity(&self) -> Option<RelayIdentity> {
-        match &self.chain {
-            ChainCheck::None => None,
-            ChainCheck::Given(identity) => Some(identity.clone()),
-            ChainCheck::Learned(learned) => learned.get().cloned(),
-        }
     }
 
     fn now_ms(&self) -> u64 {
@@ -371,154 +251,6 @@ impl HttpClient {
             response = response.with_header(name, value);
         }
         Ok(response)
-    }
-
-    /// Sends a call and decodes the answer.
-    ///
-    /// Relays are tried in order: one that cannot be reached, times out, answers with a redirect
-    /// or answers 5xx is skipped. A 429 is retried on the same relay after the backoff; when
-    /// retries are spent, or the relay asks for a wait longer than [`Backoff::MAX_RETRY_AFTER`],
-    /// the next relay is tried, and after the last one the error is [`ApiError::RateLimited`].
-    /// In a client of more than one relay, or one given [`HttpOptions::identity`], a relay is
-    /// first checked to serve the client's chain, and skipped when it does not, or cannot be
-    /// checked now.
-    ///
-    /// # Errors
-    ///
-    /// The decoder's errors, [`ApiError::RateLimited`], and [`ApiError::NodeUnavailable`] or
-    /// [`ApiError::Timeout`] when no relay answered.
-    pub async fn send<T>(&self, call: &Call<T>) -> Result<T, ApiError> {
-        self.exchange(call.request(), |response| call.decode(response))
-            .await
-    }
-
-    /// Sends `request` and decodes the answer with `decode`, exactly as [`HttpClient::send`] sends
-    /// a call: for a host that keeps its calls in another form, such as the SDK's bindings, which
-    /// hold each call with a decoder that writes its answer as JSON. `decode` is called once per
-    /// answer received, so it may be called again after a 429 or on the next relay.
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpClient::send`].
-    pub async fn exchange<T>(
-        &self,
-        request: &Request,
-        decode: impl Fn(&Response) -> Result<T, ApiError>,
-    ) -> Result<T, ApiError> {
-        let mut last = ApiError::NodeUnavailable {
-            detail: "no relay was tried".into(),
-        };
-        for (relay, checked) in self.relays.iter().zip(&self.checked) {
-            if let Err(error) = self.identify(relay, checked).await {
-                last = error;
-                continue;
-            }
-            match self.attempt(relay, request, &decode).await {
-                Ok(result) => return result,
-                Err(error) => last = error,
-            }
-        }
-        Err(last)
-    }
-
-    /// Sends `request` to `relay` alone, with the retries of HTTP 429: the decoded result, or the
-    /// error that skips the relay (it cannot be reached, answers 5xx or with a redirect, or its
-    /// retries are spent).
-    async fn attempt<T>(
-        &self,
-        relay: &Relay,
-        request: &Request,
-        decode: &impl Fn(&Response) -> Result<T, ApiError>,
-    ) -> Result<Result<T, ApiError>, ApiError> {
-        let mut attempt = 0u32;
-        loop {
-            self.spend().await;
-            let response = self.fetch(relay, request).await?;
-            match decode(&response) {
-                Err(ApiError::RateLimited { retry_after }) => {
-                    match self.backoff.delay(attempt, retry_after) {
-                        Some(wait) => {
-                            self.block(wait);
-                            attempt = attempt.saturating_add(1);
-                        }
-                        // Retries spent, or a wait longer than the client keeps: another relay
-                        // may answer, and none is blocked for this one.
-                        None => return Err(ApiError::RateLimited { retry_after }),
-                    }
-                }
-                Err(error @ ApiError::Refused { status, .. }) if status >= 500 => {
-                    return Err(error);
-                }
-                result => return Ok(result),
-            }
-        }
-    }
-
-    /// Whether `relay` may be used: only once its node configuration names the client's chain,
-    /// the one given or, for the first relay checked, the one it names, which the client learns.
-    /// A relay of another chain is refused for the client's lifetime; one that cannot be checked
-    /// now is refused with the check's error, and checked again next time.
-    async fn identify(&self, relay: &Relay, checked: &AtomicU8) -> Result<(), ApiError> {
-        if matches!(self.chain, ChainCheck::None) {
-            return Ok(());
-        }
-        let other_chain = || ApiError::NodeUnavailable {
-            detail: format!("{} serves another chain than the client's", relay.as_str()),
-        };
-        match checked.load(Ordering::Relaxed) {
-            SAME_CHAIN => return Ok(()),
-            OTHER_CHAIN => return Err(other_chain()),
-            _ => {}
-        }
-        let call = SolarCompat::new(0).node_configuration();
-        let node = self
-            .attempt(relay, call.request(), &|response| call.decode(response))
-            .await
-            .and_then(|result| result)?;
-        let identity = match &self.chain {
-            ChainCheck::Given(identity) => identity,
-            ChainCheck::Learned(learned) => {
-                learned.get_or_init(|| RelayIdentity::of(&node.network))
-            }
-            ChainCheck::None => return Ok(()),
-        };
-        if identity.matches(&node.network) {
-            checked.store(SAME_CHAIN, Ordering::Relaxed);
-            Ok(())
-        } else {
-            checked.store(OTHER_CHAIN, Ordering::Relaxed);
-            Err(other_chain())
-        }
-    }
-
-    /// Sends every call of a submission plan and joins the outcomes in submission order.
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpClient::send`], for the first request that fails. Earlier requests of the plan
-    /// may have reached the pool; look their transactions up before submitting them again.
-    pub async fn submit(&self, plan: &SubmitPlan) -> Result<SubmitReport, ApiError> {
-        let mut reports = Vec::with_capacity(plan.calls().len());
-        for call in plan.calls() {
-            reports.push(self.send(call).await?);
-        }
-        Ok(plan.finish(reports))
-    }
-
-    /// Finds a transaction in a block, or else in the node's pool.
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpClient::send`], and [`ApiError::InvalidRequest`] for an empty id.
-    pub async fn find_transaction(
-        &self,
-        api: &SolarCompat,
-        id: &str,
-    ) -> Result<Option<TxRecord>, ApiError> {
-        if let Some(record) = self.send(&api.transaction(id)?).await? {
-            return Ok(Some(record));
-        }
-        self.send(&api.unconfirmed_transaction(id)?).await
     }
 }
 

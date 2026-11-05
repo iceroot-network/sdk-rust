@@ -457,3 +457,32 @@ async fn a_host_that_keeps_calls_in_another_form_gets_the_same_wait_and_sees_eve
     assert_eq!(tip, 2);
     assert_eq!(*answers.lock().unwrap(), [429, 200]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_extra_headers_are_sent_and_their_values_are_never_shown() {
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (200, fixture("network-status.answer.json")),
+    ])
+    .await;
+    let secret = "Bearer s3cret-t0ken";
+    let with_token = HttpOptions {
+        headers: vec![("authorization".to_owned(), secret.to_owned())],
+        ..options(0)
+    };
+    assert!(!format!("{with_token:?}").contains("s3cret"));
+    let relay = Relay::parse(&url).unwrap();
+    let client = HttpClient::with_options(vec![relay.clone()], with_token).unwrap();
+    assert!(!format!("{client:?}").contains("s3cret"));
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    client.send_v2(&checked, |api| api.status()).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for request in seen.iter() {
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret-t0ken")
+        );
+    }
+}

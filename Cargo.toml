@@ -37,6 +37,7 @@ iceroot-sdk-api = { path = "crates/iceroot-sdk-api" }
 iceroot-vote = { path = "crates/iceroot-vote" }
 iceroot-keystore = { path = "crates/iceroot-keystore" }
 iceroot-sdk-id = { path = "crates/iceroot-sdk-id" }
+iceroot-sdk-legacy = { path = "crates/iceroot-sdk-legacy" }
 
 # Heartwood Core's byte-exact layer: keys, addresses, signatures, the transaction codec, the
 # milestone rules, the fee floor and the message signing domain, at its tagged release. No feature

@@ -36,6 +36,9 @@ use crate::api::response;
 use crate::error::{BindingError, Result};
 use crate::json;
 
+/// The largest integer a JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
 /// One connection of the event stream.
 #[derive(Debug)]
 pub struct IndexerStream {
@@ -126,13 +129,14 @@ fn cursor_of(text: &str) -> Result<StreamCursor> {
             )),
         };
     };
-    let last = match last.as_u64() {
+    // A number is exact only up to 2^53 - 1; a larger id crosses as a decimal string.
+    let last = match last.as_u64().filter(|number| *number <= MAX_SAFE_INTEGER) {
         Some(number) => number,
         None => super::decimal_u64(last, "lastId")?,
     };
     StreamCursor::resuming(last, epoch).ok_or_else(|| {
         BindingError::argument(
-            "a cursor is a last event id below 2^64 - 1 and an epoch of 16 lowercase hexadecimal digits",
+            "a cursor is a last event id below 2^64 - 1 and an epoch of 16 lowercase hex digits",
         )
     })
 }

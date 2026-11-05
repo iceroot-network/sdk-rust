@@ -32,11 +32,13 @@
 //! | `validatorSnapshot` | `block?`, `page?` | `SnapshotAnswer` |
 //!
 //! The routes the indexer shares with the relay are prepared with the arguments of
-//! [`super::api`]: `networkStatus`, `networkOptions`, `networkConfiguration`, `networkFees`, `block`,
-//! `blockTransaction`, `accountBalance`, `accountAllBalances`, `assetList` and `asset`. The pool
-//! and live-state operations (`mempool`, `mempoolTransaction`, `accountDetails`, `submit`,
-//! `validatorList`, `validator`, `validatorVoters`, `roundValidators`, `name`) are the relay's: the
-//! indexer answers them `not_supported`, so a session refuses them at the call.
+//! [`super::api`]: `networkStatus`, `networkOptions`, `networkFees`, `block`, `blockTransaction`,
+//! `accountBalance`, `accountAllBalances`, `assetList` and `asset`. The configuration is read with
+//! [`IndexerSession::configuration`] and [`IndexerSession::accept_configuration`], which hold it to
+//! the ceremony the indexer was accepted with. The pool and live-state operations (`mempool`,
+//! `mempoolTransaction`, `accountDetails`, `submit`, `validatorList`, `validator`,
+//! `validatorVoters`, `roundValidators`, `name`) are the relay's: the indexer answers them
+//! `not_supported`, so a session refuses them at the call.
 //!
 //! A `validator` is `{ name }` or `{ address }`; `block` is `{ index?, hash? }`; `page` is
 //! `{ offset, limit }`; `currency` is `"ROOT"` (or 64 zeros); heights are numbers or decimal strings.
@@ -52,7 +54,7 @@ use serde_json::{Map, Value};
 
 use super::api::{
     PreparedCall, currency_of, erase, flag, hash, height, optional_block, paging, pin_json,
-    prepare_relay, unchecked,
+    prepare_relay,
 };
 use super::stream::IndexerStream;
 use super::{decimal_u64, only};
@@ -61,10 +63,9 @@ use crate::error::{BindingError, Result};
 use crate::json;
 
 /// The operations the indexer shares with the relay, prepared by the node Session's code.
-const SHARED: [&str; 10] = [
+const SHARED: [&str; 9] = [
     "networkStatus",
     "networkOptions",
-    "networkConfiguration",
     "networkFees",
     "block",
     "blockTransaction",
@@ -130,7 +131,9 @@ impl IndexerSession {
         })
     }
 
-    /// Whether both answers were read and the indexer was accepted.
+    /// Whether both answers were read and the indexer was accepted. It stays true when a later
+    /// status shows the indexer unusable: [`IndexerSession::accept`] and
+    /// [`IndexerSession::reaches`] judge the status held, the calls stay available.
     pub fn is_checked(&self) -> bool {
         matches!(self.held, Held::Checked { .. })
     }
@@ -156,7 +159,9 @@ impl IndexerSession {
 
     /// Reads the answer to [`IndexerSession::configuration`] and keeps it: an indexer of another
     /// chain id, genesis hash or network name is refused (`WrongChain`) before anything else of it
-    /// is returned. On a checked session it is a later read, held to the pin like the first.
+    /// is returned. On a checked session it is a later read, held to the pin and to the ceremony
+    /// the indexer was accepted with; the checks of the routes keep the epoch and ceremony of the
+    /// first read.
     pub fn accept_configuration(
         &mut self,
         status: u16,
@@ -286,7 +291,9 @@ impl IndexerSession {
 
     /// One connection of the event stream (`GET /events`), resuming at `cursor` (JSON `{ lastId?,
     /// epoch? }`, the shape [`IndexerStream::reconnect`] writes; empty for a first connection).
-    /// Refused with `RelayNotChecked` until the indexer was accepted.
+    /// Refused with `RelayNotChecked` until the indexer was accepted. A stream made from a cursor
+    /// starts with the default reconnection delay: the host keeps the last `delayMs` it was given
+    /// by [`IndexerStream::reconnect`] and decides on the wait itself.
     pub fn event_stream(&self, cursor: &str) -> Result<IndexerStream> {
         let Held::Checked { indexer, .. } = &self.held else {
             return Err(unchecked());
@@ -303,6 +310,12 @@ impl IndexerSession {
         if SHARED.contains(&operation) {
             return prepare_relay(indexer.api(), operation, args);
         }
+        if operation == "networkConfiguration" {
+            return Err(BindingError::argument(
+                "the configuration is read with configuration() and accept_configuration(), \
+                 which hold it to the ceremony the indexer was accepted with",
+            ));
+        }
         if RELAY_ONLY.contains(&operation) {
             return Err(BindingError::argument(format!(
                 "{operation:?} is served by the relay; the indexer answers it not_supported"
@@ -312,6 +325,14 @@ impl IndexerSession {
         only(&args, arguments(operation)?, "the arguments")?;
         prepare_own(indexer, operation, &args)
     }
+}
+
+fn unchecked() -> BindingError {
+    BindingError::new(
+        "RelayNotChecked",
+        "the indexer's configuration and status were not both read and accepted yet; only the \
+         configuration and the status can be asked",
+    )
 }
 
 /// The members each of the indexer's own operations reads.
@@ -578,12 +599,14 @@ fn optional_validator(args: &Map<String, Value>) -> Result<Option<ValidatorId>> 
 }
 
 /// The page that follows the one that was asked for, as `{ offset, limit }` JSON, for a host that
-/// reads a listing to its end: `answer` is a paged answer of a route (one with `total_count`,
+/// reads a listing to its end: `answer` is a paged answer of a route (one with `total_count`:
 /// every search, the rounds, terms, sharing, declarations and snapshot routes) in the node's JSON
 /// and `asked` the page it was asked for (`{ offset, limit }` as given to `page`; empty for the
-/// first page of 100 that a call without `page` asks for). `None` when the list ends. A listing the node's paging does not reach (an offset
-/// above 1,000,000) is `InvalidRequest`, not the end; an answer that is not a paged answer is
-/// `InvalidArgument`.
+/// first page of 100 that a call without `page` asks for). `None` when the list ends.
+///
+/// A listing the node's paging does not reach (an offset above 1,000,000) is `InvalidRequest`, not
+/// the end. An answer that is not a paged answer, or whose `next_offset` does not move past the
+/// offset asked for (a loop), is `InvalidArgument`.
 pub fn next_page(answer: &str, asked: &str) -> Result<Option<String>> {
     let answer: Value = serde_json::from_str(answer)
         .map_err(|error| BindingError::argument(format!("the answer is not JSON: {error}")))?;
@@ -608,6 +631,11 @@ pub fn next_page(answer: &str, asked: &str) -> Result<Option<String>> {
     let next = next
         .as_u64()
         .ok_or_else(|| BindingError::argument("next_offset is not a number"))?;
+    if next <= u64::from(asked.offset()) {
+        return Err(BindingError::argument(
+            "next_offset does not move past the page that was asked for",
+        ));
+    }
     let page = u32::try_from(next)
         .ok()
         .and_then(|offset| Paging::new(offset, asked.limit()).ok())

@@ -217,6 +217,18 @@ fn a_resuming_connection_names_the_last_event_in_the_query_and_the_header() {
         json_of(&stream.cursor()),
         json!({ "lastId": "5", "epoch": EPOCH })
     );
+    // The largest exact number, and the next id as a string.
+    let largest = session()
+        .event_stream(r#"{"lastId":9007199254740991}"#)
+        .unwrap();
+    assert_eq!(
+        json_of(&largest.cursor()),
+        json!({ "lastId": "9007199254740991", "epoch": null })
+    );
+    let above = session()
+        .event_stream(r#"{"lastId":"9007199254740993"}"#)
+        .unwrap();
+    assert_eq!(json_of(&above.cursor())["lastId"], "9007199254740993");
     // No epoch is held yet: the id alone resumes.
     let alone = session().event_stream(r#"{"lastId":"0"}"#).unwrap();
     assert_eq!(
@@ -233,6 +245,9 @@ fn a_cursor_names_a_position_the_indexer_could_hold_and_nothing_else() {
         r#"{"lastId":"01"}"#,
         r#"{"lastId":"-1"}"#,
         r#"{"lastId":"18446744073709551615"}"#,
+        // A number above 2^53 - 1 has lost digits before it got here: it must be a string.
+        r#"{"lastId":9007199254740993}"#,
+        r#"{"lastId":1.5}"#,
         r#"{"lastId":"5","epoch":"0123"}"#,
         r#"{"lastId":"5","epoch":"0123456789ABCDEF"}"#,
         // An epoch without a position.

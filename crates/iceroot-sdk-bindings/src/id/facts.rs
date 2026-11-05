@@ -124,8 +124,8 @@ pub fn declaration_escape(text: &str) -> String {
 /// The declaration the memo of `transaction` (a transaction of a `blockTransaction` answer, in
 /// the node's JSON) makes: `None` for a transaction with no memo and for a block-level
 /// transaction, else the declaration in the form of [`declaration_parse`], or `InvalidDeclaration`
-/// when the memo is unparsed. That the sender is a validator's account, and whether this memo is the
-/// one that applies, are questions of the chain's history (`validatorDeclarations`).
+/// when the memo is unparsed. That the sender is a validator's account, and whether this memo is
+/// the one that applies, are questions of the chain's history (`validatorDeclarations`).
 pub fn declaration_from_transaction(transaction: &str) -> Result<Option<String>> {
     let transaction: Transaction = serde_json::from_str(transaction).map_err(|error| {
         BindingError::argument(format!("the transaction is not an answer: {error}"))

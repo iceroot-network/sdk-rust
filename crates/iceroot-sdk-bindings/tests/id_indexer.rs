@@ -613,13 +613,17 @@ fn the_routes_the_indexer_shares_with_the_relay_are_built_by_the_nodes_code() {
         serde_json::from_str::<Value>(&lagged).unwrap(),
         value("indexer-network-status.answer.json")
     );
-    // Configuration read again through the shared call.
+    // The configuration is read with its own two calls, which hold it to the ceremony; the
+    // generic operation is not offered.
     assert!(
         session
             .configuration()
             .request()
             .contains("/network/configuration")
     );
+    let error = fails(session.prepare("networkConfiguration", "{}"));
+    assert_eq!(code(&error), "InvalidArgument");
+    assert!(error.message().contains("accept_configuration"));
 }
 
 #[test]
@@ -891,6 +895,15 @@ fn the_next_page_follows_next_offset_and_ends_with_it() {
         code(&fails(next_page(&first, r#"{"offset":0,"limit":1,"x":1}"#))),
         "InvalidArgument"
     );
+    // A `next_offset` that does not move past the page asked for would loop a reader.
+    for next in [5, 3] {
+        let answer = json!({ "next_offset": next, "total_count": 9 }).to_string();
+        assert_eq!(
+            code(&fails(next_page(&answer, r#"{"offset":5,"limit":1}"#))),
+            "InvalidArgument",
+            "{answer}"
+        );
+    }
     for not_paged in [r#"{"next_offset":1}"#, r#"{"events":[]}"#, "[]", "null"] {
         assert_eq!(
             code(&fails(next_page(not_paged, &asked))),
@@ -937,7 +950,7 @@ fn a_status_of_a_halted_indexer_read_after_accept_is_refused_by_accept_and_reach
         session
             .accept_status(200, "", fixture(fixture_name).as_bytes())
             .unwrap();
-        // The status is kept as read, and the indexer is no longer usable.
+        // The status is kept as read, and the indexer is judged unusable by accept and reaches.
         let error = fails(session.accept());
         assert_eq!(code(&error), "Indexer", "{fixture_name}");
         assert_eq!(error.details()["problem"], problem);

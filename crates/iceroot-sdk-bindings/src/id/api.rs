@@ -421,7 +421,7 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
     })
 }
 
-pub(super) fn unchecked() -> BindingError {
+fn unchecked() -> BindingError {
     BindingError::new(
         "RelayNotChecked",
         "the relay's configuration was not read and checked yet; only the configuration can be asked",

@@ -70,6 +70,9 @@ pub enum ChainProblem {
     /// A relay serves a network of another name than the loaded one.
     #[error("the network's name is not the loaded network's")]
     NetworkName,
+    /// A relay states another network epoch than the loaded network.
+    #[error("the network's epoch is not the loaded network's")]
+    Epoch,
     /// The network's name cannot be part of a ceremony id (1 to 255 ASCII bytes).
     #[error("the network's name cannot be part of a ceremony id")]
     CeremonyName,
@@ -77,7 +80,7 @@ pub enum ChainProblem {
 
 impl ChainProblem {
     /// A stable string for the problem: `not-id-profile`, `no-prefix`, `prefix`, `coin-type`,
-    /// `chain-id`, `genesis-hash`, `no-genesis`, `network-name` or `ceremony-name`.
+    /// `chain-id`, `genesis-hash`, `no-genesis`, `network-name`, `epoch` or `ceremony-name`.
     pub const fn as_str(&self) -> &'static str {
         match self {
             ChainProblem::NotIdProfile => "not-id-profile",
@@ -88,6 +91,7 @@ impl ChainProblem {
             ChainProblem::GenesisHash { .. } => "genesis-hash",
             ChainProblem::NoGenesis => "no-genesis",
             ChainProblem::NetworkName => "network-name",
+            ChainProblem::Epoch => "epoch",
             ChainProblem::CeremonyName => "ceremony-name",
         }
     }

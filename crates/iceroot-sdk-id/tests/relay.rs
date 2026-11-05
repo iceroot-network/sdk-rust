@@ -123,6 +123,12 @@ fn a_configuration_is_held_to_the_loaded_chain() {
         check_configuration(&chain, &other_network),
         Err(Error::Chain(ChainProblem::NetworkName))
     ));
+    let mut other_epoch = spec.clone();
+    other_epoch.epoch_unix += 1;
+    assert!(matches!(
+        check_configuration(&chain, &other_epoch),
+        Err(Error::Chain(ChainProblem::Epoch))
+    ));
     let mut mainnet_prefix = spec;
     "ice".clone_into(&mut mainnet_prefix.hrp);
     assert!(matches!(

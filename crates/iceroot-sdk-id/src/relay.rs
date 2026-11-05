@@ -43,7 +43,9 @@ fn pin(chain_id: Option<u64>, genesis_hash: Option<[u8; 32]>) -> Result<ChainPin
 }
 
 /// Whether `configuration` is the configuration of `chain`: its chain id and genesis hash
-/// (`IdChain::check_identity`), its network name and its address prefix.
+/// (`IdChain::check_identity`), its network name, address prefix and epoch. The ceremony id is
+/// not compared: it is made from the ceremony's nonce, which a network description does not
+/// carry.
 pub fn check_configuration(chain: &IdChain, configuration: &Configuration) -> Result<(), Error> {
     chain.check_identity(
         configuration.chain_id,
@@ -52,21 +54,28 @@ pub fn check_configuration(chain: &IdChain, configuration: &Configuration) -> Re
     if configuration.hrp != chain.hrp().as_str() {
         return Err(ChainProblem::Prefix {
             expected: chain.hrp().as_str(),
-            actual: wire_name(&configuration.hrp),
+            actual: hrp_of(&configuration.hrp).map_or("an unknown prefix", WireHrp::as_str),
         }
         .into());
     }
     if configuration.network != chain.name() {
         return Err(ChainProblem::NetworkName.into());
     }
+    let network = chain.network();
+    if configuration.epoch != network.epoch
+        || configuration.epoch_unix != u64::from(network.epoch_seconds)
+    {
+        return Err(ChainProblem::Epoch.into());
+    }
     Ok(())
 }
 
-fn wire_name(text: &str) -> &'static str {
+/// The address prefix a configuration names.
+fn hrp_of(text: &str) -> Option<WireHrp> {
     match text {
-        "ice" => WireHrp::Ice.as_str(),
-        "tice" => WireHrp::Tice.as_str(),
-        _ => "an unknown prefix",
+        "ice" => Some(WireHrp::Ice),
+        "tice" => Some(WireHrp::Tice),
+        _ => None,
     }
 }
 
@@ -77,11 +86,7 @@ fn wire_name(text: &str) -> &'static str {
 /// configuration names one at the next height (`next_milestone`): a builder that is about to
 /// sign across a milestone reads `/network/fees` and the configuration again.
 pub fn fee_schedule(configuration: &Configuration) -> Result<FeeSchedule, Error> {
-    let hrp = match configuration.hrp.as_str() {
-        "ice" => WireHrp::Ice,
-        "tice" => WireHrp::Tice,
-        _ => return Err(ChainProblem::NoPrefix.into()),
-    };
+    let hrp = hrp_of(&configuration.hrp).ok_or(ChainProblem::NoPrefix)?;
     let mut entry: Map<String, Value> = configuration.milestone.clone();
     entry.insert("height".to_owned(), json!(1));
     let document = json!({ "milestones": [Value::Object(entry)] });

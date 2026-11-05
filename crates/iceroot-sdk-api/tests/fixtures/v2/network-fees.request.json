@@ -1,0 +1,4 @@
+{
+  "network_identifier": { "blockchain": "iceroot", "network": "iceroot-devnet" },
+  "estimates": [ { "operation": "TRANSFER", "size": 5426, "signatures": 1 } ]
+}

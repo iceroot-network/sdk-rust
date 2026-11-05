@@ -1,0 +1,22 @@
+{
+  "version": { "api_version": "2", "node_version": "0.1.0" },
+  "allow": {
+    "operation_statuses": [ { "status": "SUCCESS", "successful": true } ],
+    "operation_types": [ "GENESIS_ISSUE", "SECOND_KEY_REGISTER", "VALIDATOR_REGISTER", "TRANSFER", "VALIDATOR_RESIGN", "BURN", "VOTE", "KEY_ROTATE", "VALIDATOR_UPDATE", "MULTISIG_REGISTER", "NAME_REGISTER", "NAME_CLAIM", "SHARE_DECLARE", "FEE", "REWARD", "DONATION" ],
+    "errors": [
+      { "code": 1000, "message": "invalid_request", "retriable": false },
+      { "code": 2000, "message": "block_not_found", "retriable": true }
+    ],
+    "historical_balance_lookup": false,
+    "call_methods": [],
+    "balance_exemptions": [],
+    "mempool_coins": false,
+    "block_hash_case": "lower_case",
+    "transaction_hash_case": "lower_case"
+  },
+  "metadata": {
+    "transaction_formats": [ 1 ],
+    "header_versions": [ 1 ],
+    "operations": [ { "type_group": 1, "type": 6, "type_name": "TRANSFER" } ]
+  }
+}

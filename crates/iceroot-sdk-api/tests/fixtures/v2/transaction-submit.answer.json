@@ -1,0 +1,9 @@
+{
+  "accepted": [ { "hash": "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378" } ],
+  "broadcast": [ { "hash": "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378" } ],
+  "excess": [],
+  "invalid": [
+    { "index": 1, "transaction_identifier": { "hash": "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378" },
+      "error": { "code": 3000, "message": "transaction_refused", "retriable": false, "details": { "refusal": "already_in_pool" } } }
+  ]
+}

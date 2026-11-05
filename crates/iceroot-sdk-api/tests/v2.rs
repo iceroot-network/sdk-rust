@@ -1,0 +1,660 @@
+//! The v2 client against the examples of the API specification: the request of every route,
+//! the reading of every answer, the pinning of a relay, the node's errors and the rate limit.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use iceroot_sdk_api::v2::{
+    AmountValue, Api, AuthState, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Error,
+    ErrorCode, FeeQuery, Hash32, MempoolPage, OperationType, Options, Paging,
+    PartialBlockIdentifier, Status, TransactionMetadata, Unchecked, network_list,
+};
+use iceroot_sdk_api::{Method, Response};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+const ALICE: &str = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+const BOB: &str = "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye";
+const GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
+const TIP: &str = "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe";
+const POOL_TX: &str = "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378";
+
+fn bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
+    fs::read(path.join(name)).unwrap()
+}
+
+fn value(name: &str) -> Value {
+    serde_json::from_slice(&bytes(name)).unwrap()
+}
+
+fn answer(name: &str) -> Response {
+    Response::new(200, bytes(name))
+}
+
+fn hash(text: &str) -> Hash32 {
+    Hash32::from_hex(text).unwrap()
+}
+
+fn pin() -> ChainPin {
+    ChainPin::new(Some(27668), Some(*hash(GENESIS).as_bytes())).unwrap()
+}
+
+/// The client of a relay whose configuration was checked against the full pin.
+fn api() -> Api {
+    let relay = Unchecked::new(pin(), "iceroot-devnet").unwrap();
+    let configuration = relay
+        .configuration()
+        .decode(&answer("network-configuration.answer.json"));
+    relay.accept(&configuration.unwrap()).unwrap()
+}
+
+/// The request is a POST of the fixture's body to the route.
+fn sends<T>(call: &iceroot_sdk_api::v2::Call<T>, route: &str, fixture: &str) {
+    let request = call.request();
+    assert_eq!(request.method(), Method::Post);
+    assert_eq!(request.path(), route);
+    assert!(request.query().is_empty());
+    let body: Value = serde_json::from_str(request.body().unwrap()).unwrap();
+    assert_eq!(body, value(fixture), "{route}");
+}
+
+/// The answer is read into `T`, and writing `T` out again gives the answer: no field is lost.
+fn loses_nothing<T: DeserializeOwned + Serialize>(fixture: &str, read: &T) {
+    assert_eq!(
+        serde_json::to_value(read).unwrap(),
+        value(fixture),
+        "{fixture}"
+    );
+    let again: T = serde_json::from_slice(&bytes(fixture)).unwrap();
+    assert_eq!(serde_json::to_value(&again).unwrap(), value(fixture));
+}
+
+#[test]
+fn network_list_asks_for_nothing_and_names_one_network() {
+    let call = network_list();
+    sends(&call, "/network/list", "network-list.request.json");
+    let list = call.decode(&answer("network-list.answer.json")).unwrap();
+    assert_eq!(list.network_identifiers[0].network, "iceroot-devnet");
+    loses_nothing("network-list.answer.json", &list);
+}
+
+#[test]
+fn configuration_is_read_and_makes_the_client() {
+    let relay = Unchecked::new(pin(), "iceroot-devnet").unwrap();
+    let call = relay.configuration();
+    sends(&call, "/network/configuration", "request-common.json");
+    let configuration = call
+        .decode(&answer("network-configuration.answer.json"))
+        .unwrap();
+    loses_nothing("network-configuration.answer.json", &configuration);
+    assert_eq!(configuration.chain_id, 27668);
+    assert_eq!(configuration.genesis_hash, hash(GENESIS));
+    assert_eq!(configuration.milestones.len(), 1);
+    let api = relay.accept(&configuration).unwrap();
+    assert_eq!(api.hrp(), "tice");
+    assert_eq!(api.network(), "iceroot-devnet");
+    sends(
+        &api.configuration(),
+        "/network/configuration",
+        "request-common.json",
+    );
+}
+
+#[test]
+fn status_options_and_fees_follow_the_examples() {
+    let api = api();
+    sends(&api.status(), "/network/status", "request-common.json");
+    let status = api
+        .status()
+        .decode(&answer("network-status.answer.json"))
+        .unwrap();
+    loses_nothing("network-status.answer.json", &status);
+    assert_eq!(status.current_block_identifier.index, 2);
+    assert!(status.sync_status.synced && status.peers.is_none());
+
+    sends(&api.options(), "/network/options", "request-common.json");
+    let options = api
+        .options()
+        .decode(&answer("network-options.answer.json"))
+        .unwrap();
+    loses_nothing("network-options.answer.json", &options);
+    // The error entries the node lists are the table of the specification.
+    for entry in &options.allow.errors {
+        let code = ErrorCode::from_code(entry.code);
+        assert_eq!(code.message(), Some(entry.message.as_str()));
+        assert_eq!(code.retriable(), entry.retriable);
+    }
+
+    let asked = [FeeQuery {
+        operation: "TRANSFER".into(),
+        size: 5426,
+        signatures: 1,
+    }];
+    let call = api.fees(&asked).unwrap();
+    sends(&call, "/network/fees", "network-fees.request.json");
+    let fees = call.decode(&answer("network-fees.answer.json")).unwrap();
+    loses_nothing("network-fees.answer.json", &fees);
+    assert_eq!(fees.estimates.unwrap()[0].fee, 40_562_500_000_000_000);
+    // An estimate that is not the one asked for is not believed; the limits are the route's.
+    let other = [FeeQuery {
+        operation: "VOTE".into(),
+        size: 5426,
+        signatures: 1,
+    }];
+    let err = api
+        .fees(&other)
+        .unwrap()
+        .decode(&answer("network-fees.answer.json"));
+    assert!(matches!(err, Err(Error::BadResponse { .. })));
+    assert!(api.fees(&vec![asked[0].clone(); 21]).is_err());
+    assert!(
+        api.fees(&[FeeQuery {
+            size: 0,
+            ..asked[0].clone()
+        }])
+        .is_err()
+    );
+}
+
+#[test]
+fn blocks_are_read_by_height_hash_or_tip() {
+    let api = api();
+    let call = api.block(PartialBlockIdentifier::default(), false);
+    sends(&call, "/block", "block.request.json");
+    let two = call.decode(&answer("block-two.answer.json")).unwrap();
+    loses_nothing("block-two.answer.json", &two);
+    assert_eq!(
+        two.block.block_identifier,
+        BlockIdentifier {
+            index: 2,
+            hash: hash(TIP)
+        }
+    );
+    assert!(matches!(
+        two.block.transactions[0].metadata,
+        TransactionMetadata::Block(_)
+    ));
+    assert_eq!(
+        two.block.transactions[0].operations[0].kind,
+        OperationType::Donation
+    );
+    assert_eq!(two.block.metadata.reward, 1_800_000_000_000_000_000);
+
+    let by_index = PartialBlockIdentifier {
+        index: Some(1),
+        hash: None,
+    };
+    let call = api.block(by_index, true);
+    let body: Value = serde_json::from_str(call.request().body().unwrap()).unwrap();
+    assert_eq!(body["block_identifier"], json!({ "index": 1 }));
+    assert_eq!(body["include_raw"], json!(true));
+    let genesis = call.decode(&answer("block-genesis.answer.json")).unwrap();
+    loses_nothing("block-genesis.answer.json", &genesis);
+    assert_eq!(
+        genesis.block.parent_block_identifier,
+        genesis.block.block_identifier
+    );
+    let TransactionMetadata::Transaction(details) = &genesis.block.transactions[0].metadata else {
+        panic!("the issuance is a transaction");
+    };
+    assert_eq!(
+        (details.type_name.as_str(), details.size),
+        ("GENESIS_ISSUE", 197)
+    );
+    // A block that is not the one asked for is not believed.
+    let both = PartialBlockIdentifier {
+        index: Some(2),
+        hash: Some(hash(GENESIS)),
+    };
+    let err = api
+        .block(both, false)
+        .decode(&answer("block-genesis.answer.json"));
+    assert!(matches!(err, Err(Error::BadResponse { .. })));
+    let err = api
+        .block(by_index, false)
+        .decode(&answer("block-two.answer.json"));
+    assert!(matches!(err, Err(Error::BadResponse { .. })));
+}
+
+#[test]
+fn transactions_of_a_block_and_of_the_pool() {
+    let api = api();
+    let block = BlockIdentifier {
+        index: 1,
+        hash: hash(GENESIS),
+    };
+    let issue = hash("11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c");
+    let call = api.block_transaction(block, issue, false);
+    sends(
+        &call,
+        "/block/transaction",
+        "block-transaction.request.json",
+    );
+    let found = call
+        .decode(&answer("block-transaction.answer.json"))
+        .unwrap();
+    loses_nothing("block-transaction.answer.json", &found);
+    let err = api
+        .block_transaction(block, hash(POOL_TX), false)
+        .decode(&answer("block-transaction.answer.json"));
+    assert!(matches!(err, Err(Error::BadResponse { .. })));
+
+    let call = api.mempool_transaction(hash(POOL_TX), false);
+    sends(
+        &call,
+        "/mempool/transaction",
+        "mempool-transaction.request.json",
+    );
+    let pooled = call
+        .decode(&answer("mempool-transaction.answer.json"))
+        .unwrap();
+    loses_nothing("mempool-transaction.answer.json", &pooled);
+    let transaction = pooled.transaction;
+    assert!(
+        transaction.operations[0]
+            .amount
+            .as_ref()
+            .unwrap()
+            .value
+            .negative
+    );
+    assert_eq!(
+        transaction.operations[1]
+            .related_operations
+            .as_ref()
+            .map(Vec::len),
+        None
+    );
+    let TransactionMetadata::Transaction(details) = transaction.metadata else {
+        panic!("a transfer");
+    };
+    assert_eq!(
+        (details.nonce, details.fee, details.position),
+        (1, 40_562_500_000_000_000, None)
+    );
+    assert_eq!(details.witness[0].signature_length, 3309);
+    assert_eq!(details.memo, "invoice 1042");
+}
+
+#[test]
+fn the_mempool_pages_by_offset() {
+    let api = api();
+    let call = api.mempool(Paging::first());
+    sends(&call, "/mempool", "mempool.request.json");
+    let page = call.decode(&answer("mempool.answer.json")).unwrap();
+    loses_nothing("mempool.answer.json", &page);
+    assert_eq!(
+        (page.total_count, page.next_paging(Paging::first())),
+        (1, None)
+    );
+
+    let two = Paging::new(0, 2).unwrap();
+    let first: MempoolPage = api
+        .mempool(two)
+        .decode(&answer("mempool.page.answer.json"))
+        .unwrap();
+    let next = first.next_paging(two).unwrap();
+    assert_eq!((next.offset(), next.limit()), (2, 2));
+    let last = api
+        .mempool(next)
+        .decode(&answer("mempool.last-page.answer.json"))
+        .unwrap();
+    assert_eq!(last.next_paging(next), None);
+    // A page larger than asked for, or one that does not continue where it should, is refused.
+    let one = Paging::new(0, 1).unwrap();
+    assert!(
+        api.mempool(one)
+            .decode(&answer("mempool.page.answer.json"))
+            .is_err()
+    );
+    assert!(
+        api.mempool(two)
+            .decode(&answer("mempool.last-page.answer.json"))
+            .is_err()
+    );
+    for (offset, limit) in [(1_000_001, 1), (0, 0), (0, 101)] {
+        assert!(Paging::new(offset, limit).is_err());
+    }
+    assert!(Paging::new(1_000_000, 100).is_ok());
+}
+
+#[test]
+fn accounts_balances_and_nonces() {
+    let api = api();
+    let call = api.account_balance(ALICE, None, &[]).unwrap();
+    sends(&call, "/account/balance", "account-balance.request.json");
+    let balance = call.decode(&answer("account-balance.answer.json")).unwrap();
+    loses_nothing("account-balance.answer.json", &balance);
+    assert_eq!(
+        balance.balances[0].value.non_negative(),
+        Some(60_000_000_000_000_000_000_000_000)
+    );
+    assert_eq!((balance.metadata.nonce, balance.metadata.exists), (0, true));
+
+    let call = api.account_all_balances(BOB, None, &[]).unwrap();
+    sends(
+        &call,
+        "/account/all-balances",
+        "account-all-balances.request.json",
+    );
+    let all = call
+        .decode(&answer("account-all-balances.answer.json"))
+        .unwrap();
+    loses_nothing("account-all-balances.answer.json", &all);
+    assert_eq!(all.account_balances[0].balance_type, "spendable");
+
+    // An address may be given in capitals; the request carries it in lower case.
+    let upper = api
+        .account_details(&ALICE.to_ascii_uppercase(), false)
+        .unwrap();
+    sends(&upper, "/account/details", "account-details.request.json");
+    let details = upper
+        .decode(&answer("account-details.answer.json"))
+        .unwrap();
+    loses_nothing("account-details.answer.json", &details);
+    assert_eq!(
+        (details.nonce, details.mempool_nonce, details.next_nonce()),
+        (0, 1, Some(2))
+    );
+    assert!(details.next_carries_key() && details.authentication.state == AuthState::None);
+
+    let validator = "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5";
+    let call = api.account_details(validator, false).unwrap();
+    sends(
+        &call,
+        "/account/details",
+        "account-details.full.request.json",
+    );
+    let full = call
+        .decode(&answer("account-details.full.answer.json"))
+        .unwrap();
+    loses_nothing("account-details.full.answer.json", &full);
+    let keys = api.account_details(validator, true).unwrap();
+    let body: Value = serde_json::from_str(keys.request().body().unwrap()).unwrap();
+    assert_eq!(body["include_keys"], json!(true));
+    assert_eq!(full.next_nonce(), Some(10));
+    assert!(!full.next_carries_key());
+    assert_eq!(full.authentication.members.as_ref().map(Vec::len), Some(3));
+    assert_eq!(full.vote.as_ref().unwrap()[0].basis_points, 10_000);
+    assert_eq!(full.validator.as_ref().unwrap().status, "active");
+
+    // Pending transactions of the account in the pool count too; those of others do not.
+    let pooled = api
+        .mempool_transaction(hash(POOL_TX), false)
+        .decode(&answer("mempool-transaction.answer.json"))
+        .unwrap()
+        .transaction;
+    let mut ahead = pooled.clone();
+    if let TransactionMetadata::Transaction(sent) = &mut ahead.metadata {
+        sent.nonce = 5;
+    }
+    assert_eq!(
+        details.next_nonce_with(&[pooled.clone(), ahead.clone()]),
+        Some(6)
+    );
+    if let TransactionMetadata::Transaction(sent) = &mut ahead.metadata {
+        sent.sender = BOB.to_owned();
+    }
+    assert_eq!(details.next_nonce_with(&[ahead]), Some(2));
+    let mut used_up = details.clone();
+    used_up.mempool_nonce = u64::MAX;
+    assert_eq!(used_up.next_nonce(), None);
+}
+
+#[test]
+fn an_account_answer_is_the_one_asked_for() {
+    let api = api();
+    let wrong = answer("account-details.new.answer.json");
+    let err = api.account_details(ALICE, false).unwrap().decode(&wrong);
+    assert!(matches!(err, Err(Error::BadResponse { .. })));
+    let fresh = "tice1vpskycmyv4nxw6rfdf4kcmtwdac8zunnw36hvamc09a8klra0elsnp9sg8";
+    let details = api
+        .account_details(fresh, false)
+        .unwrap()
+        .decode(&wrong)
+        .unwrap();
+    assert_eq!((details.exists, details.next_nonce()), (false, Some(1)));
+    // Currencies asked for are the currencies answered, in order.
+    let mut other = iceroot_sdk_api::v2::Currency::root();
+    other.metadata.asset_id = Hash32::from_bytes([0x11; 32]);
+    let root = iceroot_sdk_api::v2::Currency::root();
+    let ask = |currencies: &[_]| api.account_balance(ALICE, None, currencies).unwrap();
+    assert!(
+        ask(std::slice::from_ref(&root))
+            .decode(&answer("account-balance.answer.json"))
+            .is_ok()
+    );
+    assert!(
+        ask(&[other])
+            .decode(&answer("account-balance.answer.json"))
+            .is_err()
+    );
+    // An address of another network, or in mixed case, is not sent.
+    for bad in [
+        "",
+        "ice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujq",
+        "tice1Wehry",
+        "tice1",
+        "x tice1ab",
+    ] {
+        assert!(api.account_details(bad, false).is_err(), "{bad:?}");
+        assert!(api.account_balance(bad, None, &[]).is_err());
+    }
+}
+
+#[test]
+fn a_relay_of_another_chain_is_refused_before_anything_else_is_used() {
+    let relay = Unchecked::new(pin(), "iceroot-devnet").unwrap();
+    for (fixture, wrong) in [
+        ("network-configuration.other-chain-id.answer.json", "chain"),
+        ("network-configuration.other-genesis.answer.json", "genesis"),
+        ("network-configuration.other-network.answer.json", "network"),
+    ] {
+        let err = relay.configuration().decode(&answer(fixture)).unwrap_err();
+        let Error::WrongChain(mismatch) = err else {
+            panic!("{fixture}: {err:?}")
+        };
+        match (wrong, mismatch) {
+            (
+                "chain",
+                ChainMismatch::ChainId {
+                    expected: 27668,
+                    actual: 27669,
+                },
+            )
+            | ("network", ChainMismatch::Network { .. }) => {}
+            ("genesis", ChainMismatch::GenesisHash { expected, actual }) => {
+                assert_eq!((expected.as_str(), &actual[..4]), (GENESIS, "845c"));
+            }
+            (_, other) => panic!("{fixture}: {other:?}"),
+        }
+    }
+    // The configuration of one relay does not make the client of another.
+    let other: Configuration =
+        serde_json::from_slice(&bytes("network-configuration.other-chain-id.answer.json")).unwrap();
+    assert!(matches!(relay.accept(&other), Err(Error::WrongChain(_))));
+
+    // A client made for the right relay is not fooled by an answer of the other chain either.
+    let api = api();
+    for fixture in [
+        "network-status.other-chain-id.answer.json",
+        "network-status.other-genesis.answer.json",
+    ] {
+        let err = api.status().decode(&answer(fixture));
+        assert!(matches!(err, Err(Error::WrongChain(_))), "{fixture}");
+    }
+    let genesis = PartialBlockIdentifier {
+        index: Some(1),
+        hash: None,
+    };
+    let err = api
+        .block(genesis, false)
+        .decode(&answer("block-genesis.other-genesis.answer.json"));
+    assert!(matches!(
+        err,
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
+    ));
+}
+
+#[test]
+fn a_first_contact_pins_what_the_first_relay_says_and_holds_the_rest_to_it() {
+    let learn = |pin: ChainPin| {
+        let relay = Unchecked::new(pin, "iceroot-devnet").unwrap();
+        let read = relay
+            .configuration()
+            .decode(&answer("network-configuration.answer.json"));
+        relay.accept(&read.unwrap()).unwrap()
+    };
+    for start in [
+        ChainPin::unpinned(),
+        ChainPin::new(Some(27668), None).unwrap(),
+    ] {
+        let api = learn(start);
+        assert_eq!(api.pin().chain_id(), Some(27668));
+        assert_eq!(api.pin().genesis_hash(), Some(*hash(GENESIS).as_bytes()));
+        // The next relay is held to what was learned.
+        let second = Unchecked::new(*api.pin(), "iceroot-devnet").unwrap();
+        let other = answer("network-configuration.other-genesis.answer.json");
+        assert!(matches!(
+            second.configuration().decode(&other),
+            Err(Error::WrongChain(_))
+        ));
+    }
+    assert!(ChainPin::new(Some(0), None).is_err());
+    for name in ["", "Iceroot", "a b", &"a".repeat(65)] {
+        assert!(Unchecked::new(pin(), name).is_err(), "{name:?}");
+    }
+}
+
+#[test]
+fn a_rate_limit_is_a_value_for_the_transport() {
+    let api = api();
+    let limited = Response::new(429, bytes("rate-limited.answer.json"));
+    let err = api.status().decode(&limited).unwrap_err();
+    assert_eq!(
+        err,
+        Error::RateLimited {
+            retry_after: Some(Duration::from_secs(60))
+        }
+    );
+    assert!(err.is_retryable());
+    assert_eq!(err.code(), "RateLimited");
+    // Without the body's wait, the header's.
+    let by_header = Response::new(429, "{}").with_header("retry-after", "30");
+    let err = api.status().decode(&by_header).unwrap_err();
+    assert_eq!(
+        err,
+        Error::RateLimited {
+            retry_after: Some(Duration::from_secs(30))
+        }
+    );
+    let unsaid = api.status().decode(&Response::new(429, "")).unwrap_err();
+    assert_eq!(unsaid, Error::RateLimited { retry_after: None });
+    // The same call is sent again once the transport has waited.
+    let call = api.status();
+    assert!(call.decode(&limited).is_err());
+    assert!(call.decode(&answer("network-status.answer.json")).is_ok());
+}
+
+#[test]
+fn the_nodes_errors_are_typed() {
+    let api = api();
+    let read = |status: u16, fixture: &str| {
+        api.block(PartialBlockIdentifier::default(), false)
+            .decode(&Response::new(status, bytes(fixture)))
+            .unwrap_err()
+    };
+    let Error::Node(missing) = read(404, "error-block-not-found.answer.json") else {
+        panic!()
+    };
+    assert_eq!(
+        (missing.code, missing.status, missing.retriable),
+        (ErrorCode::BlockNotFound, 404, true)
+    );
+    assert!(Error::Node(missing).is_retryable());
+    let Error::Node(refused) = read(400, "error-invalid-request.answer.json") else {
+        panic!()
+    };
+    assert_eq!(refused.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        (refused.refusal.as_deref(), refused.field.as_deref()),
+        (Some("unknown_field"), Some("height"))
+    );
+    let Error::Node(mismatch) = read(400, "error-network-mismatch.answer.json") else {
+        panic!()
+    };
+    assert_eq!(mismatch.code, ErrorCode::NetworkMismatch);
+    let Error::Node(syncing) = read(503, "error-node-syncing.answer.json") else {
+        panic!()
+    };
+    assert!(syncing.retriable && syncing.code == ErrorCode::NodeSyncing);
+    let Error::Node(elsewhere) = read(501, "error-not-supported.answer.json") else {
+        panic!()
+    };
+    assert_eq!(elsewhere.code, ErrorCode::NotSupported);
+    let history = api
+        .account_balance(
+            ALICE,
+            Some(PartialBlockIdentifier {
+                index: Some(1),
+                hash: None,
+            }),
+            &[],
+        )
+        .unwrap()
+        .decode(&Response::new(
+            400,
+            bytes("error-historical-lookup.answer.json"),
+        ));
+    assert!(
+        matches!(history, Err(Error::Node(e)) if e.code == ErrorCode::HistoricalLookupUnsupported)
+    );
+    // A code this SDK does not list is kept; a message that is not the code's is not believed.
+    let later = json!({ "code": 7777, "message": "something_new", "retriable": true }).to_string();
+    let err = api.status().decode(&Response::new(500, later)).unwrap_err();
+    assert!(matches!(err, Error::Node(e) if e.code == ErrorCode::Unlisted(7777)));
+    let wrong = json!({ "code": 2000, "message": "block_missing", "retriable": true }).to_string();
+    assert!(matches!(
+        api.status().decode(&Response::new(404, wrong)),
+        Err(Error::BadResponse { .. })
+    ));
+}
+
+#[test]
+fn an_answer_longer_than_the_limit_is_refused_unread() {
+    let api = api();
+    let long = vec![b' '; iceroot_sdk_api::MAX_RESPONSE_BYTES + 1];
+    assert!(matches!(
+        api.status().decode(&Response::new(200, long)),
+        Err(Error::BadResponse { .. })
+    ));
+}
+
+#[test]
+fn types_keep_the_shapes_of_the_specification() {
+    assert_eq!(
+        OperationType::from("SWAP".to_owned()),
+        OperationType::Other("SWAP".to_owned())
+    );
+    assert_eq!(String::from(OperationType::NameClaim), "NAME_CLAIM");
+    assert_eq!(
+        AmountValue::parse("-40562500000000000").unwrap().magnitude,
+        40_562_500_000_000_000
+    );
+    // Types are readable on their own, without the client.
+    let status: Status = serde_json::from_slice(&bytes("network-status.answer.json")).unwrap();
+    assert_eq!(status.metadata.seats, 1);
+    let options: Options = serde_json::from_slice(&bytes("network-options.answer.json")).unwrap();
+    assert_eq!(options.allow.operation_types.len(), 16);
+    assert_eq!(options.metadata.operations[0].type_name, "TRANSFER");
+}

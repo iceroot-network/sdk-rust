@@ -1,0 +1,373 @@
+//! The reqwest transport sending the calls of the v2 client to a scripted local server, with the
+//! recorded fixtures of the v2 client as the answers: the request on the wire, the pinned chain,
+//! the typed rate limit and the single wait the transport allows itself.
+
+#![cfg(feature = "http")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use iceroot_sdk_api::v2::{
+    ChainMismatch, ChainPin, Error, ErrorCode, Hash32, Paging, Submission, Unchecked,
+};
+use iceroot_sdk_api::{Backoff, HttpClient, HttpOptions, RateLimit, Relay, V2SendError};
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket};
+
+const GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
+
+/// The text of a fixture file.
+fn fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
+    String::from_utf8(fs::read(path.join(name)).unwrap()).unwrap()
+}
+
+/// Serves the scripted answers in order, one per connection, and records each request (head and
+/// body as received).
+async fn server(answers: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        for (status, body) in answers {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 8192];
+            loop {
+                let n = socket.read(&mut buffer).await.unwrap();
+                request.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length || n == 0 {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request).to_string());
+            let answer = format!(
+                "HTTP/1.1 {status} Answer\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            socket.shutdown().await.ok();
+        }
+    });
+    (url, seen)
+}
+
+/// A relay URL on which nothing listens, its port held by a socket that never listens.
+fn dead_relay() -> (String, TcpSocket) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}/api", socket.local_addr().unwrap());
+    (url, socket)
+}
+
+fn options(retries: u32) -> HttpOptions {
+    HttpOptions {
+        timeout: Duration::from_secs(5),
+        rate_limit: RateLimit::REFERENCE_DEFAULT,
+        backoff: Backoff {
+            initial: Duration::from_millis(10),
+            max: Duration::from_millis(20),
+            max_retries: retries,
+        },
+        ..HttpOptions::default()
+    }
+}
+
+fn pin() -> ChainPin {
+    ChainPin::new(
+        Some(27668),
+        Some(*Hash32::from_hex(GENESIS).unwrap().as_bytes()),
+    )
+    .unwrap()
+}
+
+fn unchecked() -> Unchecked {
+    Unchecked::new(pin(), "iceroot-devnet").unwrap()
+}
+
+fn client(url: &str, retries: u32) -> (HttpClient, Relay) {
+    let relay = Relay::parse(url).unwrap();
+    (
+        HttpClient::with_options(vec![relay.clone()], options(retries)).unwrap(),
+        relay,
+    )
+}
+
+/// The head of a recorded request and its body.
+fn parts(request: &str) -> (&str, &str) {
+    request.split_once("\r\n\r\n").unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_checked_relay_is_asked_and_then_read_as_a_post_of_the_json_body() {
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (200, fixture("network-status.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 0);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    assert_eq!(api.hrp(), "tice");
+    let status = client.send_v2(&relay, &api.status()).await.unwrap();
+    assert_eq!(status.metadata.chain_id, 27668);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (request, route) in seen
+        .iter()
+        .zip(["/api/network/configuration", "/api/network/status"])
+    {
+        let (head, body) = parts(request);
+        assert!(
+            head.starts_with(&format!("POST {route} HTTP/1.1")),
+            "{head}"
+        );
+        let head = head.to_ascii_lowercase();
+        assert!(head.contains("content-type: application/json"), "{head}");
+        assert!(head.contains("accept: application/json"), "{head}");
+        let sent: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::from_str::<Value>(&fixture("request-common.json")).unwrap()
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_relay_of_another_chain_is_never_made_a_client() {
+    for (answer, expected) in [
+        (
+            "network-configuration.other-genesis.answer.json",
+            "genesis hash",
+        ),
+        (
+            "network-configuration.other-chain-id.answer.json",
+            "chain id",
+        ),
+        ("network-configuration.other-network.answer.json", "network"),
+    ] {
+        let (url, seen) = server(vec![(200, fixture(answer))]).await;
+        let (client, relay) = client(&url, 0);
+        let error = client.connect_v2(&relay, &unchecked()).await.unwrap_err();
+        assert_eq!(error.code(), "WrongChain", "{answer}");
+        let V2SendError::Answer(Error::WrongChain(mismatch)) = error else {
+            panic!("{answer}: not a wrong chain");
+        };
+        let named = match mismatch {
+            ChainMismatch::GenesisHash { .. } => "genesis hash",
+            ChainMismatch::ChainId { .. } => "chain id",
+            ChainMismatch::Network { .. } => "network",
+            _ => "another reason",
+        };
+        assert_eq!(named, expected, "{answer}");
+        // Nothing else was asked of the relay.
+        assert_eq!(seen.lock().unwrap().len(), 1, "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_checked_client_holds_every_answer_to_the_pinned_chain_again() {
+    let (url, _) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (200, fixture("network-status.other-genesis.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 0);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    assert_eq!(error.code(), "WrongChain");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_submission_goes_out_as_the_fixture_request_and_its_verdict_is_typed() {
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (200, fixture("transaction-submit.answer.json")),
+        (422, fixture("transaction-submit.none-accepted.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 0);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let call = api
+        .submit(&[
+            Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
+            Submission::signed(&[6, 7, 8, 9]).unwrap(),
+        ])
+        .unwrap();
+    let verdict = client.send_v2(&relay, &call).await.unwrap();
+    assert_eq!(verdict.accepted.len(), 1);
+    assert_eq!(verdict.invalid.len(), 1);
+    // The same call again: this time the node accepts none, with the status 422 that goes with it.
+    let none = client.send_v2(&relay, &call).await.unwrap();
+    assert!(none.accepted.is_empty());
+
+    let seen = seen.lock().unwrap();
+    let (head, body) = parts(&seen[1]);
+    assert!(head.starts_with("POST /api/transaction/submit HTTP/1.1"));
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        serde_json::from_str::<Value>(&fixture("transaction-submit.request.json")).unwrap()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_node_error_is_returned_as_the_typed_value() {
+    let (url, _) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (404, fixture("error-block-not-found.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 0);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let call = api.mempool(Paging::first());
+    let V2SendError::Answer(Error::Node(error)) = client.send_v2(&relay, &call).await.unwrap_err()
+    else {
+        panic!("not a node error");
+    };
+    assert_eq!(error.code, ErrorCode::BlockNotFound);
+    assert_eq!(error.retriable, ErrorCode::BlockNotFound.retriable());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rate_limit_is_waited_for_once_and_the_call_sent_again() {
+    // The node names no wait: the client's own first wait (10 ms here) applies.
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (429, fixture("error-rate-limited-no-wait.answer.json")),
+        (200, fixture("network-status.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 3);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let status = client.send_v2(&relay, &api.status()).await.unwrap();
+    assert_eq!(status.metadata.round, 2);
+    // The status route was asked twice, with the same body.
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(parts(&seen[1]), parts(&seen[2]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_wait_the_node_names_is_kept() {
+    let one_second = fixture("rate-limited.answer.json")
+        .replace("\"retry_after_seconds\": 60", "\"retry_after_seconds\": 1");
+    assert!(one_second.contains("\"retry_after_seconds\": 1"));
+    let (url, _) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (429, one_second),
+        (200, fixture("network-status.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 3);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let started = Instant::now();
+    client.send_v2(&relay, &api.status()).await.unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_rate_limit_is_the_error_with_the_wait_asked_for() {
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (429, fixture("error-rate-limited-no-wait.answer.json")),
+        (429, fixture("error-rate-limited-no-wait.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 3);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    assert_eq!(
+        error,
+        V2SendError::Answer(Error::RateLimited { retry_after: None })
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_wait_over_a_minute_is_not_waited_for() {
+    // The wait in this plain rate-limit answer is 61 seconds, one over the longest the client keeps.
+    let long = fixture("rate-limited.answer.json")
+        .replace("\"retry_after_seconds\": 60", "\"retry_after_seconds\": 61");
+    assert!(long.contains("\"retry_after_seconds\": 61"));
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (429, long),
+    ])
+    .await;
+    let (client, relay) = client(&url, 3);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let started = Instant::now();
+    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    assert_eq!(
+        error,
+        V2SendError::Answer(Error::RateLimited {
+            retry_after: Some(Duration::from_secs(61))
+        })
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_allows_no_retry_does_not_wait() {
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (429, fixture("error-rate-limited-no-wait.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 0);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    assert_eq!(error.code(), "RateLimited");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_relay_that_cannot_be_reached_is_a_transport_error() {
+    let (dead, _held) = dead_relay();
+    let (client, relay) = client(&dead, 0);
+    let error = client.connect_v2(&relay, &unchecked()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        V2SendError::Transport(iceroot_sdk_api::ApiError::NodeUnavailable { .. })
+    ));
+    assert_eq!(error.code(), "NodeUnavailable");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_relay_of_the_client_is_sent_to() {
+    let (url, _) = server(vec![]).await;
+    let (client, _) = client(&url, 0);
+    let other = Relay::parse("http://127.0.0.1:1/api").unwrap();
+    let error = client
+        .send_v2(&other, &unchecked().configuration())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "InvalidRequest");
+}

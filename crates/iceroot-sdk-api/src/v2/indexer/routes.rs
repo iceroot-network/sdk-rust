@@ -43,6 +43,7 @@ pub(in crate::v2) struct Asked {
     pub(in crate::v2) windows: Vec<u32>,
     pub(in crate::v2) event_offset: Option<u64>,
     pub(in crate::v2) event_limit: u32,
+    pub(in crate::v2) ceremony: Option<crate::v2::Hash32>,
 }
 
 /// An indexer that has not been checked against the chain: it can be asked for its status and
@@ -74,7 +75,7 @@ impl IndexerUnchecked {
     /// `/indexer/status`. Its answer is returned only when the chain id and genesis hash the
     /// indexer is bound to are the pinned ones.
     pub fn status(&self) -> Call<IndexerStatus> {
-        status_call(*self.relay.pin(), self.relay.network())
+        status_call(*self.relay.pin(), self.relay.network(), None)
     }
 
     /// The client of an indexer whose status and configuration were read just now.
@@ -103,16 +104,25 @@ impl IndexerUnchecked {
             IndexerState::Following | IndexerState::CatchingUp => Ok(Indexer {
                 api,
                 epoch_unix: configuration.epoch_unix,
+                ceremony: configuration.ceremony_id,
             }),
         }
     }
 }
 
-fn status_call(pin: ChainPin, network: &str) -> Call<IndexerStatus> {
+fn status_call(
+    pin: ChainPin,
+    network: &str,
+    ceremony: Option<crate::v2::Hash32>,
+) -> Call<IndexerStatus> {
     let body = json!({ "network_identifier": identifier(network) });
     let context = Context {
         pin,
         network: network.to_owned(),
+        indexer: Asked {
+            ceremony,
+            ..Asked::default()
+        },
         ..Context::default()
     };
     Call::new("/indexer/status", &body, context, check::status)
@@ -151,6 +161,7 @@ impl IndexerStatus {
 pub struct Indexer {
     api: Api,
     epoch_unix: u64,
+    ceremony: crate::v2::Hash32,
 }
 
 /// Puts an optional value under a key.
@@ -182,9 +193,11 @@ impl Indexer {
         self.api.pin()
     }
 
-    /// `/indexer/status`, read again and held to the pin like the first time.
+    /// `/indexer/status`, read again and held to the chain id, the genesis hash and the
+    /// ceremony id the indexer was accepted with. The state is the caller's to read:
+    /// [`IndexerStatus::reaches`] says whether the indexer is usable and has come far enough.
     pub fn status(&self) -> Call<IndexerStatus> {
-        status_call(*self.api.pin(), self.api.network())
+        status_call(*self.api.pin(), self.api.network(), Some(self.ceremony))
     }
 
     fn context(&self, asked: Asked) -> Context {

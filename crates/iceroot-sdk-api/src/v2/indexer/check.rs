@@ -4,9 +4,9 @@
 use super::models::{
     AccountKeys, BlockEventLog, BlockSearchAnswer, DeclarationRecord, DeclarationSummary,
     DeclarationsAnswer, FundingAnswer, IndexerStatus, IntervalState, KeyEventKind,
-    MissedSlotAnswer, ReceivedAnswer, ReceivedKind, ReliabilityAnswer, RoundHistory, SharingAnswer,
-    SharingInterval, SnapshotAnswer, TermsEntry, TermsTimeline, TransactionSearchAnswer,
-    VoteSearchAnswer, VoterLine,
+    MissedSlotAnswer, ReceivedAnswer, ReceivedKind, ReliabilityAnswer, ReliabilityWindow,
+    RoundHistory, SharingAnswer, SharingInterval, SnapshotAnswer, TermsEntry, TermsTimeline,
+    TransactionSearchAnswer, VoteSearchAnswer, VoterLine,
 };
 use crate::request::Response;
 use crate::v2::error::{ChainMismatch, Error};
@@ -49,8 +49,9 @@ fn block_ok(context: &Context, id: &BlockIdentifier) -> Result<(), Error> {
 fn entry_ok(context: &Context, stamp: &BlockIdentifier, id: &BlockIdentifier) -> Result<(), Error> {
     block_ok(context, id)?;
     ensure(
-        id.index <= stamp.index,
-        "an entry names a block above the one the answer is stamped with",
+        id.index <= stamp.index && (id.index != stamp.index || id.hash == stamp.hash),
+        "an entry names a block above the one the answer is stamped with, or another block \
+         at its height",
     )
 }
 
@@ -143,6 +144,14 @@ fn ppm(part: u128, whole: u128) -> Option<u64> {
 pub(super) fn status(response: &Response, context: &Context) -> Result<IndexerStatus, Error> {
     let status: IndexerStatus = read(response)?;
     context.pin.check(status.chain_id, &status.genesis_hash)?;
+    if let Some(ceremony) = context.indexer.ceremony
+        && ceremony != status.ceremony_id
+    {
+        return Err(Error::WrongChain(ChainMismatch::CeremonyId {
+            expected: ceremony.to_hex(),
+            actual: status.ceremony_id.to_hex(),
+        }));
+    }
     let tip = status.indexed_block_identifier;
     block_ok(context, &tip)?;
     ensure(
@@ -249,11 +258,11 @@ pub(super) fn event_log(response: &Response, context: &Context) -> Result<BlockE
     let available = log.max_sequence.saturating_add(1).saturating_sub(start);
     let expected = available.min(u64::from(asked.event_limit));
     let held = u64::try_from(log.events.len()).ok();
+    // A page holds every event from its start to the end, up to `limit`; it is empty only
+    // past the end. (The specification does not say what `max_sequence` is for a log with no
+    // event: such a log reads as a refusal here, and `/indexer/status` shows it as no `events`.)
     let placed = if log.events.is_empty() {
-        log.max_sequence == 0
-            || asked
-                .event_offset
-                .is_some_and(|offset| offset > log.max_sequence)
+        expected == 0
     } else {
         first == Some(start) && held == Some(expected)
     };
@@ -477,12 +486,12 @@ pub(super) fn keys(response: &Response, context: &Context) -> Result<AccountKeys
         let known = !matches!(event.event, KeyEventKind::Other(_));
         let shape_ok = !known
             || if multisig {
+                let count = event.members.as_ref().map_or(0, Vec::len);
                 event.key_id.is_none()
-                    && event.threshold.is_some_and(|threshold| threshold >= 1)
+                    && count >= 2
                     && event
-                        .members
-                        .as_ref()
-                        .is_some_and(|members| !members.is_empty())
+                        .threshold
+                        .is_some_and(|threshold| (1..=count).contains(&(threshold as usize)))
             } else {
                 event.key_id.is_some() && event.threshold.is_none() && event.members.is_none()
             };
@@ -534,6 +543,7 @@ pub(super) fn rounds(response: &Response, context: &Context) -> Result<RoundHist
         ensure(
             round.round >= 1
                 && round.rank >= 1
+                && (round.vote_weight == 0 || round.voters > 0)
                 && (round.round != 1 || round.snapshot_block_identifier.index == 1)
                 && ms_of(asked.epoch_unix, round.snapshot_time_seconds)
                     == Some(round.snapshot_time_ms)
@@ -718,6 +728,21 @@ pub(super) fn sharing(response: &Response, context: &Context) -> Result<SharingA
             && summary.intervals_with_shortfall <= summary.closed_intervals,
         "the summary does not follow the specification",
     )?;
+    // The summary covers the whole selection, so it is at least what the page's closed
+    // intervals add up to.
+    let page_closed = answer
+        .intervals
+        .iter()
+        .filter(|i| i.state == IntervalState::Closed);
+    ensure(
+        usize::try_from(summary.closed_intervals)
+            .is_ok_and(|count| count >= page_closed.clone().count())
+            && page_closed
+                .clone()
+                .try_fold(0u128, |total, i| total.checked_add(i.expected))
+                .is_some_and(|total| summary.expected >= total),
+        "the summary is smaller than the intervals of the page",
+    )?;
     // When the page holds the whole selection the summary is the sum of its closed intervals.
     let whole =
         context.paging.is_none_or(|paging| paging.offset() == 0) && answer.next_offset.is_none();
@@ -808,10 +833,19 @@ fn percent_decoded(value: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-/// A text a validator declared: 1 to 64 bytes. (The character rules are the declaration
-/// grammar's and belong to the memo reader.)
+/// A text a validator declared, by the rules of the grammar that need no Unicode tables: 1 to
+/// 64 bytes, no control or white-space character other than inner spaces (every such character
+/// is in the categories Cc, Zs, Zl or Zp), and no space at either end. (The format category Cf
+/// needs the tables of the memo reader.)
 fn declared_text_ok(text: Option<&String>) -> bool {
-    text.is_none_or(|text| (1..=64).contains(&text.len()))
+    text.is_none_or(|text| {
+        (1..=64).contains(&text.len())
+            && !text.starts_with(' ')
+            && !text.ends_with(' ')
+            && text
+                .chars()
+                .all(|c| c == ' ' || !(c.is_control() || c.is_whitespace()))
+    })
 }
 
 fn country_ok(text: Option<&String>) -> bool {
@@ -836,7 +870,16 @@ fn declaration_ok(
             ])
             && record.complete == Some(fields.iter().all(|field| field.is_some()))
     } else {
-        record.complete.is_none() && fields.iter().all(|field| field.is_none())
+        // A memo of all-ASCII values that meet the rules above is a declaration: the
+        // character categories are the only thing that could make another memo unparsed.
+        let surely_parsed = memo_fields(&record.memo).is_some_and(|decoded| {
+            decoded
+                .iter()
+                .all(|value| value.as_ref().is_none_or(|text| text.is_ascii()))
+                && decoded.iter().all(|value| declared_text_ok(value.as_ref()))
+                && country_ok(decoded.get(2).and_then(Option::as_ref))
+        });
+        !surely_parsed && record.complete.is_none() && fields.iter().all(|field| field.is_none())
     };
     ensure(
         !record.memo.is_empty()
@@ -954,6 +997,26 @@ pub(super) fn reliability(
             "a reliability figure does not follow the specification",
         )?;
     }
+    // The windows are nested ranges ending at the as-of time: counts and seat time do not
+    // fall as the window grows, and windows that begin at the epoch are the same window.
+    let mut nested: Vec<&ReliabilityWindow> = answer.windows.iter().collect();
+    nested.sort_by_key(|window| window.days);
+    let span = |window: &ReliabilityWindow| {
+        answer
+            .as_of_seconds
+            .min(u64::from(window.days) * SECONDS_PER_DAY)
+    };
+    ensure(
+        nested.windows(2).all(|pair| {
+            matches!(pair, [a, b] if a.produced <= b.produced
+                && a.missed <= b.missed
+                && a.seated_seconds <= b.seated_seconds
+                && (span(a) != span(b)
+                    || (a.produced, a.missed, a.seated_seconds)
+                        == (b.produced, b.missed, b.seated_seconds)))
+        }),
+        "the reliability windows contradict each other",
+    )?;
     Ok(answer)
 }
 
@@ -997,7 +1060,9 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
                     .and_then(|value| u64::try_from(value).ok())
                     .filter(|value| *value <= MAX_SAFE_INTEGER)
             };
-            payouts.credited <= payouts.expected && payouts.per_weight_ppb == per_weight
+            payouts.intervals >= 1
+                && payouts.credited <= payouts.expected
+                && payouts.per_weight_ppb == per_weight
         });
         ensure(
             name_ok(&validator.name)
@@ -1006,6 +1071,7 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
                 && validator.rank != Some(0)
                 && (!validator.seated || validator.rank.is_some_and(|rank| rank <= answer.seats))
                 && validator.seated_seconds <= window_seconds
+                && (validator.vote_weight == 0 || validator.voters > 0)
                 && validator.production.forged <= validator.production.assigned
                 && validator.self_funded_bp <= 10_000
                 && payouts_ok

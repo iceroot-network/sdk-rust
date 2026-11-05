@@ -953,11 +953,29 @@ pub struct SharingQuery {
 macro_rules! next_paging {
     ($($answer:ident),* $(,)?) => {$(
         impl $answer {
-            /// The page that follows this one (asked for as `asked`), or `None` when the list
+            /// The page that follows this one (asked for as `asked`): `Ok(None)` when the list
             /// ends.
-            pub fn next_paging(&self, asked: crate::v2::Paging) -> Option<crate::v2::Paging> {
-                let offset = u32::try_from(self.next_offset?).ok()?;
-                crate::v2::Paging::new(offset, asked.limit()).ok()
+            ///
+            /// # Errors
+            ///
+            /// [`Error::InvalidRequest`](crate::v2::Error::InvalidRequest) when entries remain but the node's paging does not
+            /// reach them (an offset above 1,000,000): the listing is truncated, not complete.
+            pub fn next_paging(
+                &self,
+                asked: crate::v2::Paging,
+            ) -> Result<Option<crate::v2::Paging>, crate::v2::Error> {
+                let Some(next) = self.next_offset else {
+                    return Ok(None);
+                };
+                u32::try_from(next)
+                    .map_err(|_| ())
+                    .and_then(|offset| crate::v2::Paging::new(offset, asked.limit()).map_err(|_| ()))
+                    .map(Some)
+                    .map_err(|()| {
+                        crate::v2::Error::invalid(
+                            "the next page starts beyond the offset the node serves (1,000,000)",
+                        )
+                    })
             }
         }
     )*};

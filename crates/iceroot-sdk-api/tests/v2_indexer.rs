@@ -19,14 +19,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use iceroot_sdk_api::v2::{
-    AccountKeys, Api, BlockEventKind, BlockEventLog, BlockIdentifier, BlockSearch,
-    BlockSearchAnswer, ChainMismatch, ChainPin, Configuration, DeclarationsAnswer, Error,
-    ErrorCode, FundingAnswer, Hash32, Indexer, IndexerProblem, IndexerState, IndexerStatus,
-    IndexerUnchecked, IntervalState, KeyEventKind, MissedSlotAnswer, MissedSlotSearch,
-    OperationStatusFilter, Operator, Paging, PartialBlockIdentifier, ReceivedAnswer, ReceivedKind,
-    ReceivedQuery, ReliabilityAnswer, RoundHistory, SharingAnswer, SharingQuery, SnapshotAnswer,
-    TermsTimeline, TransactionSearch, TransactionSearchAnswer, ValidatorId, ValidatorStatus,
-    VoteSearch, VoteSearchAnswer,
+    AccountKeys, Api, BlockEventKind, BlockEventLog, BlockSearch, BlockSearchAnswer, ChainMismatch,
+    ChainPin, Configuration, DeclarationsAnswer, Error, ErrorCode, FundingAnswer, Hash32, Indexer,
+    IndexerProblem, IndexerState, IndexerStatus, IndexerUnchecked, IntervalState, KeyEventKind,
+    MissedSlotAnswer, MissedSlotSearch, OperationStatusFilter, Operator, Paging,
+    PartialBlockIdentifier, ReceivedAnswer, ReceivedKind, ReceivedQuery, ReliabilityAnswer,
+    RoundHistory, SharingAnswer, SharingQuery, SnapshotAnswer, TermsTimeline, TransactionSearch,
+    TransactionSearchAnswer, ValidatorId, ValidatorStatus, VoteSearch, VoteSearchAnswer,
 };
 use iceroot_sdk_api::{Method, Response};
 use serde::Serialize;
@@ -34,7 +33,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 const GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
-const TIP: &str = "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe";
 const ALICE: &str = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
 const BOB: &str = "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye";
 const EXAMPLEVAL: &str = "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5";
@@ -121,6 +119,16 @@ fn bad<T: std::fmt::Debug>(result: Result<T, Error>) {
         matches!(result, Err(Error::BadResponse { .. })),
         "{result:?}"
     );
+}
+
+/// The answer is refused as a bad response, by a rule whose message contains `fragment`.
+fn refused<T: std::fmt::Debug>(result: Result<T, Error>, fragment: &str) {
+    match result {
+        Err(Error::BadResponse { detail, .. }) => {
+            assert!(detail.contains(fragment), "{detail:?} lacks {fragment:?}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 fn page(offset: u32, limit: u32) -> Paging {
@@ -303,7 +311,7 @@ fn status_of_unpinned(fixture: &str) -> IndexerStatus {
 }
 
 #[test]
-fn the_shared_routes_are_the_checked_relay_client_and_the_pool_routes_are_not_served() {
+fn the_shared_routes_come_from_the_relay_client_and_a_pool_route_is_answered_not_supported() {
     let indexer = indexer();
     let call = indexer
         .api()
@@ -375,7 +383,7 @@ fn search_transactions_sends_the_specifications_example_and_reads_its_answer() {
     assert_eq!(found.total_count, 1);
     assert_eq!(found.transactions[0].block_identifier.index, 1);
     assert_eq!(found.transactions[0].transaction.operations.len(), 2);
-    assert!(found.next_paging(page(0, 10)).is_none());
+    assert_eq!(found.next_paging(page(0, 10)).unwrap(), None);
 }
 
 #[test]
@@ -580,7 +588,7 @@ fn search_blocks_by_producer_height_and_time() {
     let first = paged
         .decode(&answer("indexer-search-blocks.page.answer.json"))
         .unwrap();
-    assert_eq!(first.next_paging(page(0, 1)), Some(page(1, 1)));
+    assert_eq!(first.next_paging(page(0, 1)).unwrap(), Some(page(1, 1)));
 
     // A time outside the asked range, and blocks in the wrong order (a plain number edit).
     let late = BlockSearch {
@@ -777,12 +785,15 @@ fn account_received_refuses_an_issue_row_with_a_sender_plain_word_edit() {
     let call = indexer()
         .account_received(ALICE, &ReceivedQuery::default(), Paging::first())
         .unwrap();
-    bad(call.decode(&plain_value_edit(
-        "indexer-account-received.answer.json",
-        |d| {
-            d["rows"][0]["kind"] = json!("transfer");
-        },
-    )));
+    refused(
+        call.decode(&plain_value_edit(
+            "indexer-account-received.answer.json",
+            |d| {
+                d["rows"][0]["sender"] = json!(BOB);
+            },
+        )),
+        "conditions asked for",
+    );
 }
 
 #[test]
@@ -1134,12 +1145,24 @@ fn validator_reliability_asks_for_windows_and_checks_the_figures() {
         .unwrap();
     assert_eq!(
         history.windows[0].reason,
-        Some(iceroot_sdk_api::v2::NoFigure::NoSlots)
+        Some(iceroot_sdk_api::v2::NoFigure::InsufficientHistory)
     );
+    assert_eq!(history.windows[1].ppm, Some(999_500));
     loses_nothing(
         "indexer-validator-reliability.history.answer.json",
         &history,
     );
+    let none = call
+        .decode(&answer(
+            "indexer-validator-reliability.no-slots.answer.json",
+        ))
+        .unwrap();
+    assert!(
+        none.windows
+            .iter()
+            .all(|w| w.reason == Some(iceroot_sdk_api::v2::NoFigure::NoSlots))
+    );
+    loses_nothing("indexer-validator-reliability.no-slots.answer.json", &none);
 
     let some = indexer
         .validator_reliability(&exampleval(), None, &[90, 30, 365])
@@ -1225,7 +1248,7 @@ fn validator_snapshot_is_read_for_a_vote() {
     let page_one = first
         .decode(&answer("indexer-validator-snapshot.page.answer.json"))
         .unwrap();
-    assert_eq!(page_one.next_paging(page(0, 1)), Some(page(1, 1)));
+    assert_eq!(page_one.next_paging(page(0, 1)).unwrap(), Some(page(1, 1)));
 
     // As of the genesis block: the stamp must be that block.
     let named = PartialBlockIdentifier {
@@ -1263,36 +1286,31 @@ fn validator_snapshot_is_read_for_a_vote() {
 }
 
 #[test]
-fn every_indexer_fixture_answer_reads_without_loss_and_the_hash_stamps_are_the_chains() {
-    let names = [
-        "indexer-status.answer.json",
-        "indexer-search-transactions.answer.json",
-        "indexer-events-blocks.answer.json",
-        "indexer-search-blocks.answer.json",
-        "indexer-search-missed-slots.answer.json",
-        "indexer-search-votes.answer.json",
-        "indexer-account-received.answer.json",
-        "indexer-account-keys.answer.json",
-        "indexer-validator-rounds.answer.json",
-        "indexer-validator-terms.answer.json",
-        "indexer-validator-sharing.answer.json",
-        "indexer-validator-declarations.answer.json",
-        "indexer-validator-funding.answer.json",
-        "indexer-validator-reliability.answer.json",
-        "indexer-validator-snapshot.answer.json",
-    ];
-    for name in names {
-        let text = String::from_utf8(bytes(name)).unwrap();
-        assert!(text.ends_with("}\n"), "{name}");
-        let parsed: Value = serde_json::from_str(&text).unwrap();
-        assert!(parsed.is_object(), "{name}");
+fn every_fixture_names_the_pinned_genesis_block_at_height_one_unless_it_is_another_chains() {
+    fn walk(name: &str, node: &Value) {
+        match node {
+            Value::Object(map) => {
+                if map.get("index") == Some(&json!(1))
+                    && let Some(Value::String(text)) = map.get("hash")
+                {
+                    assert_eq!(text, GENESIS, "{name}");
+                }
+                map.values().for_each(|child| walk(name, child));
+            }
+            Value::Array(items) => items.iter().for_each(|child| walk(name, child)),
+            _ => {}
+        }
     }
-    // The genesis block of the examples is the pinned one wherever a stamp names height 1.
-    let tip: BlockIdentifier = BlockIdentifier {
-        index: 2,
-        hash: hash(TIP),
-    };
-    assert_eq!(tip.index, 2);
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
+    let mut checked = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.starts_with("indexer-") && name.ends_with(".json") && !name.contains("other-") {
+            walk(&name, &value(&name));
+            checked += 1;
+        }
+    }
+    assert!(checked >= 40, "{checked}");
 }
 
 #[test]
@@ -1424,25 +1442,67 @@ fn reliability_figures_follow_the_seven_day_rule_of_the_specification() {
     let call = indexer
         .validator_reliability(&exampleval(), None, &[])
         .unwrap();
+    let history = "indexer-validator-reliability.history.answer.json";
+    // The figure needs exactly 604,800 seat seconds (7 days): there it exists, one second
+    // below it does not.
     assert!(
-        call.decode(&answer("indexer-validator-reliability.history.answer.json"))
-            .is_ok()
+        call.decode(&plain_value_edit(history, |d| {
+            d["windows"][1]["seated_seconds"] = json!(604_800);
+        }))
+        .is_ok()
     );
-    for edit in [
-        // A figure after 100,000 seat seconds: below the 7 days the figure needs.
-        |d: &mut Value| d["windows"][2]["seated_seconds"] = json!(100_000),
-        // More seat time than the as-of time (and than the 30-day window) can hold.
-        |d: &mut Value| d["windows"][0]["seated_seconds"] = json!(2_000_000),
-        // `no_slots` needs 7 days of seat.
-        |d: &mut Value| d["windows"][0]["seated_seconds"] = json!(405_000),
-        // `insufficient_history` must be below 7 days.
-        |d: &mut Value| d["windows"][1]["seated_seconds"] = json!(700_000),
-    ] {
-        bad(call.decode(&plain_value_edit(
-            "indexer-validator-reliability.history.answer.json",
-            edit,
-        )));
-    }
+    refused(
+        call.decode(&plain_value_edit(history, |d| {
+            d["windows"][1]["seated_seconds"] = json!(604_799);
+        })),
+        "reliability figure",
+    );
+    // `insufficient_history` is below 7 days, `no_slots` from 7 days.
+    refused(
+        call.decode(&plain_value_edit(history, |d| {
+            d["windows"][0]["seated_seconds"] = json!(604_800);
+        })),
+        "reliability figure",
+    );
+    let no_slots = "indexer-validator-reliability.no-slots.answer.json";
+    refused(
+        call.decode(&plain_value_edit(no_slots, |d| {
+            for window in d["windows"].as_array_mut().unwrap() {
+                window["seated_seconds"] = json!(604_799);
+            }
+        })),
+        "reliability figure",
+    );
+    // More seat time than the window holds: the 30-day window is 2,592,000 seconds long.
+    refused(
+        call.decode(&plain_value_edit(history, |d| {
+            d["windows"][0]["seated_seconds"] = json!(2_592_001);
+            d["windows"][0]["reason"] = json!("no_slots");
+        })),
+        "reliability figure",
+    );
+    // The windows are nested ranges: a longer window cannot hold fewer blocks or less seat time.
+    refused(
+        call.decode(&plain_value_edit(history, |d| {
+            d["windows"][2]["produced"] = json!(10);
+            d["windows"][2]["ppm"] = json!(769_230);
+        })),
+        "contradict each other",
+    );
+    refused(
+        call.decode(&plain_value_edit(history, |d| {
+            d["windows"][2]["seated_seconds"] = json!(2_000_000);
+        })),
+        "contradict each other",
+    );
+    // Windows that all begin at the epoch (the as-of time is younger than 30 days) are one window.
+    refused(
+        call.decode(&plain_value_edit(
+            "indexer-validator-reliability.answer.json",
+            |d| d["windows"][2]["produced"] = json!(6001),
+        )),
+        "contradict each other",
+    );
 }
 
 #[test]
@@ -1502,4 +1562,199 @@ fn the_summarys_voter_line_is_the_sum_of_the_intervals_lines() {
             d["summary"]["voter"]["shortfall"] = json!("1");
         },
     )));
+}
+
+#[test]
+fn the_memos_of_the_specifications_table_are_read_with_the_parsed_flag_it_gives() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_declarations(&exampleval(), None, Paging::first())
+        .unwrap();
+    // (memo, the fields its newest reading declares; `None` when the memo is unparsed)
+    let table: [(&str, Option<[Option<&str>; 3]>); 13] = [
+        (
+            "iceroot:decl:v1 operator=Example%20Operator host=Example%20Hosting country=DE",
+            Some([
+                Some("Example Operator"),
+                Some("Example Hosting"),
+                Some("DE"),
+            ]),
+        ),
+        ("iceroot:decl:v1 country=DE", Some([None, None, Some("DE")])),
+        ("iceroot:decl:v1", Some([None, None, None])),
+        (
+            "iceroot:decl:v1 operator=A%20B",
+            Some([Some("A B"), None, None]),
+        ),
+        ("iceroot:decl:v1 country=de", None),
+        ("iceroot:decl:v1 operator=A operator=B", None),
+        ("iceroot:decl:v1 operator=A,B", None),
+        ("iceroot:decl:v1 operator=%C2%A0x", None),
+        ("iceroot:decl:v1 operator=%0A", None),
+        ("iceroot:decl:v1 operator=%20", None),
+        ("iceroot:decl:v1 operator=A%20", None),
+        ("iceroot:decl:v1 operator=%E2%80%AE", None),
+        ("iceroot:decl:v2 operator=A", None),
+    ];
+    let record = |memo: &str, fields: &Option<[Option<&str>; 3]>, parsed: bool| {
+        let mut entry = json!({
+            "block_identifier": { "index": 100, "hash": "22".repeat(32) }, "timestamp": 1_767_226_400_000_u64,
+            "transaction_identifier": { "hash": "33".repeat(32) }, "memo": memo, "parsed": parsed
+        });
+        if parsed {
+            let [operator, host, country] = fields.unwrap_or_default();
+            for (name, text) in [("operator", operator), ("host", host), ("country", country)] {
+                if let Some(text) = text {
+                    entry[name] = json!(text);
+                }
+            }
+            entry["complete"] = json!(operator.is_some() && host.is_some() && country.is_some());
+        }
+        let mut answer = value("indexer-validator-declarations.full.answer.json");
+        answer["declarations"] = json!([entry.clone()]);
+        answer["total_count"] = json!(1);
+        if parsed {
+            answer["current"] = entry;
+        } else {
+            answer.as_object_mut().unwrap().remove("current");
+        }
+        Response::new(200, answer.to_string())
+    };
+    for (memo, fields) in &table {
+        // The reading the specification gives is accepted.
+        assert!(
+            call.decode(&record(memo, fields, fields.is_some())).is_ok(),
+            "{memo}"
+        );
+    }
+    // The opposite reading is refused where no Unicode table is needed to judge the memo: a
+    // memo of the grammar's shape with plain characters is a declaration (claiming it
+    // unparsed is refused), and one that breaks the grammar, or has a control character, an
+    // edge space or a lower-case country, is not (claiming it parsed is refused).
+    for (memo, fields) in &table {
+        let needs_tables = memo.contains("%C2") || memo.contains("%E2");
+        if !needs_tables {
+            let spec_says_parsed = fields.is_some();
+            let claimed_fields = if spec_says_parsed {
+                None
+            } else {
+                Some([Some("x"), None, None])
+            };
+            assert!(
+                call.decode(&record(memo, &claimed_fields, !spec_says_parsed))
+                    .is_err(),
+                "{memo}"
+            );
+        }
+    }
+    // A no-break space is a white-space character (category Zs): a record that declares it is
+    // refused, and the memo that carries it is read as unparsed (the table above).
+    let nbsp = "iceroot:decl:v1 operator=%C2%A0x";
+    assert!(
+        call.decode(&record(nbsp, &Some([Some("\u{a0}x"), None, None]), true))
+            .is_err()
+    );
+}
+
+#[test]
+fn an_entry_at_the_stamps_height_is_the_stamps_block() {
+    let any = indexer()
+        .search_transactions(&TransactionSearch::default(), Paging::first())
+        .unwrap();
+    // A plain height edit puts the found transaction at height 2, where the stamp is block `a6e1…`
+    // and the transaction's block is the genesis hash.
+    refused(
+        any.decode(&plain_value_edit(
+            "indexer-search-transactions.answer.json",
+            |d| d["transactions"][0]["block_identifier"]["index"] = json!(2),
+        )),
+        "another block at its height",
+    );
+}
+
+#[test]
+fn a_status_read_again_is_held_to_the_ceremony_it_was_accepted_with() {
+    let call = indexer().status();
+    assert!(call.decode(&answer("indexer-status.answer.json")).is_ok());
+    match call.decode(&answer("indexer-status.other-ceremony.answer.json")) {
+        Err(Error::WrongChain(ChainMismatch::CeremonyId { actual, .. })) => {
+            assert_eq!(actual, "1e".repeat(32));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The state is the caller's to read: a halted indexer is returned, and `reaches` says no.
+    let halted = call
+        .decode(&answer("indexer-status.halted.answer.json"))
+        .unwrap();
+    assert_eq!(
+        halted.reaches(1),
+        Err(Error::Indexer(IndexerProblem::Halted))
+    );
+}
+
+#[test]
+fn a_next_page_beyond_the_nodes_paging_is_an_error_not_the_end() {
+    let call = indexer()
+        .search_blocks(&BlockSearch::default(), page(0, 1))
+        .unwrap();
+    let mut first = call
+        .decode(&answer("indexer-search-blocks.page.answer.json"))
+        .unwrap();
+    assert_eq!(first.next_paging(page(0, 1)).unwrap(), Some(page(1, 1)));
+    // A value of the typed answer, not bytes: more than a million entries remain.
+    first.next_offset = Some(1_000_100);
+    assert!(matches!(
+        first.next_paging(page(0, 1)),
+        Err(Error::InvalidRequest { .. })
+    ));
+}
+
+#[test]
+fn records_keep_the_invariants_the_specification_states() {
+    let indexer = indexer();
+    let keys = indexer.account_keys(ALICE, false, None, None).unwrap();
+    // A threshold above the member count (a plain number edit).
+    refused(
+        keys.decode(&plain_value_edit(
+            "indexer-account-keys.events.answer.json",
+            |d| d["events"][2]["threshold"] = json!(3),
+        )),
+        "conditions asked for",
+    );
+    let snapshot = indexer.validator_snapshot(None, Paging::first());
+    let file = "indexer-validator-snapshot.answer.json";
+    // `payouts` is absent when no interval closed; weight needs voters.
+    refused(
+        snapshot.decode(&plain_value_edit(file, |d| {
+            d["validators"][0]["payouts"]["intervals"] = json!(0);
+        })),
+        "validator record",
+    );
+    refused(
+        snapshot.decode(&plain_value_edit(file, |d| {
+            d["validators"][0]["voters"] = json!(0);
+        })),
+        "validator record",
+    );
+    let rounds = indexer
+        .validator_rounds(&exampleval(), None, None, Paging::first())
+        .unwrap();
+    refused(
+        rounds.decode(&plain_value_edit(
+            "indexer-validator-rounds.answer.json",
+            |d| {
+                d["rounds"][0]["vote_weight"] = json!("5");
+            },
+        )),
+        "round",
+    );
+    // A log read from its first event is not empty while events exist.
+    let log = indexer.events_blocks(None, None).unwrap();
+    refused(
+        log.decode(&plain_value_edit(
+            "indexer-events-blocks.answer.json",
+            |d| d["events"] = json!([]),
+        )),
+        "event log",
+    );
 }

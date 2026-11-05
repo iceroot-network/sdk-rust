@@ -29,7 +29,13 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The classes of the manifest's `operations` table that have a copy here, with their record
 /// counts as the manifest states them.
-const COPIED: &[(&str, usize)] = &[("I01", 136), ("I14", 69)];
+const COPIED: &[(&str, usize)] = &[
+    ("I01", 136),
+    ("I02", 108),
+    ("I03", 132),
+    ("I09", 80),
+    ("I14", 69),
+];
 
 #[test]
 fn the_manifest_and_every_copied_file_agree() {
@@ -149,8 +155,8 @@ fn the_copy_is_listed_in_the_directory_manifest() {
             checked += 1;
         }
     }
-    // The manifest, the README, two class files, and the phrase and seeds of the fixture.
-    assert_eq!(checked, 6);
+    // The manifest, the README, five class files, and the phrase and seeds of the fixture.
+    assert_eq!(checked, 9);
 }
 
 fn hrp_of(prefix: &str) -> Hrp {

@@ -11,9 +11,7 @@
 //!   transport (feature `http`, native targets only);
 //! - the vote selection library ([`vote`], the crate `iceroot_vote`): the four vote modes that
 //!   fill a vote for the holder to review, the network's vote rules and the check that reports
-//!   picks that no longer meet their criteria, as pure functions; [`voting`] gives it the rules
-//!   in force and a snapshot of a node's validator list, without the validators a vote may not
-//!   name;
+//!   picks that no longer meet their criteria, as pure functions;
 //! - the keystore (`keystore`, the crate `iceroot_keystore`, feature `keystore`, on by
 //!   default): a recovery phrase's entropy ([`Mnemonic::entropy`](phrase::Mnemonic::entropy))
 //!   encrypted under a password with Argon2id and XChaCha20-Poly1305. A server that never holds
@@ -182,8 +180,6 @@ pub use iceroot_sdk_core::*;
 
 /// The node API client: request builders, typed answers and the backend mappers.
 pub use iceroot_sdk_api as api;
-
-pub mod voting;
 
 /// The vote selection library: the vote modes, the network's vote rules, and the check of an
 /// earlier selection against newer data. It never recasts a vote; a selection is the holder's to

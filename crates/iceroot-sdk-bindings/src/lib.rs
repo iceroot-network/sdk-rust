@@ -13,11 +13,11 @@
 //! Rules for the whole crate:
 //!
 //! - Secret keys stay in the binding: a host receives public keys, addresses and signatures only,
-//!   and [`keys::Key::release`] and [`ownership::ProofKey::release`] wipe a key where it is held.
+//!   and [`id::keys::IdKey::release`] and [`legacy::ProofKey::release`] wipe a key where it is held.
 //!   Phrases and passwords given as bytes are overwritten with zeros whatever the outcome, and
 //!   owned copies of secrets are wiped when a call ends.
 //! - Untrusted input never causes a panic: every failure is a [`BindingError`].
-//! - No I/O. Requests to a node are built and their answers decoded here ([`api`]); the host sends
+//! - No I/O. Requests to a node are built and their answers decoded here ([`id::api`]); the host sends
 //!   them (the TypeScript wrapper with `fetch`, the plugin with reqwest).
 //! - Structured values cross as JSON text. Amounts and nonces are decimal strings, because
 //!   JavaScript numbers cannot hold every `u64` or `u128`; the TypeScript wrappers make them
@@ -31,22 +31,16 @@
 //! (fixed signing randomness, the keystore vectors' salts and nonces); no build that ships enables
 //! them.
 
-pub mod address;
-pub mod amount;
 pub mod api;
-pub mod chain;
-pub mod draft;
 pub mod error;
 #[cfg(feature = "id")]
 pub mod id;
 pub mod json;
-pub mod keys;
+#[cfg(feature = "legacy")]
+pub mod legacy;
 pub mod keystore;
-pub mod messages;
-pub mod ownership;
 pub mod phrase;
 pub mod profile;
-pub mod signin;
 pub mod vote;
 mod write;
 

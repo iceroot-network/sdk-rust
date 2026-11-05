@@ -179,29 +179,6 @@ fn a_released_key_and_an_unknown_chain_sign_nothing() {
 }
 
 #[test]
-fn the_plain_path_of_the_classical_profile_refuses_a_version_two_message() {
-    let mut session = Session::default();
-    let chain = chain(&mut session, "iceroot-devnet");
-    let signer = key(&mut session, "signer");
-    let text = message(&mut session, chain, &signer, ORIGIN);
-    let classical = json!({"id":"devnet","backend":"solar-compat","api":{"relays":[]},"chain":{"networkByte":90},"keyScheme":"bip32-secp256k1","coinType":1});
-    let account = call(
-        &mut session,
-        json!({"op":"keyLegacy","profile":classical,"passphrase":"example"}),
-    );
-    let refused = call(
-        &mut session,
-        json!({"op":"signMessage","key":account["result"]["handle"],"message":hex::encode(&text)}),
-    );
-    assert_eq!(refused["error"]["code"], "InvalidArgument", "{refused}");
-    let ordinary = call(
-        &mut session,
-        json!({"op":"signMessage","key":account["result"]["handle"],"message":hex::encode("hello")}),
-    );
-    assert!(ordinary["result"]["signature"].is_string(), "{ordinary}");
-}
-
-#[test]
 fn a_phrase_given_as_bytes_makes_the_same_chain_key() {
     let mut session = Session::default();
     let phrase = format!("{}art", "abandon ".repeat(23));

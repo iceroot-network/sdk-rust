@@ -146,7 +146,7 @@ fn a_phrase_gives_the_fixtures_accounts_and_the_key_never_leaves() {
 }
 
 #[test]
-fn a_released_key_signs_nothing_and_a_key_of_another_scheme_is_no_account() {
+fn a_released_key_signs_nothing_and_a_seed_of_the_wrong_length_is_refused() {
     let mut released = key("released");
     let draft = builder(&released, "1", "").burn("1000").unwrap();
     released.release();
@@ -161,18 +161,6 @@ fn a_released_key_signs_nothing_and_a_key_of_another_scheme_is_no_account() {
         "KeyReleased"
     );
 
-    // A phrase account needs a profile in the chain's own formats.
-    let classical = profile::from_json(
-        r#"{"id":"devnet","backend":"solar-compat","api":{"relays":["http://127.0.0.1:4003/api"]},"chain":{},"keyScheme":"bip32-secp256k1","coinType":1}"#,
-    )
-    .unwrap();
-    let error = IdKey::from_phrase(&classical, PHRASE.trim().to_owned(), 0, 0, String::new())
-        .err()
-        .unwrap();
-    assert!(
-        ["UnsupportedOnNetwork", "ChainMismatch"].contains(&error.code()),
-        "{error:?}"
-    );
     // A seed of the wrong length is refused, and wiped all the same.
     let mut short = vec![7u8; 31];
     assert_eq!(

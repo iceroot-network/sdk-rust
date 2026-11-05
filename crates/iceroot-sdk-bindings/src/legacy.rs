@@ -1,4 +1,5 @@
-//! Ownership proofs of Solar addresses, version 1: the SDK core's `ownership` module.
+//! Ownership proofs of Solar addresses, version 1: the legacy proof package's `ownership` module
+//! (the crate `iceroot-sdk-legacy`, feature `legacy`).
 //!
 //! A holder proves control of a Solar mainnet address by signing a fixed nine-line message that
 //! names the address and an IceRoot account, as the IceRoot Legacy Signer does. These functions
@@ -7,14 +8,13 @@
 //! A Solar key is held by the binding like an account's key: the host receives its address and
 //! public key, [`ProofKey::release`] wipes it, and a passphrase given as bytes is overwritten with
 //! zeros whatever the outcome. The message functions share one entry, [`ownership_call`], which
-//! keeps the WebAssembly module small. Refusals are the core's `InvalidProof` with its `reason`;
+//! keeps the WebAssembly module small. Refusals are the package's `InvalidProof` with its `reason`;
 //! an argument of the wrong shape is `InvalidArgument`.
 
-use iceroot_sdk::error::ProofProblem;
-use iceroot_sdk::ownership::{
+use iceroot_sdk_legacy::ownership::{
     self, IceRootAccount, OwnershipProof, ProofExpected, ProofFields, ProofRequest, SolarKey,
 };
-use iceroot_sdk::{Address, Aux, Error, PublicKey};
+use iceroot_sdk_legacy::{Address, Aux, Error, ProofProblem, PublicKey};
 use zeroize::Zeroize;
 
 use crate::error::{BindingError, Result};
@@ -29,6 +29,12 @@ const MAX_TIME_MS: f64 = 8.64e15;
 /// else.
 pub struct ProofKey {
     key: Option<SolarKey>,
+}
+
+impl From<Error> for BindingError {
+    fn from(error: Error) -> BindingError {
+        BindingError::with_details(error.code(), error.to_string(), error.details())
+    }
 }
 
 impl ProofKey {
@@ -264,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn refusals_keep_the_core_code_and_reason() {
+    fn refusals_keep_the_package_code_and_reason() {
         let refused = ownership_call("account", "ice1qqqq", "", 0.0).unwrap_err();
         assert_eq!(refused.code(), "InvalidProof");
         assert_eq!(refused.details()["reason"], "account");

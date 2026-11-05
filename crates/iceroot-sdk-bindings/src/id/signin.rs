@@ -15,7 +15,19 @@ use super::keys::IdKey;
 use super::{hex_decode, hex_encode, only, parse_public_key};
 use crate::error::{BindingError, Result};
 use crate::json;
-use crate::signin::milliseconds;
+
+/// A time in milliseconds since 1970-01-01T00:00:00Z from JavaScript, which must be a whole
+/// number a double holds exactly.
+pub(crate) fn milliseconds(now_ms: f64) -> Result<i64> {
+    if !now_ms.is_finite() || now_ms.fract() != 0.0 || now_ms.abs() > 9_007_199_254_740_991.0 {
+        return Err(BindingError::argument(
+            "now is not a whole number of milliseconds",
+        ));
+    }
+    // The check above keeps the value within the integers a double holds exactly.
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(now_ms as i64)
+}
 
 /// The latest time in seconds a sign-in message may carry: the year 9999.
 const MAX_SECONDS: u64 = 253_402_300_799;

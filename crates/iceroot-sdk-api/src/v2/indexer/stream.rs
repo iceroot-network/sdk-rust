@@ -600,6 +600,11 @@ pub struct Reconnect {
 pub struct Pushed {
     /// What the chunk completed.
     pub outputs: Vec<StreamOutput>,
+    /// The cursor as it stood right after each output, one per output and in the same order. A
+    /// host that stops reading partway through a chunk resumes from the cursor of the last
+    /// output it handled, not from [`EventStream::cursor`], which has already counted every
+    /// output of the chunk.
+    pub cursors: Vec<StreamCursor>,
     /// Why the stream cannot go on; the host closes the connection and reconnects from
     /// [`EventStream::reconnect`].
     pub error: Option<StreamError>,
@@ -755,6 +760,7 @@ impl EventStream {
     pub fn push(&mut self, chunk: &[u8]) -> Pushed {
         let mut pushed = Pushed {
             outputs: Vec::new(),
+            cursors: Vec::new(),
             error: None,
         };
         if let Some(error) = &self.failed {
@@ -765,7 +771,10 @@ impl EventStream {
         let framing = self.parser.push(chunk, &mut items);
         for item in items {
             match self.take(item) {
-                Ok(Some(output)) => pushed.outputs.push(output),
+                Ok(Some(output)) => {
+                    pushed.outputs.push(output);
+                    pushed.cursors.push(self.cursor.clone());
+                }
                 Ok(None) => {}
                 Err(error) => {
                     self.failed = Some(error.clone());

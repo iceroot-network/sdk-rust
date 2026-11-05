@@ -14,10 +14,14 @@
 //! |---|---|
 //! | cursor | `{ "lastId": "<decimal>" or null, "epoch": 16 lowercase hex digits or null }` |
 //! | request | `{ "method": "GET", "path", "query": [[name, value]], "target", "headers": [[name, value]] }` |
-//! | output | `{ "kind": "event", "id": "<decimal>" or null, "name", "data" }`, `{ "kind": "keepalive" }` or `{ "kind": "comment", "text" }` |
+//! | output | `{ "kind": "event", "id": "<decimal>" or null, "name", "data", "cursor" }`, `{ "kind": "keepalive", "cursor" }` or `{ "kind": "comment", "text", "cursor" }` |
 //! | pushed | `{ "outputs": [output], "error": null or { "code": "EventStream", "message", "details" } }` |
 //! | reconnect | `{ "delayMs", "cursor", "request" }` |
 //! | end | `{ "partialDropped", "reconnect" }` |
+//!
+//! The `cursor` of an output is the cursor right after that output, so a host that stops partway
+//! through a chunk resumes from the `cursor` of the last output it handled; the cursor of the
+//! handle ([`IndexerStream::cursor`]) has already counted every output of the chunk pushed.
 //!
 //! `details.problem` of a stream error is one of `framing` (with `reason`: `line-too-long`,
 //! `event-too-large`, `not-utf8`), `bad-id`, `missing-id`, `unexpected-id` (with `event`),
@@ -70,13 +74,19 @@ impl IndexerStream {
     }
 
     /// Reads the next chunk of the response body (any size, down to one byte), in JSON: the
-    /// outputs it completed in order, and the error that stopped the stream, if one did. The
+    /// outputs it completed in order (each with the `cursor` right after it), and the error that
+    /// stopped the stream, if one did. The
     /// outputs before an error are as good as any other and counted into the cursor; after an
     /// error the host closes the connection and reconnects.
     pub fn push(&mut self, chunk: &[u8]) -> String {
         let pushed = self.stream.push(chunk);
         json!({
-            "outputs": pushed.outputs.iter().map(output_value).collect::<Vec<_>>(),
+            "outputs": pushed
+                .outputs
+                .iter()
+                .zip(&pushed.cursors)
+                .map(|(output, cursor)| output_value(output, cursor))
+                .collect::<Vec<_>>(),
             "error": pushed.error.as_ref().map(error_value),
         })
         .to_string()
@@ -100,7 +110,9 @@ impl IndexerStream {
         reconnect_value(&self.stream.reconnect()).to_string()
     }
 
-    /// Where a new connection resumes: after the last event this connection delivered.
+    /// Where a new connection resumes: after the last event this connection read. It has counted
+    /// every output of the chunks pushed; a host that handled fewer resumes from the `cursor` of
+    /// the last output it handled.
     pub fn cursor(&self) -> String {
         cursor_value(self.stream.cursor()).to_string()
     }
@@ -178,16 +190,20 @@ fn reconnect_value(reconnect: &iceroot_sdk::api::v2::Reconnect) -> Value {
     })
 }
 
-fn output_value(output: &StreamOutput) -> Value {
+fn output_value(output: &StreamOutput, cursor: &StreamCursor) -> Value {
+    let cursor = cursor_value(cursor);
     match output {
         StreamOutput::Event(item) => json!({
             "kind": "event",
             "id": item.id.map(|id| id.to_string()),
             "name": item.event.name(),
             "data": item.event.data(),
+            "cursor": cursor,
         }),
-        StreamOutput::Keepalive => json!({ "kind": "keepalive" }),
-        StreamOutput::Comment(text) => json!({ "kind": "comment", "text": text }),
+        StreamOutput::Keepalive => json!({ "kind": "keepalive", "cursor": cursor }),
+        StreamOutput::Comment(text) => {
+            json!({ "kind": "comment", "text": text, "cursor": cursor })
+        }
     }
 }
 

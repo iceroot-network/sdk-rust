@@ -904,3 +904,83 @@ fn a_refused_connection_keeps_the_position_of_the_stream_hand_written_from_the_s
     assert_eq!(next.cursor.epoch(), Some(EPOCH));
     assert!(next.request.path_and_query().contains("after=5"));
 }
+
+#[test]
+fn the_cursor_after_each_output_is_the_same_whatever_the_chunking_hand_written_from_the_spec() {
+    let data = fresh_connection();
+    // One byte at a time: every push completes at most one output, so the cursor of the stream
+    // after the push is the cursor right after that output.
+    let mut slow = indexer().event_stream(StreamCursor::new());
+    let mut slow_cursors = Vec::new();
+    for byte in data.as_bytes() {
+        let pushed = slow.push(std::slice::from_ref(byte));
+        assert_eq!(pushed.error, None);
+        assert_eq!(pushed.outputs.len(), pushed.cursors.len());
+        assert!(pushed.outputs.len() <= 1);
+        if !pushed.outputs.is_empty() {
+            assert_eq!(pushed.cursors, vec![slow.cursor().clone()]);
+        }
+        slow_cursors.extend(pushed.cursors);
+    }
+    assert!(!slow_cursors.is_empty());
+    for chunk in [0usize, 3, 17, 64, 1000] {
+        let mut stream = indexer().event_stream(StreamCursor::new());
+        let pieces: Vec<&[u8]> = if chunk == 0 {
+            vec![data.as_bytes()]
+        } else {
+            data.as_bytes().chunks(chunk).collect()
+        };
+        let mut cursors = Vec::new();
+        for piece in pieces {
+            let pushed = stream.push(piece);
+            assert_eq!(pushed.error, None, "{chunk}");
+            assert_eq!(pushed.outputs.len(), pushed.cursors.len(), "{chunk}");
+            cursors.extend(pushed.cursors);
+        }
+        assert_eq!(cursors, slow_cursors, "{chunk}");
+        assert_eq!(cursors.last(), Some(stream.cursor()), "{chunk}");
+    }
+    // The cursors rise with the events: the hello names the newest event (none yet), each event
+    // moves the position to its own id.
+    let last_ids: Vec<Option<u64>> = slow_cursors
+        .iter()
+        .map(iceroot_sdk_api::v2::StreamCursor::last_id)
+        .collect();
+    let event_positions: Vec<u64> = last_ids.iter().flatten().copied().collect();
+    assert!(event_positions.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert_eq!(last_ids.last(), Some(&Some(10)));
+}
+
+#[test]
+fn resuming_from_the_cursor_of_the_last_output_handled_has_no_gap_and_no_duplicate_hand_written_from_the_spec()
+ {
+    let node = indexer();
+    let mut stream = node.event_stream(StreamCursor::new());
+    // Hello and events 1 to 10 in one chunk; the host handles the hello and events 1 to 3 only.
+    let pushed = stream.push(fresh_connection().as_bytes());
+    assert_eq!(pushed.error, None);
+    let handled = pushed
+        .outputs
+        .iter()
+        .position(|output| matches!(output, StreamOutput::Event(item) if item.id == Some(3)))
+        .unwrap();
+    // The stream itself has counted the whole chunk; the cursor of the output has not.
+    assert_eq!(stream.cursor().last_id(), Some(10));
+    let resume = pushed.cursors[handled].clone();
+    assert_eq!(resume.last_id(), Some(3));
+    assert_eq!(resume.epoch(), Some(EPOCH));
+    let mut two = node.event_stream(resume);
+    assert_eq!(
+        two.request().path_and_query(),
+        format!("/events?after=3&epoch={EPOCH}")
+    );
+    let (more, error) = feed(
+        &mut two,
+        &format!("{}{}", hello(EPOCH, 1, 10), from_event(4)),
+        0,
+    );
+    assert_eq!(error, None);
+    let mut delivered = ids(&pushed.outputs[..=handled]);
+    delivered.extend(ids(&more));
+    assert_eq!(delivered, (1..=10).collect::<Vec<u64>>());
+}

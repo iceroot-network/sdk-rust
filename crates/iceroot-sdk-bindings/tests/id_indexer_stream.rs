@@ -584,3 +584,64 @@ fn the_stream_exists_only_on_an_accepted_indexer() {
     let session = IndexerSession::new(&pinned(), "iceroot-devnet").unwrap();
     assert_eq!(fails(session.event_stream("")).code(), "RelayNotChecked");
 }
+
+#[test]
+fn each_output_names_the_cursor_right_after_it_whatever_the_cutting() {
+    let session = session();
+    let data = fresh_connection();
+    // One byte at a time: an output arrives alone, so the cursor of the handle after the push is
+    // the cursor of that output.
+    let mut slow = session.event_stream("").unwrap();
+    let mut slow_cursors = Vec::new();
+    for byte in data.as_bytes() {
+        let pushed = json_of(&slow.push(std::slice::from_ref(byte)));
+        let outputs = pushed["outputs"].as_array().unwrap();
+        assert!(outputs.len() <= 1);
+        for output in outputs {
+            assert_eq!(output["cursor"], json_of(&slow.cursor()));
+            slow_cursors.push(output["cursor"].clone());
+        }
+    }
+    assert!(!slow_cursors.is_empty());
+    for chunk in [0usize, 3, 17, 64, 1000] {
+        let mut stream = session.event_stream("").unwrap();
+        let (outputs, error) = feed(&mut stream, &data, chunk);
+        assert_eq!(error, None, "{chunk}");
+        let cursors: Vec<Value> = outputs
+            .iter()
+            .map(|output| output["cursor"].clone())
+            .collect();
+        assert_eq!(cursors, slow_cursors, "{chunk}");
+        assert_eq!(cursors.last(), Some(&json_of(&stream.cursor())), "{chunk}");
+    }
+}
+
+#[test]
+fn resuming_from_the_cursor_of_the_last_output_handled_delivers_the_rest_once() {
+    let session = session();
+    let mut stream = session.event_stream("").unwrap();
+    let (outputs, error) = feed(&mut stream, &fresh_connection(), 0);
+    assert_eq!(error, None);
+    // The handle has counted the whole chunk; the host handled the hello and events 1 to 3.
+    assert_eq!(json_of(&stream.cursor())["lastId"], "10");
+    let handled = outputs
+        .iter()
+        .position(|output| output["kind"] == "event" && output["id"] == "3")
+        .unwrap();
+    let cursor = outputs[handled]["cursor"].clone();
+    assert_eq!(cursor, json!({ "lastId": "3", "epoch": EPOCH }));
+    let mut two = session.event_stream(&cursor.to_string()).unwrap();
+    assert_eq!(
+        json_of(&two.request())["target"],
+        format!("/events?after=3&epoch={EPOCH}")
+    );
+    let (more, error) = feed(
+        &mut two,
+        &format!("{}{}", hello(EPOCH, 1, 10), from_event(4)),
+        0,
+    );
+    assert_eq!(error, None);
+    let mut delivered = ids(&outputs[..=handled]);
+    delivered.extend(ids(&more));
+    assert_eq!(delivered, numbers(1..=10));
+}

@@ -8,6 +8,9 @@
 //! - [`types`]: accounts, validators, transactions, blocks and node facts in IceRoot's terms.
 //! - [`SolarCompat`]: the backend for the reference implementation's REST API, which today's
 //!   devnet serves. It prepares one [`Call`] per operation.
+//! - [`v2`]: the same for the IceRoot chain's own node API (API version 2): requests as `POST`
+//!   bodies, typed answers in the node's field names, every relay held to the pinned chain id and
+//!   genesis hash, the node's errors and the rate limit as typed values.
 //! - [`Relay`], [`Request`], [`Response`]: the values exchanged with the host's transport.
 //! - [`RateLimit`], [`RequestBudget`], [`Backoff`]: keeping to the node's request allowance.
 //! - `HttpClient` (feature `http`, native targets only): an async reqwest transport that sends
@@ -90,6 +93,7 @@ mod request;
 mod serde_repr;
 mod solar_compat;
 pub mod types;
+pub mod v2;
 
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http;

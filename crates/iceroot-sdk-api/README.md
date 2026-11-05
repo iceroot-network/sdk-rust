@@ -33,6 +33,18 @@ The mappers speak IceRoot's terms: a validator is never a "delegate", a validato
 
 Submissions are split into requests of at most the pool's `maxTransactionsPerRequest`, and a transaction above `maxTransactionBytes` is refused with reason `too-large` before it is sent. Refusals by the node keep its code (`ERR_LOW_FEE`, `ERR_APPLY`, ...) and get a normalized reason: `low-fee`, `nonce`, `balance`, `duplicate`, `invalid`, `pool-full`, `wrong-network`, `too-large` or `other`.
 
+## Node API version 2 (`v2`)
+
+The module `v2` is the client for the IceRoot chain's own node API: every route is a `POST` of a JSON object, and the answers are in the node's field names (`docs/spec/api.md` of Heartwood Core). It does not touch `SolarCompat`.
+
+| Step | Type | Does |
+|---|---|---|
+| Know the chain | `ChainPin` | the chain id and genesis hash a relay is held to (`unpinned()` pins by the first relay checked) |
+| Check a relay | `Unchecked` | one request, `configuration()`; its answer is returned only for the pinned chain id, genesis hash and network name (`Error::WrongChain` otherwise) |
+| Use a relay | `Api` | made by `Unchecked::accept` from the checked configuration; builds `status`, `options`, `fees`, `block`, `block_transaction`, `mempool`, `mempool_transaction`, `account_balance`, `account_all_balances` and `account_details` |
+
+Every request is a `Call<T>`: `call.request()` is the `POST` to send under the relay's base path, `call.decode(&response)` reads the answer. A rate limit is `Error::RateLimited { retry_after }` (the transport waits and sends the same call again); an error of the node's table is `Error::Node` with an `ErrorCode`. `AccountDetails::next_nonce` gives the next nonce (the node's pool count plus one); `iceroot_sdk_id::relay::fee_schedule` reads the fee floor from the configuration.
+
 ## Rate limit
 
 The reference implementation allows 100 requests per 60 seconds per client address and answers HTTP 429 beyond that. `RequestBudget` spends requests against a `RateLimit` before they are sent, and `Backoff` spaces retries after a 429. A `Retry-After` is honoured up to `Backoff::MAX_RETRY_AFTER` (one minute); a longer one ends the retries instead of blocking the client. Both take the time as an argument, so they work in WebAssembly as well.

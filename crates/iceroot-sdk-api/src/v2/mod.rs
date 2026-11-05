@@ -1,0 +1,37 @@
+//! A sans-IO client for the IceRoot chain's own node API (API version 2): every route is an HTTP
+//! `POST` of a JSON object, and the answers are in the node's own field names. The module is
+//! beside [`SolarCompat`](crate::SolarCompat), which it does not touch.
+//!
+//! # Holding a relay to the chain
+//!
+//! A client knows the chain it wants from a [`ChainPin`]: the chain id and the genesis hash, as
+//! far as they are known (the profile's pinned values; a first contact knows neither and learns
+//! both from the first relay it checks, as the other clients of the SDK do). The type system
+//! carries the check:
+//!
+//! 1. An [`Unchecked`] relay has one request, [`Unchecked::configuration`]. Reading its answer
+//!    ([`Call::decode`]) refuses a relay of another chain id, genesis hash or network name with
+//!    [`Error::WrongChain`] before any other fact of it is returned.
+//! 2. [`Unchecked::accept`] turns the checked [`Configuration`] into an [`Api`], the only type
+//!    that builds the other routes. A route answered by a relay whose configuration was not
+//!    checked therefore has no decoder.
+//! 3. The answers that carry the chain's identity ([`Api::status`]) or the genesis block
+//!    ([`Api::block`] and every answer stamped with a block identifier) are held to the pin again.
+//!
+//! Keep one [`Unchecked`] (and the [`Api`] it makes) per relay: the check is a fact about one
+//! relay, and a relay that cannot be checked now is simply not used.
+//!
+//! # No clock, no sleep
+//!
+//! A rate limit (HTTP 429) is [`Error::RateLimited`] with the wait the node asked for; the
+//! transport waits and sends the same [`Call`] again.
+
+mod error;
+mod routes;
+mod scalar;
+mod types;
+
+pub use error::{ChainMismatch, Error, ErrorCode, NodeError};
+pub use routes::{Api, Call, ChainPin, Paging, Unchecked, network_list};
+pub use scalar::{AmountValue, Hash32};
+pub use types::*;

@@ -682,3 +682,33 @@ fn types_keep_the_shapes_of_the_specification() {
     assert_eq!(options.allow.operation_types.len(), 16);
     assert_eq!(options.metadata.operations[0].type_name, "TRANSFER");
 }
+
+/// The answers written by hand from the specification's field tables (not copied from an
+/// example) are well-formed answers of their routes: each is read, and writing it out again
+/// gives it back.
+#[test]
+fn hand_written_from_the_spec_answers_are_read_without_loss() {
+    use iceroot_sdk_api::v2::{AccountDetails, MempoolPage, TransactionAnswer};
+    let read = |name: &str| bytes(name);
+    let transaction: TransactionAnswer =
+        serde_json::from_slice(&read("block-transaction.answer.json")).unwrap();
+    loses_nothing("block-transaction.answer.json", &transaction);
+    for name in ["mempool.page.answer.json", "mempool.last-page.answer.json"] {
+        let page: MempoolPage = serde_json::from_slice(&read(name)).unwrap();
+        loses_nothing(name, &page);
+    }
+    for name in [
+        "account-details.new.answer.json",
+        "account-details.full.answer.json",
+    ] {
+        let details: AccountDetails = serde_json::from_slice(&read(name)).unwrap();
+        loses_nothing(name, &details);
+    }
+    let full: Configuration =
+        serde_json::from_slice(&read("network-configuration.full-milestone.answer.json")).unwrap();
+    loses_nothing("network-configuration.full-milestone.answer.json", &full);
+    assert_eq!(
+        full.milestone["dynamicFees.witnessAllowance"],
+        json!({ "ml-dsa-65": 3000 })
+    );
+}

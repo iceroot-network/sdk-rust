@@ -200,3 +200,28 @@ fn the_plain_path_of_the_classical_profile_refuses_a_version_two_message() {
     );
     assert!(ordinary["result"]["signature"].is_string(), "{ordinary}");
 }
+
+#[test]
+fn a_phrase_given_as_bytes_makes_the_same_chain_key() {
+    let mut session = Session::default();
+    let phrase = format!("{}art", "abandon ".repeat(23));
+    let text = call(
+        &mut session,
+        json!({"op":"idKeyPhrase","profile":profile(),"phrase":phrase,"account":0,"index":1,"passphrase":"","hrp":"tice"}),
+    );
+    let bytes = call(
+        &mut session,
+        json!({"op":"idKeyPhrase","profile":profile(),"phraseHex":hex::encode(&phrase),"account":0,"index":1,"passphrase":"","hrp":"tice"}),
+    );
+    assert!(text["result"]["publicKey"].is_string(), "{text}");
+    assert_eq!(text["result"]["publicKey"], bytes["result"]["publicKey"]);
+    assert_eq!(text["result"]["address"], bytes["result"]["address"]);
+    assert_eq!(text["result"]["path"], bytes["result"]["path"]);
+    assert_ne!(text["result"]["handle"], bytes["result"]["handle"]);
+    // Text that is not hex is refused with the typed error of the classical operation.
+    let bad = call(
+        &mut session,
+        json!({"op":"idKeyPhrase","profile":profile(),"phraseHex":"zz","account":0,"index":1,"passphrase":"","hrp":"tice"}),
+    );
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+}

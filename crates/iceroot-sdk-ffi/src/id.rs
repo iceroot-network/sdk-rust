@@ -78,13 +78,22 @@ impl IdState {
                 Ok(Value::Null)
             }
             "idKeyPhrase" => {
-                let key = IdKey::from_phrase(
-                    &profile(v)?,
-                    text(v, "phrase")?.into(),
-                    number(v, "account")?,
-                    number(v, "index")?,
-                    text(v, "passphrase")?.into(),
-                )?;
+                let p = profile(v)?;
+                let (account, index) = (number(v, "account")?, number(v, "index")?);
+                let passphrase = text(v, "passphrase")?.into();
+                // A host that holds the phrase as bytes sends them as `phraseHex`, so that it
+                // never has to make a string of them; the text form stays for hosts that cannot.
+                let key = if v.get("phraseHex").is_some() {
+                    IdKey::from_phrase_bytes(
+                        &p,
+                        &mut secret_bytes(v, "phraseHex")?,
+                        account,
+                        index,
+                        passphrase,
+                    )?
+                } else {
+                    IdKey::from_phrase(&p, text(v, "phrase")?.into(), account, index, passphrase)?
+                };
                 self.insert_key(key, text(v, "hrp")?)
             }
             "idKeySeed" => {

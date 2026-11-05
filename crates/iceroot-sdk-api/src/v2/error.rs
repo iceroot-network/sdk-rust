@@ -106,6 +106,8 @@ pub struct NodeError {
     pub refusal: Option<String>,
     /// The field a refusal names (`details.field`), bounded and escaped.
     pub field: Option<String>,
+    /// For `round_not_found`, the round the process holds (`details.current_round`).
+    pub current_round: Option<u64>,
 }
 
 /// What a relay said that does not fit the chain the client is held to.
@@ -274,6 +276,7 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
         },
         refusal: text("refusal"),
         field: text("field"),
+        current_round: error.details.get("current_round").and_then(Value::as_u64),
     })
 }
 

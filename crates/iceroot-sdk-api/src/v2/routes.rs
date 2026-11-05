@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::error::{ChainMismatch, Error, from_answer};
+use super::records::Asked;
 use super::scalar::Hash32;
 use super::types::{
     AccountBalance, AccountDetails, AllBalances, AuthState, BLOCKCHAIN, BlockAnswer,
@@ -175,15 +176,18 @@ impl Currency {
 
 /// What a reader may need besides the response.
 #[derive(Debug, Clone, Default)]
-struct Context {
-    pin: ChainPin,
-    network: String,
-    block: PartialBlockIdentifier,
-    transaction: Option<Hash32>,
-    address: String,
-    paging: Option<Paging>,
-    currencies: Vec<Hash32>,
-    estimates: Vec<FeeQuery>,
+pub(super) struct Context {
+    pub(super) pin: ChainPin,
+    pub(super) network: String,
+    pub(super) hrp: String,
+    pub(super) block: PartialBlockIdentifier,
+    pub(super) transaction: Option<Hash32>,
+    pub(super) address: String,
+    pub(super) paging: Option<Paging>,
+    pub(super) currencies: Vec<Hash32>,
+    pub(super) estimates: Vec<FeeQuery>,
+    pub(super) asked: Asked,
+    pub(super) submissions: usize,
 }
 
 type Reader<T> = fn(&Response, &Context) -> Result<T, Error>;
@@ -200,7 +204,7 @@ pub struct Call<T> {
 }
 
 impl<T> Call<T> {
-    fn new(route: &str, body: &Value, context: Context, reader: Reader<T>) -> Self {
+    pub(super) fn new(route: &str, body: &Value, context: Context, reader: Reader<T>) -> Self {
         Call {
             request: Request::post_json(route.to_owned(), body.to_string()),
             context,
@@ -251,7 +255,7 @@ impl<T> fmt::Debug for Call<T> {
 }
 
 /// The body of an answer of status 200 as `T`; any other status is an error.
-fn read<T: DeserializeOwned>(response: &Response) -> Result<T, Error> {
+pub(super) fn read<T: DeserializeOwned>(response: &Response) -> Result<T, Error> {
     let status = response.status();
     if status != 200 {
         return Err(from_answer(
@@ -271,7 +275,7 @@ fn network_ok(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn identifier(network: &str) -> Value {
+pub(super) fn identifier(network: &str) -> Value {
     json!({ "blockchain": BLOCKCHAIN, "network": network })
 }
 
@@ -407,9 +411,9 @@ fn check_configuration(
 /// The client of a relay whose configuration was checked against the pinned chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Api {
-    pin: ChainPin,
-    network: String,
-    hrp: String,
+    pub(super) pin: ChainPin,
+    pub(super) network: String,
+    pub(super) hrp: String,
 }
 
 impl Api {
@@ -429,22 +433,23 @@ impl Api {
         &self.hrp
     }
 
-    fn context(&self) -> Context {
+    pub(super) fn context(&self) -> Context {
         Context {
             pin: self.pin,
             network: self.network.clone(),
+            hrp: self.hrp.clone(),
             ..Context::default()
         }
     }
 
-    fn common(&self) -> serde_json::Map<String, Value> {
+    pub(super) fn common(&self) -> serde_json::Map<String, Value> {
         let mut body = serde_json::Map::new();
         body.insert("network_identifier".to_owned(), identifier(&self.network));
         body
     }
 
     /// An address of this network (its prefix, all lower case or all upper case) in lower case.
-    fn address(&self, text: &str) -> Result<String, Error> {
+    pub(super) fn address(&self, text: &str) -> Result<String, Error> {
         let lower = text.to_ascii_lowercase();
         let single_case = text == lower || text == text.to_ascii_uppercase();
         let right_prefix = lower
@@ -617,17 +622,8 @@ impl Api {
             |response, context| {
                 let page: MempoolPage = read(response)?;
                 let asked = context.paging.unwrap_or_else(Paging::first);
-                let count = u64::try_from(page.transaction_identifiers.len()).unwrap_or(u64::MAX);
-                let end = u64::from(asked.offset).saturating_add(count);
-                let continues = end < page.total_count;
-                let next_ok = match page.next_offset {
-                    Some(next) => continues && next == end,
-                    None => !continues,
-                };
-                // A page that says more remain holds at least one entry, so paging ends.
-                if count > u64::from(asked.limit) || !next_ok || (continues && count == 0) {
-                    return Err(Error::bad(200, "the page does not follow the paging rules"));
-                }
+                let count = page.transaction_identifiers.len();
+                check_page(asked, count, page.total_count, page.next_offset)?;
                 Ok(page)
             },
         )
@@ -791,7 +787,29 @@ impl Api {
     }
 }
 
-fn raw_flag(body: &mut serde_json::Map<String, Value>, include_raw: bool) {
+/// A page follows the paging rules: at most `limit` entries, `next_offset` present exactly when
+/// entries remain and equal to the offset plus the entries returned, and a page that says more
+/// remain holds at least one entry (so paging ends).
+pub(super) fn check_page(
+    asked: Paging,
+    count: usize,
+    total: u64,
+    next_offset: Option<u64>,
+) -> Result<(), Error> {
+    let count = u64::try_from(count).unwrap_or(u64::MAX);
+    let end = u64::from(asked.offset).saturating_add(count);
+    let continues = end < total;
+    let next_ok = match next_offset {
+        Some(next) => continues && next == end,
+        None => !continues,
+    };
+    if count > u64::from(asked.limit) || !next_ok || (continues && count == 0) {
+        return Err(Error::bad(200, "the page does not follow the paging rules"));
+    }
+    Ok(())
+}
+
+pub(super) fn raw_flag(body: &mut serde_json::Map<String, Value>, include_raw: bool) {
     if include_raw {
         body.insert("include_raw".to_owned(), json!(true));
     }
@@ -799,7 +817,7 @@ fn raw_flag(body: &mut serde_json::Map<String, Value>, include_raw: bool) {
 
 /// The block an answer is stamped with: the genesis block (height 1) is the pinned one, and a
 /// block the request named is the block answered.
-fn check_stamp(context: &Context, stamp: &BlockIdentifier) -> Result<(), Error> {
+pub(super) fn check_stamp(context: &Context, stamp: &BlockIdentifier) -> Result<(), Error> {
     match context.pin.genesis_hash {
         Some(expected) if stamp.index == 1 && stamp.hash != expected => {
             return Err(Error::WrongChain(ChainMismatch::GenesisHash {

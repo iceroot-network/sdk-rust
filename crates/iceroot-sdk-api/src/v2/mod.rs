@@ -21,17 +21,36 @@
 //! Keep one [`Unchecked`] (and the [`Api`] it makes) per relay: the check is a fact about one
 //! relay, and a relay that cannot be checked now is simply not used.
 //!
+//! # Submitting and reading the verdict
+//!
+//! [`Api::submit`] sends 1 to 40 transactions (bytes or the typed form). The answer is a
+//! [`SubmitAnswer`]: what was accepted and broadcast, what was valid but not admitted
+//! ([`ExcessReason`], retry later) and what was refused with the typed [`Refusal`] of each. The
+//! HTTP status must agree with the body (200 when one was accepted, 422 when none was).
+//!
 //! # No clock, no sleep
 //!
 //! A rate limit (HTTP 429) is [`Error::RateLimited`] with the wait the node asked for; the
 //! transport waits and sends the same [`Call`] again.
 
 mod error;
+mod records;
 mod routes;
 mod scalar;
+mod submit;
 mod types;
 
 pub use error::{ChainMismatch, Error, ErrorCode, NodeError};
+pub use records::{
+    Asset, AssetAnswer, AssetCounters, AssetPage, NameAnswer, NameRecord, RootTotals, RoundAnswer,
+    RoundSeat, Validator, ValidatorAnswer, ValidatorAttestation, ValidatorId, ValidatorKey,
+    ValidatorKeys, ValidatorPage, ValidatorRanking, ValidatorStatus, ValidatorTerms, Voter,
+    VoterPage,
+};
 pub use routes::{Api, Call, ChainPin, Paging, Unchecked, network_list};
 pub use scalar::{AmountValue, Hash32};
+pub use submit::{
+    Excess, ExcessReason, Invalid, MAX_BODY_BYTES, MAX_SUBMISSION, Refusal, RefusedError,
+    Submission, SubmitAnswer,
+};
 pub use types::*;

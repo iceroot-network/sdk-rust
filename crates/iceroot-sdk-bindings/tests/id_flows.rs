@@ -272,8 +272,8 @@ fn a_transfer_is_built_signed_and_read_back_by_the_decoder() {
 
 #[test]
 fn a_two_of_three_payment_is_signed_on_separate_devices() {
-    let (owner, first, second, third, payee) = (
-        key("owner"),
+    let (account, first, second, third, payee) = (
+        key("account"),
         key("member one"),
         key("member two"),
         key("member three"),
@@ -285,15 +285,15 @@ fn a_two_of_three_payment_is_signed_on_separate_devices() {
         hex_encode(&third.public_key().unwrap()),
     ])
     .to_string();
-    let registration = builder(&owner, "1", "")
+    let registration = builder(&account, "1", "")
         .multisig_register(2, &members)
         .unwrap()
-        .sign(&[(0, &owner)])
+        .sign(&[(0, &account)])
         .unwrap();
     assert_eq!(read(&registration)["kind"], "multisig-register");
 
     // The payment is signed by members 0 and 2 on two devices, in any order.
-    let payment = builder(&owner, "2", r#"{"signers":[0,2]}"#)
+    let payment = builder(&account, "2", r#"{"signers":[0,2]}"#)
         .transfer(&json!([{ "address": address(&payee), "amount": "7" }]).to_string())
         .unwrap();
     assert_eq!(summary(&payment)["members"], json!([0, 2]));

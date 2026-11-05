@@ -7,11 +7,7 @@ fn call(session: &mut Session, request: Value) -> Value {
 #[test]
 fn malformed_requests_fail_with_stable_errors() {
     let mut session = Session::default();
-    for request in [
-        json!(null),
-        json!([]),
-        json!({"op":"missing"}),
-    ] {
+    for request in [json!(null), json!([]), json!({"op":"missing"})] {
         assert_eq!(
             call(&mut session, request)["error"]["code"],
             "InvalidArgument"

@@ -416,7 +416,6 @@ impl Profile {
                 hrp: Some(Hrp::Tice),
                 chain_id,
                 genesis_hash,
-                ..ChainIdentity::default()
             },
             key_scheme: KeyScheme::Slip10MlDsa65,
             coin_type: TEST_COIN_TYPE,

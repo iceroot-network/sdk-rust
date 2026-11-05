@@ -2,8 +2,7 @@
 //!
 //! A v2 call belongs to one relay: the client that builds it ([`Api`]) was made from that relay's
 //! checked configuration, and every answer is held to the pinned chain again. So the transport
-//! does not fail over between relays as it does for the Solar-compatible backend, and the types
-//! tie the two together: [`HttpClient::connect_v2`] asks a relay for its configuration and gives
+//! does not fail over between relays, and the types tie the two together: [`HttpClient::connect_v2`] asks a relay for its configuration and gives
 //! a [`CheckedRelay`], the relay and the [`Api`] made from its answer in one value, and every
 //! other call is sent through it, to that relay and no other. A relay that was not checked can
 //! only be asked for its configuration ([`HttpClient::configuration_v2`]) and for the name of its

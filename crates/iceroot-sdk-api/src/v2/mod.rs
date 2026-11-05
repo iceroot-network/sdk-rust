@@ -1,6 +1,5 @@
 //! A sans-IO client for the IceRoot chain's own node API (API version 2): every route is an HTTP
-//! `POST` of a JSON object, and the answers are in the node's own field names. The module is
-//! beside [`SolarCompat`](crate::SolarCompat), which it does not touch.
+//! `POST` of a JSON object, and the answers are in the node's own field names.
 //!
 //! # Holding a relay to the chain
 //!

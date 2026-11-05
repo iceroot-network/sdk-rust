@@ -37,9 +37,9 @@ pub mod error;
 #[cfg(feature = "id")]
 pub mod id;
 pub mod json;
+pub mod keystore;
 #[cfg(feature = "legacy")]
 pub mod legacy;
-pub mod keystore;
 pub mod phrase;
 pub mod profile;
 pub mod vote;

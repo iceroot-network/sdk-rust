@@ -11,9 +11,9 @@
 
 use iceroot_sdk::vote::{
     self, Candidate, Declarations, Dimension, Finding, LIBRARY_VERSION, Mode, NameRule, Payouts,
-    Penalties, Pick, PickSource, Problem, Production, Reason, SelectError,
-    SelectRequest, Selection, Shortfall, SnapshotError, SnapshotSource, SplitError,
-    ValidatorRecord, ValidatorStatus, VoteEntry, VoteRules, VoteSnapshot, Voter,
+    Penalties, Pick, PickSource, Problem, Production, Reason, SelectError, SelectRequest,
+    Selection, Shortfall, SnapshotError, SnapshotSource, SplitError, ValidatorRecord,
+    ValidatorStatus, VoteEntry, VoteRules, VoteSnapshot, Voter,
 };
 use serde_json::{Map, Value};
 

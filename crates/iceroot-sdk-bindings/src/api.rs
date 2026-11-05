@@ -131,7 +131,6 @@ fn wait_ms(wait: Duration) -> f64 {
     millis as f64
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

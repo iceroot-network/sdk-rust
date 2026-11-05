@@ -1,5 +1,5 @@
-use iceroot_sdk::api::{Backoff, MAX_RESPONSE_BYTES};
 use iceroot_sdk::Profile;
+use iceroot_sdk::api::{Backoff, MAX_RESPONSE_BYTES};
 use iceroot_sdk_bindings::{self as b, BindingError, Result};
 use serde_json::{Value, json};
 use std::time::Duration;

@@ -69,7 +69,6 @@ pub(crate) fn check_times(
     Ok((issued, expires))
 }
 
-
 /// Whether `text` is a sign-in message of any version: version 1, the format the SDK no longer
 /// makes, or version 2 (see [`v2`]) in its structure. Version 1 is recognised by its first line;
 /// version 2 is read for any origin, account, network and time, a lapsed challenge included.
@@ -198,7 +197,9 @@ mod tests {
 
     #[test]
     fn version_one_is_recognised_by_its_first_line() {
-        assert!(is_sign_in_text("IceRoot Validator Portal sign-in\nVersion: 1"));
+        assert!(is_sign_in_text(
+            "IceRoot Validator Portal sign-in\nVersion: 1"
+        ));
         assert!(!is_sign_in_text("note\nIceRoot Validator Portal sign-in"));
         assert!(!is_sign_in_text("hello"));
     }

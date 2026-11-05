@@ -14,9 +14,9 @@
 mod common;
 
 use common::{Outcome, Record, Tally, VectorFile, check_manifest, compare, run_class, vectors_dir};
+use iceroot_sdk_core::Error;
 use iceroot_sdk_core::error::PhraseProblem;
 use iceroot_sdk_core::phrase::{Mnemonic, bip39};
-use iceroot_sdk_core::Error;
 use serde_json::{Value, json};
 
 fn load(class: &str) -> VectorFile {
@@ -40,7 +40,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0, "odd hex");
+    assert!(text.len().is_multiple_of(2), "odd hex");
     (0..text.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
@@ -79,7 +79,10 @@ fn s01_phrases() {
                 // The record also carries the master public key of the secp256k1 scheme, which the
                 // SDK no longer derives; the phrase and its seed are what the core owns.
                 let mut expected = output(record).clone();
-                expected.as_object_mut().expect("an object").remove("masterPublicKey");
+                expected
+                    .as_object_mut()
+                    .expect("an object")
+                    .remove("masterPublicKey");
                 compare(
                     &expected,
                     &json!({

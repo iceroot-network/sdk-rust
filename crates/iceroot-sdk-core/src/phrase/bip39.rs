@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn word_list_is_the_standard_list() {
         assert_eq!(
-            hex::encode(&<[u8; 32]>::from(Sha256::digest(WORDLIST.as_bytes()))),
+            hex::encode(<[u8; 32]>::from(Sha256::digest(WORDLIST.as_bytes()))),
             "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
         );
         let words: Vec<&str> = (0..WORD_COUNT as u16).map(word).collect();

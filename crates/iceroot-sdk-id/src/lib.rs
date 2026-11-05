@@ -20,6 +20,8 @@
 //! - [`ceremony`]: [`IdCeremony`], the context of the signatures inside the genesis block.
 //! - [`chain`]: [`IdChain`], the network description bound to an ID profile: chain id, genesis
 //!   hash, address prefix, and the signing scope.
+//! - [`relay`]: the chain pin the node API client holds a relay to, the check of a relay's
+//!   configuration against an [`IdChain`], and the fee floor read from that configuration.
 //!
 //! Heartwood Core makes every public key, address, key id and signature; this crate adds the
 //! derivation, which Heartwood does not have, and the wiping of secrets. The account API never
@@ -53,6 +55,7 @@ pub mod error;
 pub mod fee;
 pub mod key;
 pub mod names;
+pub mod relay;
 
 pub use crate::account::IdAccount;
 pub use crate::address::IdAddress;

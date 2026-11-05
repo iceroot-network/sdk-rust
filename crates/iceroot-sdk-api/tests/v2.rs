@@ -366,7 +366,12 @@ fn accounts_balances_and_nonces() {
         (details.nonce, details.mempool_nonce, details.next_nonce()),
         (0, 1, Some(2))
     );
-    assert!(details.next_carries_key() && details.authentication.state == AuthState::None);
+    // Nonce 1 of this account is in the pool, so its next transaction is nonce 2 and carries no
+    // key although nothing is on record yet.
+    assert!(!details.next_carries_key() && details.authentication.state == AuthState::None);
+    let fresh: iceroot_sdk_api::v2::AccountDetails =
+        serde_json::from_slice(&bytes("account-details.new.answer.json")).unwrap();
+    assert!(fresh.next_carries_key() && fresh.next_nonce() == Some(1));
 
     let validator = "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5";
     let call = api.account_details(validator, false).unwrap();

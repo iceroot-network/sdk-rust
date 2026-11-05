@@ -276,7 +276,11 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
         },
         refusal: text("refusal"),
         field: text("field"),
-        current_round: error.details.get("current_round").and_then(Value::as_u64),
+        current_round: error
+            .details
+            .get("current_round")
+            .and_then(Value::as_u64)
+            .filter(|_| code == ErrorCode::RoundNotFound),
     })
 }
 

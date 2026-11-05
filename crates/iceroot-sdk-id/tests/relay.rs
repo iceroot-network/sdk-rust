@@ -218,6 +218,13 @@ fn the_next_blocks_fee_floor_is_read_from_the_fee_answer() {
         fee_schedule_for_next_block(&beyond),
         Err(Error::Fee(FeeProblem::AddonRange))
     ));
+    // An operation the answer leaves out is no schedule either (it names every operation).
+    let mut missing = fees.clone();
+    missing.fees.add_on_bytes.remove("VALIDATOR_REGISTER");
+    assert!(matches!(
+        fee_schedule_for_next_block(&missing),
+        Err(Error::Fee(FeeProblem::Unset(_)))
+    ));
     // A base rate of zero is no schedule.
     let mut free = fees;
     free.fees.min_fee = 0;
@@ -249,11 +256,17 @@ fn the_nonce_and_the_fee_floor_come_from_the_account_and_the_pool() {
     )
     .unwrap();
     assert_eq!(facts.nonce, 2);
-    assert!(facts.carries_key);
+    // Nonce 1 is in the pool and carried the key; nonce 2 carries none.
+    assert!(!facts.carries_key);
     assert_eq!(facts.fee_floor, 40_562_500_000_000_000);
     // Without the pool read, the node's own pool nonce gives the same answer.
     let alone = signing_facts(&details, &[], &schedule, OperationKind::Transfer, 5426, 1).unwrap();
     assert_eq!(alone, facts);
+    // A new account's first transaction has nonce 1 and carries the key.
+    let fresh: AccountDetails =
+        serde_json::from_slice(&fixture("account-details.new.answer.json")).unwrap();
+    let first = signing_facts(&fresh, &[], &schedule, OperationKind::Transfer, 5426, 1).unwrap();
+    assert_eq!((first.nonce, first.carries_key), (1, true));
     // An account at the end of the nonce space has no next nonce.
     let mut used_up = details;
     used_up.mempool_nonce = u64::MAX;

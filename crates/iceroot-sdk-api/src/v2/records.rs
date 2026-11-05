@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::error::Error;
-use super::routes::{Api, Call, Context, Paging, check_page, check_stamp, read};
+use super::routes::{Api, Call, Context, Paging, address_shape, check_page, check_stamp, read};
 use super::scalar::{Hash32, dec};
 use super::types::{BlockIdentifier, Currency};
 
@@ -339,34 +339,33 @@ fn lower_hex(text: &str) -> bool {
 
 /// An address in an answer: lower case, the checked configuration's prefix.
 fn address_ok(hrp: &str, text: &str) -> bool {
-    text.strip_prefix(hrp)
-        .is_some_and(|rest| rest.starts_with('1') && rest.len() > 1)
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+    address_shape(hrp, text)
 }
 
 fn disagree(what: &str) -> Error {
     Error::bad(200, what)
 }
 
-fn key_ok(key: &ValidatorKey, include_keys: bool) -> bool {
-    match &key.public_key {
-        Some(text) => lower_hex(text) && !text.is_empty(),
+/// A key record: the key is there exactly when the keys were asked for, and the round it
+/// becomes active is there exactly for the pending consensus key.
+fn key_ok(key: &ValidatorKey, include_keys: bool, pending: bool) -> bool {
+    let key_ok = match &key.public_key {
+        Some(text) => include_keys && lower_hex(text) && !text.is_empty(),
         None => !include_keys,
-    }
+    };
+    key_ok && key.active_from_round.is_some() == pending
 }
 
 fn validator_ok(validator: &Validator, context: &Context) -> Result<(), Error> {
     let hrp = context.hrp.as_str();
     let with_keys = context.asked.include_keys;
     let keys = &validator.keys;
-    let keys_ok = key_ok(&keys.consensus, with_keys)
-        && key_ok(&keys.node, with_keys)
+    let keys_ok = key_ok(&keys.consensus, with_keys, false)
+        && key_ok(&keys.node, with_keys, false)
         && keys
             .pending_consensus
             .as_ref()
-            .is_none_or(|key| key_ok(key, with_keys));
+            .is_none_or(|key| key_ok(key, with_keys, true));
     let terms_ok = validator
         .terms
         .as_ref()
@@ -587,7 +586,10 @@ impl Api {
                 let plain = page.voters.iter().all(|voter| {
                     address_ok(&context.hrp, &voter.address) && voter.basis_points <= 10_000
                 });
-                if weighed && plain {
+                if !plain {
+                    return Err(disagree("a voter's address or share is not valid"));
+                }
+                if weighed {
                     Ok(page)
                 } else {
                     Err(disagree("the voters are not in the specified order"))
@@ -599,9 +601,6 @@ impl Api {
     /// `/round/validators`: the seated validators of `round`, or of the current round. The relay
     /// holds the current round only; another is `round_not_found` with the current round named.
     pub fn round_validators(&self, round: Option<u64>) -> Result<Call<RoundAnswer>, Error> {
-        if round == Some(0) {
-            return Err(Error::invalid("rounds start at 1"));
-        }
         let mut body = self.common();
         if let Some(round) = round {
             body.insert("round".to_owned(), json!(round));
@@ -624,6 +623,10 @@ impl Api {
                 let ranked = answer.validators.iter().zip(1u32..).all(|(seat, rank)| {
                     seat.rank == rank && address_ok(&context.hrp, &seat.address)
                 });
+                let in_order = answer
+                    .validators
+                    .iter()
+                    .all(|seat| seat.forging_position < answer.seats);
                 let mut positions: Vec<u32> = answer
                     .validators
                     .iter()
@@ -638,6 +641,7 @@ impl Api {
                     && answer.seats >= 1
                     && count <= answer.seats
                     && ranked
+                    && in_order
                     && positions.len() == answer.validators.len())
                 {
                     return Err(disagree("the round is not the one asked for"));

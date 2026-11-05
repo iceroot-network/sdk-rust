@@ -264,7 +264,8 @@ fn the_round_is_the_one_the_relay_holds() {
         (error.code, error.current_round),
         (ErrorCode::RoundNotFound, Some(2))
     );
-    assert!(api.round_validators(Some(0)).is_err());
+    // Round 0 is a number the request may carry; the relay answers it.
+    assert!(api.round_validators(Some(0)).is_ok());
     // More seated validators than seats.
     let crowded = edited("round-validators.answer.json", |document| {
         document["seats"] = json!(0);
@@ -652,4 +653,74 @@ fn the_limits_of_a_submission_are_the_specifications() {
     assert!(api.submit(&vec![one.clone(); 41]).is_err());
     assert!(Submission::signed(&[]).is_err());
     assert!(Submission::typed(json!([1])).is_err());
+}
+
+#[test]
+fn key_records_follow_what_was_asked() {
+    let api = api();
+    let id = ValidatorId::Name("exampleval".into());
+    // The relay sends keys that were not asked for.
+    bad(api
+        .validator(&id, false)
+        .unwrap()
+        .decode(&answer("validator.full.answer.json")));
+    // The pending key names the round it becomes active in; the others do not.
+    let no_round = edited("validator.full.answer.json", |document| {
+        document["validator"]["keys"]["pending_consensus"]
+            .as_object_mut()
+            .unwrap()
+            .remove("active_from_round");
+    });
+    bad(api.validator(&id, true).unwrap().decode(&no_round));
+    let stray_round = edited("validator.full.answer.json", |document| {
+        document["validator"]["keys"]["node"]["active_from_round"] = json!(3);
+    });
+    bad(api.validator(&id, true).unwrap().decode(&stray_round));
+}
+
+#[test]
+fn the_error_inside_a_refusal_is_the_tables() {
+    let api = api();
+    let mut calls = Vec::new();
+    for edit in [
+        |document: &mut Value| document["invalid"][0]["error"]["retriable"] = json!(true),
+        |document: &mut Value| document["invalid"][0]["error"]["details"]["index"] = json!(7),
+    ] {
+        calls.push(edited("transaction-submit.answer.json", edit));
+    }
+    for response in calls {
+        bad(api.submit(&thirteen()).unwrap().decode(&response));
+    }
+    // A 422 that is a node error, not a verdict, keeps the node's code.
+    let edge = json!({ "code": 6001, "message": "unavailable", "retriable": true }).to_string();
+    let error = node_error(
+        api.submit(&thirteen())
+            .unwrap()
+            .decode(&Response::new(422, edge)),
+    );
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    // An index inside the details that is the entry's own is fine.
+    let own = edited("transaction-submit.answer.json", |document| {
+        document["invalid"][0]["error"]["details"]["index"] = json!(1);
+    });
+    assert!(api.submit(&thirteen()).unwrap().decode(&own).is_ok());
+}
+
+#[test]
+fn a_round_names_its_current_round_only_when_it_is_not_found() {
+    let api = api();
+    let other = json!({ "code": 6000, "message": "internal_error", "retriable": false,
+        "details": { "current_round": 5 } })
+    .to_string();
+    let error = node_error(
+        api.round_validators(None)
+            .unwrap()
+            .decode(&Response::new(500, other)),
+    );
+    assert_eq!(error.current_round, None);
+    // A forging position is an index below the number of seats.
+    let beyond = edited("round-validators.answer.json", |document| {
+        document["validators"][0]["forging_position"] = json!(1);
+    });
+    bad(api.round_validators(None).unwrap().decode(&beyond));
 }

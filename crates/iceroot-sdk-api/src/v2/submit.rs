@@ -21,6 +21,16 @@ pub const MAX_BODY_BYTES: usize = 4_194_304;
 /// The most characters of a refusal code (the codes of the specification are far shorter).
 const MAX_REFUSAL: usize = 64;
 
+fn hex(bytes: &[u8]) -> String {
+    let digit = |nibble: u8| char::from_digit(u32::from(nibble), 16).unwrap_or('0');
+    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        text.push(digit(byte >> 4));
+        text.push(digit(byte & 15));
+    }
+    text
+}
+
 /// One transaction to submit: its bytes, or its typed form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Submission {
@@ -51,10 +61,7 @@ impl Submission {
 
     fn to_json(&self) -> Value {
         match self {
-            Submission::Signed(bytes) => {
-                let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-                json!({ "signed_transaction": hex })
-            }
+            Submission::Signed(bytes) => json!({ "signed_transaction": hex(bytes) }),
             Submission::Typed(fields) => json!({ "transaction": fields }),
         }
     }
@@ -231,7 +238,14 @@ impl SubmitAnswer {
 fn refusal_shape_ok(entry: &Invalid) -> bool {
     let error = &entry.error;
     let code = error.details.get("refusal").and_then(Value::as_str);
-    error.code == ErrorCode::TransactionRefused.code()
+    // The error is the table's: not retriable, and `details.index`, when given, is the entry's.
+    let index_ok = error
+        .details
+        .get("index")
+        .is_none_or(|index| index.as_u64() == Some(u64::from(entry.index)));
+    !error.retriable
+        && index_ok
+        && error.code == ErrorCode::TransactionRefused.code()
         && Some(error.message.as_str()) == ErrorCode::TransactionRefused.message()
         && code.is_some_and(|text| {
             !text.is_empty()
@@ -253,8 +267,14 @@ fn read_submit(response: &Response, context: &Context) -> Result<SubmitAnswer, E
             response.header("Retry-After"),
         ));
     }
-    let answer: SubmitAnswer = serde_json::from_slice(response.body())
-        .map_err(|failure| Error::bad(status, &failure.to_string()))?;
+    let Ok(answer) = serde_json::from_slice::<SubmitAnswer>(response.body()) else {
+        // A 422 that is not a verdict is an error of the node's (an edge or a proxy may say so).
+        return Err(if status == 422 {
+            from_answer(status, response.body(), response.header("Retry-After"))
+        } else {
+            Error::bad(status, "the answer is not a submission answer")
+        });
+    };
     let submitted = context.submissions;
     let ids = |list: &[TransactionIdentifier]| list.iter().map(|t| t.hash).collect::<Vec<_>>();
     let accepted = ids(&answer.accepted);
@@ -313,17 +333,17 @@ impl Api {
             "transactions".to_owned(),
             Value::Array(transactions.iter().map(Submission::to_json).collect()),
         );
-        let body = Value::Object(body);
-        if body.to_string().len() > MAX_BODY_BYTES {
+        let text = Value::Object(body).to_string();
+        if text.len() > MAX_BODY_BYTES {
             return Err(Error::invalid("the request is over 4,194,304 bytes"));
         }
         let context = Context {
             submissions: transactions.len(),
             ..self.context()
         };
-        Ok(Call::new(
+        Ok(Call::with_text(
             "/transaction/submit",
-            &body,
+            text,
             context,
             read_submit,
         ))

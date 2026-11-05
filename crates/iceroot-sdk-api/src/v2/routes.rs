@@ -9,8 +9,8 @@ use super::error::{ChainMismatch, Error, from_answer};
 use super::records::Asked;
 use super::scalar::Hash32;
 use super::types::{
-    AccountBalance, AccountDetails, AllBalances, AuthState, BLOCKCHAIN, BlockAnswer,
-    BlockIdentifier, Configuration, Currency, FeeQuery, Fees, MempoolPage, NetworkList, Options,
+    AccountBalance, AccountDetails, AllBalances, BLOCKCHAIN, BlockAnswer, BlockIdentifier,
+    Configuration, Currency, FeeQuery, Fees, MempoolPage, NetworkList, Options,
     PartialBlockIdentifier, Status, Transaction, TransactionAnswer, TransactionMetadata,
 };
 use crate::call::check_size;
@@ -154,10 +154,10 @@ impl AccountDetails {
         highest.checked_add(1)
     }
 
-    /// Whether the account's next transaction must carry its key (the account has none on
-    /// record, `transactions.md`).
+    /// Whether the account's next transaction carries its key: exactly when its nonce is 1
+    /// (the node's pool nonce plus 1 is 1: nothing on record and nothing in this node's pool).
     pub fn next_carries_key(&self) -> bool {
-        self.authentication.state == AuthState::None
+        self.next_nonce() == Some(1)
     }
 }
 
@@ -205,8 +205,18 @@ pub struct Call<T> {
 
 impl<T> Call<T> {
     pub(super) fn new(route: &str, body: &Value, context: Context, reader: Reader<T>) -> Self {
+        Self::with_text(route, body.to_string(), context, reader)
+    }
+
+    /// A call whose body is already written out.
+    pub(super) fn with_text(
+        route: &str,
+        body: String,
+        context: Context,
+        reader: Reader<T>,
+    ) -> Self {
         Call {
-            request: Request::post_json(route.to_owned(), body.to_string()),
+            request: Request::post_json(route.to_owned(), body),
             context,
             reader,
         }
@@ -452,10 +462,7 @@ impl Api {
     pub(super) fn address(&self, text: &str) -> Result<String, Error> {
         let lower = text.to_ascii_lowercase();
         let single_case = text == lower || text == text.to_ascii_uppercase();
-        let right_prefix = lower
-            .strip_prefix(self.hrp.as_str())
-            .is_some_and(|rest| rest.starts_with('1') && rest.len() > 1);
-        if !single_case || !right_prefix || !lower.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        if !single_case || !address_shape(&self.hrp, &lower) {
             return Err(Error::invalid(format!(
                 "not an address with the prefix {}",
                 self.hrp
@@ -785,6 +792,18 @@ impl Api {
             },
         ))
     }
+}
+
+/// The Bech32 characters of the data part of an address.
+const BECH32_CHARSET: &str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+/// Whether lower-case `text` has the shape of an address with the prefix `hrp`: the prefix, `1`,
+/// and a data part of Bech32 characters long enough to hold a checksum. The checksum itself is
+/// the key crate's to verify.
+pub(super) fn address_shape(hrp: &str, text: &str) -> bool {
+    text.strip_prefix(hrp)
+        .and_then(|rest| rest.strip_prefix('1'))
+        .is_some_and(|data| data.len() > 6 && data.chars().all(|c| BECH32_CHARSET.contains(c)))
 }
 
 /// A page follows the paging rules: at most `limit` entries, `next_offset` present exactly when

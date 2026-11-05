@@ -16,7 +16,7 @@ use iceroot_sdk_core::profile::Profile;
 use serde_json::{Map, Value, json};
 
 use crate::chain::IdChain;
-use crate::error::{BuildProblem, ChainProblem, Error};
+use crate::error::{BuildProblem, ChainProblem, Error, FeeProblem};
 use crate::fee::FeeSchedule;
 
 const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1";
@@ -98,7 +98,7 @@ pub fn fee_schedule(configuration: &Configuration) -> Result<FeeSchedule, Error>
 
 /// The fee floor for the next block, from `/network/fees`: the base rate, the allowance per
 /// ML-DSA-65 signature and the surcharge of each operation the answer names (an operation it
-/// does not name has none), with the same [`FeeSchedule`] the builders use.
+/// does not name is an error), with the same [`FeeSchedule`] the builders use.
 ///
 /// Unlike [`fee_schedule`], which states the tip's values, this is the schedule that judges the
 /// next block, so it is the one to sign against when `next_milestone` of the configuration is at
@@ -111,10 +111,13 @@ pub fn fee_schedule_for_next_block(fees: &Fees) -> Result<FeeSchedule, Error> {
         if addon_key(kind).is_none() {
             continue;
         }
-        if let Some(value) = parameters.add_on_bytes.get(kind.name()) {
-            let bytes = value.as_u64().ok_or(crate::error::FeeProblem::AddonRange)?;
-            schedule = schedule.with_addon_bytes(kind, bytes)?;
-        }
+        // The answer names every operation of the registry; one it leaves out is no schedule.
+        let value = parameters
+            .add_on_bytes
+            .get(kind.name())
+            .ok_or(FeeProblem::Unset("dynamicFees.addonBytes"))?;
+        let bytes = value.as_u64().ok_or(FeeProblem::AddonRange)?;
+        schedule = schedule.with_addon_bytes(kind, bytes)?;
     }
     Ok(schedule)
 }
@@ -125,7 +128,7 @@ pub fn fee_schedule_for_next_block(fees: &Fees) -> Result<FeeSchedule, Error> {
 pub struct SigningFacts {
     /// The nonce of the next transaction.
     pub nonce: u64,
-    /// Whether the account has no key on record yet, so its next transaction carries the key.
+    /// Whether the transaction carries the account key: exactly when its nonce is 1.
     pub carries_key: bool,
     /// The least fee, in base units, of the transaction of the size asked for.
     pub fee_floor: u128,
@@ -151,7 +154,7 @@ pub fn signing_facts(
         .ok_or(BuildProblem::NonceExhausted)?;
     Ok(SigningFacts {
         nonce,
-        carries_key: details.next_carries_key(),
+        carries_key: nonce == 1,
         fee_floor: schedule.floor(kind, length, signatures)?,
     })
 }

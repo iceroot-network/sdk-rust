@@ -144,7 +144,8 @@ impl FeeSchedule {
             self.min_fee,
         )
         .map_err(|error| match error {
-            FeeError::AmountOverflow | FeeError::Unset(_) => FeeProblem::Overflow,
+            FeeError::AmountOverflow => FeeProblem::Overflow,
+            FeeError::Unset(key) => FeeProblem::Unset(key),
         })
     }
 }

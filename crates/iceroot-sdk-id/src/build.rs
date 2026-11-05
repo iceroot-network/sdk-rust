@@ -39,6 +39,20 @@ use crate::key::{MlDsaKey, hex};
 /// key length and the signature length.
 const ENTRY_OVERHEAD: usize = 1 + 1 + 2 + 2;
 
+/// The members must be one or more, in increasing order, each below the most the rules allow,
+/// at most that many, and member 0 at the account's first transaction.
+fn check_signers(members: &[u8], nonce: u64, rules: &TxRules) -> Result<(), BuildProblem> {
+    let most = rules.max_witness_entries;
+    if members.is_empty()
+        || members.len() > usize::from(most)
+        || members.iter().any(|member| *member >= most)
+        || (nonce == 1 && !members.contains(&0))
+    {
+        return Err(BuildProblem::Signers);
+    }
+    Ok(())
+}
+
 /// How the fee of a transaction is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Fee {
@@ -95,10 +109,12 @@ impl IdBuilder {
     }
 
     /// The same builder with the rules `rules`, the milestone values in force at the next
-    /// block's height.
-    pub fn with_rules(mut self, rules: TxRules) -> IdBuilder {
+    /// block's height. The members that will sign are checked against the new rules
+    /// ([`BuildProblem::Signers`]).
+    pub fn with_rules(mut self, rules: TxRules) -> Result<IdBuilder, Error> {
+        check_signers(&self.signers, self.nonce, &rules)?;
         self.rules = rules;
-        self
+        Ok(self)
     }
 
     /// The same builder with the memo `text`, at most 255 bytes.
@@ -116,18 +132,17 @@ impl IdBuilder {
     /// The same builder for a transaction signed by `members`: 0 the account key, 1 the second
     /// key, or the indexes of a multisig account's members. The fee is worked out for exactly
     /// these entries, and the witness must be exactly these (see [`IdDraft::attach`]).
+    ///
+    /// The first transaction of an account (nonce 1) is signed by member 0, whose entry carries
+    /// the account key: it must be among the members.
     pub fn with_signers(mut self, members: &[u8]) -> Result<IdBuilder, Error> {
         let mut sorted = members.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        let most = self.rules.max_witness_entries;
-        if sorted.len() != members.len()
-            || sorted.is_empty()
-            || sorted.len() > usize::from(most)
-            || sorted.iter().any(|member| *member >= most)
-        {
+        if sorted.len() != members.len() {
             return Err(BuildProblem::Signers.into());
         }
+        check_signers(&sorted, self.nonce, &self.rules)?;
         self.signers = sorted;
         Ok(self)
     }
@@ -359,14 +374,9 @@ pub struct IdTransaction {
 impl IdTransaction {
     /// Decode `bytes` under `rules`, with Heartwood Core's decoder.
     pub fn decode(bytes: &[u8], rules: &TxRules) -> Result<IdTransaction, Error> {
-        Transaction::decode(bytes, rules)
-            .map(|inner| IdTransaction { inner })
-            .map_err(|error| {
-                BuildError::Refused(
-                    heartwood_crypto_id::transactions::codec::EncodeError::Invalid(error),
-                )
-                .into()
-            })
+        Ok(IdTransaction {
+            inner: Transaction::decode(bytes, rules)?,
+        })
     }
 
     /// Heartwood Core's transaction.

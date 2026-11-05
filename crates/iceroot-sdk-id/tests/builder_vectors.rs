@@ -276,7 +276,7 @@ fn i03_the_signing_payload_of_those_transactions() {
 
 #[test]
 fn i09_the_fee_floor_of_every_record() {
-    let (mut judged, mut out_of_range) = (0, 0);
+    let (mut judged, mut out_of_range, mut named) = (0, 0, 0);
     for record in records("I09.jsonl") {
         if record["op"] != "fee_floor" {
             continue;
@@ -291,8 +291,12 @@ fn i09_the_fee_floor_of_every_record() {
         let length = usize::try_from(input["length"].as_u64().unwrap()).unwrap();
         let signatures = usize::try_from(input["signatures"].as_u64().unwrap()).unwrap();
         let schedule = FeeSchedule::new(min_fee, allowance).unwrap();
-        let kind =
-            OperationKind::from_name(input["operation"].as_str().unwrap_or("TRANSFER")).unwrap();
+        // A record names its operation, or is a plain size and is read as a transfer's.
+        let operation = input["operation"].as_str();
+        if operation.is_some() {
+            named += 1;
+        }
+        let kind = OperationKind::from_name(operation.unwrap_or("TRANSFER")).unwrap();
         // A surcharge above 2^40 is not a milestone value: the schedule refuses it, and the
         // record's own verdict is the floor's overflow. A burn and a resignation have none.
         let none = heartwood_crypto_id::utils::fee_floor::addon_key(kind).is_none();
@@ -302,6 +306,13 @@ fn i09_the_fee_floor_of_every_record() {
             None => None,
         };
         let Some(schedule) = schedule else {
+            // The schedule cannot be made: the surcharge is out of range, whatever its size.
+            assert_eq!(
+                FeeSchedule::new(min_fee, allowance)
+                    .unwrap()
+                    .with_addon_bytes(kind, addon.unwrap_or(u64::MAX)),
+                Err(FeeProblem::AddonRange)
+            );
             assert_eq!(text(&record["output"], "refusal"), "amount_overflow");
             out_of_range += 1;
             judged += 1;
@@ -327,5 +338,8 @@ fn i09_the_fee_floor_of_every_record() {
         judged += 1;
     }
     assert_eq!(judged, 80);
+    // Eighteen records name their operation (a burn and a resignation among them); the other
+    // sixty-two are plain sizes and are read as a transfer's.
+    assert_eq!(named, 18);
     assert_eq!(out_of_range, 1);
 }

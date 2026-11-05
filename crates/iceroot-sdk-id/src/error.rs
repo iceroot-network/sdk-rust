@@ -120,9 +120,11 @@ pub enum BuildProblem {
     /// A transaction of an account has a nonce from 1; 0 belongs to the genesis issuance.
     #[error("a nonce starts at 1")]
     NonceZero,
-    /// The signing members must be one or more, each below the most a milestone allows, and no
-    /// member twice.
-    #[error("the signing members are none, too many, out of range or repeated")]
+    /// The signing members must be one or more, each below the most a milestone allows, no
+    /// member twice, and member 0 at the account's first transaction.
+    #[error(
+        "the signing members are none, too many, out of range, repeated or lack member 0 at nonce 1"
+    )]
     Signers,
     /// The witness entries are not those of the members the builder planned the fee for.
     #[error("the witness is for members {given:?}, the fee was worked out for {planned:?}")]

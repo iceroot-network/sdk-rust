@@ -192,6 +192,34 @@ fn builder_and_schedule_refuse_what_the_rules_refuse() {
             "{members:?}"
         );
     }
+    // The first transaction of an account is signed by member 0, which carries the key.
+    assert!(matches!(
+        new(1).unwrap().with_signers(&[1]),
+        Err(Error::Problem(BuildProblem::Signers))
+    ));
+    assert!(new(1).unwrap().with_signers(&[0, 1]).is_ok());
+    assert!(new(2).unwrap().with_signers(&[1]).is_ok());
+    // New rules are held to the members already chosen.
+    let fewer = TxRules {
+        max_witness_entries: 3,
+        ..TxRules::default()
+    };
+    assert!(matches!(
+        new(2)
+            .unwrap()
+            .with_signers(&[0, 1, 2, 3, 4])
+            .unwrap()
+            .with_rules(fewer.clone()),
+        Err(Error::Problem(BuildProblem::Signers))
+    ));
+    assert!(
+        new(2)
+            .unwrap()
+            .with_signers(&[0, 1, 2])
+            .unwrap()
+            .with_rules(fewer)
+            .is_ok()
+    );
     let long_memo = "m".repeat(256);
     assert!(matches!(
         new(2).unwrap().with_memo(&long_memo),
@@ -295,6 +323,37 @@ fn a_built_transfer_and_vote_decode_and_their_signatures_verify() {
         .sign(&[(0, &alice)])
         .unwrap();
     decodes(&burn);
+}
+
+#[test]
+fn the_planned_size_is_the_real_size_for_every_set_of_members() {
+    let keys: Vec<MlDsaKey> = (0..5).map(|i| key_of(&format!("vec/member{i}"))).collect();
+    let to = key_of("vec/bob").address();
+    for nonce in [1, 2] {
+        // Five entries is the most a transaction carries.
+        for members in [&[0u8][..], &[0, 1], &[0, 2], &[0, 1, 2, 3, 4]] {
+            let draft = IdBuilder::new(
+                &id_chain(27668, GENESIS),
+                FeeSchedule::first_milestone(),
+                keys[0].address(),
+                nonce,
+            )
+            .unwrap()
+            .with_signers(members)
+            .unwrap()
+            .transfer(&[(to, root(1))])
+            .unwrap();
+            let pairs: Vec<(u8, &MlDsaKey)> = members
+                .iter()
+                .map(|member| (*member, &keys[usize::from(*member)]))
+                .collect();
+            let signed = draft.sign(&pairs).unwrap();
+            assert_eq!(signed.len(), draft.length(), "nonce {nonce}, {members:?}");
+            assert_eq!(signed.signature_count(), members.len());
+            assert_eq!(draft.signature_count(), members.len());
+            decodes(&signed);
+        }
+    }
 }
 
 #[test]
@@ -418,10 +477,14 @@ fn the_vote_rules_are_the_vote_librarys_and_heartwoods() {
             vote[1].0 = vote[0].0.clone();
             vote
         }),
+        // 21 entries: twenty of 500 and one of 0, so the total is right and only the zero share
+        // is wrong.
         ("a share of 0", {
-            let mut vote = good.clone();
-            vote[0].1 = 0;
-            vote[1].1 = 500;
+            let mut vote = vote_of(21, 2);
+            for entry in &mut vote {
+                entry.1 = 500;
+            }
+            vote[20].1 = 0;
             vote
         }),
     ];

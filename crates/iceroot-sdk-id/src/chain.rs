@@ -6,7 +6,9 @@
 //! chain id and the genesis hash when the profile has them pinned. A profile without them is
 //! pinned by the first load ([`IdChain::profile`] returns the pinned profile, for the
 //! application to keep), and a later load of another chain is refused with
-//! [`ChainProblem::ChainId`] or [`ChainProblem::GenesisHash`].
+//! [`ChainProblem::ChainId`] or [`ChainProblem::GenesisHash`]. A network that has no genesis yet
+//! pins only its chain id; its genesis hash is pinned by the first load that has one, and from
+//! then on a network without it is refused ([`ChainProblem::NoGenesis`]).
 //!
 //! Everything here is offline. A node's answer is checked with [`IdChain::check_identity`], so
 //! that no relay of another chain is believed. The signing scope of a chain is made by
@@ -45,9 +47,8 @@ impl IdChain {
         {
             return Err(ChainProblem::NotIdProfile.into());
         }
-        if let Some(prefix) = profile.chain().hrp
-            && prefix != sdk_hrp(network.hrp)
-        {
+        let prefix = profile.chain().hrp.ok_or(ChainProblem::NoPrefix)?;
+        if prefix != sdk_hrp(network.hrp) {
             return Err(ChainProblem::Prefix {
                 expected: prefix.as_str(),
                 actual: network.hrp.as_str(),

@@ -119,7 +119,8 @@ fn i01_bip350_strings_are_judged_the_same_by_the_address_parser() {
         }
         let input = text(&record["input"], "text");
         let result = IdAddress::parse(input, Hrp::Tice);
-        match record["output"]["refusal"].as_str() {
+        let output = &record["output"];
+        match output["refusal"].as_str() {
             Some(code) => {
                 match result {
                     Err(Error::Address(error)) => {
@@ -132,8 +133,20 @@ fn i01_bip350_strings_are_judged_the_same_by_the_address_parser() {
                 refused += 1;
             }
             None => {
-                // The text is valid Bech32m; it is an address only with our prefix and 52 symbols.
-                assert!(result.is_err() || input.len() == 63, "{input}");
+                // The text is valid Bech32m. It is an address of this network only with the
+                // prefix `tice` and 52 symbols; with the prefix `ice` it is the other network's,
+                // with any other prefix it is not in the address format.
+                let hrp = text(output, "hrp");
+                match (hrp, result) {
+                    ("tice", _) => {}
+                    ("ice", Err(Error::Address(error))) => {
+                        assert_eq!(error.code(), "wrong_network", "{input}");
+                    }
+                    (_, Err(Error::Address(error))) => {
+                        assert_eq!(error.code(), "bad_format", "{input}");
+                    }
+                    (_, other) => panic!("{input}: {other:?}"),
+                }
                 accepted += 1;
             }
         }
@@ -369,6 +382,44 @@ fn the_first_load_pins_the_chain_and_a_later_load_of_another_chain_is_refused() 
     let none = network_json(27668, "tice", None, 1);
     assert_eq!(
         problem(IdChain::load(&pinned, &none)),
+        ChainProblem::NoGenesis
+    );
+}
+
+#[test]
+fn the_loader_and_the_profile_agree_on_the_chain_id_range() {
+    for chain_id in [1, 27668, u64::MAX] {
+        let json = network_json(chain_id, "tice", Some(GENESIS), 1);
+        let chain = IdChain::load(&profile(), &json).unwrap();
+        assert_eq!(
+            chain.profile().chain().pinned_chain_id(),
+            Ok(Some(chain_id))
+        );
+    }
+    // The file's own rule: 0 is not a chain id.
+    assert!(matches!(
+        IdChain::load(&profile(), &network_json(0, "tice", Some(GENESIS), 1)),
+        Err(Error::Network(_))
+    ));
+}
+
+#[test]
+fn a_network_without_genesis_pins_the_chain_id_and_the_genesis_is_pinned_once_it_exists() {
+    let early = IdChain::load(&profile(), &network_json(27668, "tice", None, 1)).unwrap();
+    let pinned = early.profile().clone();
+    assert_eq!(pinned.chain().pinned_chain_id(), Ok(Some(27668)));
+    assert_eq!(pinned.chain().pinned_genesis_hash(), Ok(None));
+    let later = IdChain::load(&pinned, &network_json(27668, "tice", Some(GENESIS), 1)).unwrap();
+    assert_eq!(
+        later.profile().chain().genesis_hash.as_deref(),
+        Some(GENESIS)
+    );
+    // Once pinned, a network without the genesis is refused.
+    assert_eq!(
+        problem(IdChain::load(
+            later.profile(),
+            &network_json(27668, "tice", None, 1)
+        )),
         ChainProblem::NoGenesis
     );
 }

@@ -1,0 +1,608 @@
+//! The bindings of the IceRoot chain's formats used the way an application uses them: keys that
+//! stay in the module, transactions built, signed on separate devices and read back by
+//! Heartwood's decoder, the genesis ceremony, and the errors with their codes.
+
+// Tests may panic on a broken fixture: that is how they fail.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::PathBuf;
+
+use iceroot_sdk::Profile;
+use iceroot_sdk::profile::Hrp;
+use iceroot_sdk_bindings::id::build::{Authorization, Builder, Draft, Signed};
+use iceroot_sdk_bindings::id::chain::{Ceremony, FeeScheduleHandle, IdChainHandle};
+use iceroot_sdk_bindings::id::hex_encode;
+use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::{BindingError, profile};
+use serde_json::{Value, json};
+
+const GENESIS: &str = "5c97bf2648551e10290801149f85a3fdd5c874d9dc2b1522e834152fb2e6b0f5";
+const PHRASE: &str =
+    include_str!("../../../vectors/heartwood/id/devnet-fixtures/devnet-phrase.txt");
+
+fn fixture() -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vectors/heartwood/id/devnet-fixtures/devnet-seeds.json");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn profile_json() -> String {
+    json!({
+        "id": "id-devnet",
+        "backend": "iceroot",
+        "api": { "relays": ["http://127.0.0.1:4003/api"] },
+        "chain": {},
+        "keyScheme": "slip10-mldsa65",
+        "coinType": 1,
+    })
+    .to_string()
+}
+
+fn the_profile() -> Profile {
+    profile::from_json(&profile_json()).unwrap()
+}
+
+fn chain() -> IdChainHandle {
+    let network = format!(
+        r#"{{"name":"iceroot-devnet","chainId":27668,"hrp":"tice","genesisHash":"{GENESIS}","epoch":"2026-01-01T00:00:00Z","token":{{"symbol":"ROOT","decimals":18}},"slip44":1}}"#
+    );
+    IdChainHandle::load(&the_profile(), &network).unwrap()
+}
+
+/// The key of a 32-byte seed made from a label, for tests: the seed is the SHA-256 of the label.
+fn key(label: &str) -> IdKey {
+    use sha2::{Digest, Sha256};
+    let mut seed = Sha256::digest(format!("sdk test key/{label}").as_bytes()).to_vec();
+    IdKey::from_seed(&mut seed).unwrap()
+}
+
+fn address(key: &IdKey) -> String {
+    key.address(Hrp::Tice).unwrap()
+}
+
+fn builder(sender: &IdKey, nonce: &str, options: &str) -> Builder {
+    Builder::new(
+        &chain(),
+        &FeeScheduleHandle::first_milestone(),
+        &address(sender),
+        nonce,
+        options,
+    )
+    .unwrap()
+}
+
+fn summary(draft: &Draft) -> Value {
+    serde_json::from_str(&draft.summary()).unwrap()
+}
+
+fn read(signed: &Signed) -> Value {
+    serde_json::from_str(&signed.summary("tice").unwrap()).unwrap()
+}
+
+#[test]
+fn a_phrase_gives_the_fixtures_accounts_and_the_key_never_leaves() {
+    let fixture = fixture();
+    let profile = the_profile();
+    for account in fixture["accounts"].as_array().unwrap().iter().take(4) {
+        let index = u32::try_from(account["index"].as_u64().unwrap()).unwrap();
+        let mut seed = hex::decode(account["seed"].as_str().unwrap()).unwrap();
+        let by_seed = IdKey::from_seed(&mut seed).unwrap();
+        assert!(seed.iter().all(|byte| *byte == 0), "the seed is wiped");
+        let by_phrase =
+            IdKey::from_phrase(&profile, PHRASE.trim().to_owned(), 0, index, String::new())
+                .unwrap();
+        assert_eq!(
+            by_phrase.public_key().unwrap(),
+            by_seed.public_key().unwrap()
+        );
+        assert_eq!(by_phrase.path().as_deref(), account["path"].as_str());
+        assert_eq!(by_seed.path(), None);
+        assert_eq!(by_phrase.public_key().unwrap().len(), 1952);
+        let identity: Value = serde_json::from_str(&by_phrase.identity().unwrap()).unwrap();
+        assert_eq!(identity["address"].as_str().unwrap().len(), 64);
+        // The same bytes from the phrase's UTF-8 bytes, which are wiped.
+        let mut bytes = PHRASE.trim().as_bytes().to_vec();
+        let again =
+            IdKey::from_phrase_bytes(&profile, &mut bytes, 0, index, String::new()).unwrap();
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        assert_eq!(again.public_key().unwrap(), by_phrase.public_key().unwrap());
+    }
+    // A different BIP39 passphrase is a different key.
+    let other =
+        IdKey::from_phrase(&profile, PHRASE.trim().to_owned(), 0, 0, "x".to_owned()).unwrap();
+    let plain =
+        IdKey::from_phrase(&profile, PHRASE.trim().to_owned(), 0, 0, String::new()).unwrap();
+    assert_ne!(other.public_key().unwrap(), plain.public_key().unwrap());
+    // A debug output shows no secret.
+    assert!(!format!("{plain:?}").contains(&hex_encode(&plain.public_key().unwrap())));
+}
+
+#[test]
+fn a_released_key_signs_nothing_and_a_key_of_another_scheme_is_no_account() {
+    let mut released = key("released");
+    let draft = builder(&released, "1", "").burn("1000").unwrap();
+    released.release();
+    assert!(released.released());
+    assert_eq!(released.public_key().unwrap_err().code(), "KeyReleased");
+    assert_eq!(
+        draft.sign(&[(0, &released)]).unwrap_err().code(),
+        "KeyReleased"
+    );
+    assert_eq!(
+        draft.witness(0, &released).unwrap_err().code(),
+        "KeyReleased"
+    );
+
+    // A phrase account needs a profile in the chain's own formats.
+    let classical = profile::from_json(
+        r#"{"id":"devnet","backend":"solar-compat","api":{"relays":["http://127.0.0.1:4003/api"]},"chain":{},"keyScheme":"bip32-secp256k1","coinType":1}"#,
+    )
+    .unwrap();
+    let error = IdKey::from_phrase(&classical, PHRASE.trim().to_owned(), 0, 0, String::new())
+        .err()
+        .unwrap();
+    assert!(
+        ["UnsupportedOnNetwork", "ChainMismatch"].contains(&error.code()),
+        "{error:?}"
+    );
+    // A seed of the wrong length is refused, and wiped all the same.
+    let mut short = vec![7u8; 31];
+    assert_eq!(
+        IdKey::from_seed(&mut short).err().unwrap().code(),
+        "InvalidSeed"
+    );
+    assert!(short.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn the_profile_has_the_capabilities_of_the_builders() {
+    let profile = the_profile();
+    for on in [
+        "connect",
+        "phrase-accounts",
+        "transfer",
+        "burn",
+        "vote",
+        "validator-registration",
+        "second-key",
+        "key-rotation",
+        "multisig",
+        "names",
+        "share-declare",
+        "transaction-id-before-signing",
+    ] {
+        assert!(profile::has(&profile, on), "{on}");
+    }
+    for off in [
+        "finality",
+        "message-signing",
+        "history-search",
+        "live-events",
+        "assets",
+    ] {
+        assert!(!profile::has(&profile, off), "{off}");
+    }
+}
+
+#[test]
+fn the_chain_pins_the_profile_and_refuses_another_chain() {
+    let chain = chain();
+    let pinned = profile::from_json(&chain.profile_json()).unwrap();
+    assert_eq!(pinned.chain().chain_id.as_deref(), Some("27668"));
+    assert_eq!(pinned.chain().genesis_hash.as_deref(), Some(GENESIS));
+    let summary: Value = serde_json::from_str(&chain.summary()).unwrap();
+    assert_eq!(summary["chainId"], "27668");
+    assert_eq!(summary["hrp"], "tice");
+    chain.check_identity("27668", GENESIS).unwrap();
+
+    // The pinned profile loads only that chain.
+    let other = r#"{"name":"iceroot-devnet","chainId":27669,"hrp":"tice","genesisHash":"5c97bf2648551e10290801149f85a3fdd5c874d9dc2b1522e834152fb2e6b0f5","epoch":"2026-01-01T00:00:00Z","token":{"symbol":"ROOT","decimals":18},"slip44":1}"#;
+    let error = IdChainHandle::load(&pinned, other).err().unwrap();
+    assert_eq!(error.code(), "ChainMismatch");
+    assert_eq!(error.details()["problem"], "chain-id");
+    assert_eq!(error.details()["expected"], "27668");
+    assert_eq!(
+        chain.check_identity("27669", GENESIS).unwrap_err().code(),
+        "ChainMismatch"
+    );
+    let wrong_hash = "ab".repeat(32);
+    let error = chain.check_identity("27668", &wrong_hash).unwrap_err();
+    assert_eq!(error.details()["problem"], "genesis-hash");
+
+    // An address of the other network is refused with the reason.
+    let mainnet = "ice1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdauwdc";
+    let error = chain.parse_address(mainnet).unwrap_err();
+    assert_eq!(error.code(), "InvalidAddress");
+    assert_eq!(error.details()["reason"], "wrong_network");
+}
+
+#[test]
+fn a_transfer_is_built_signed_and_read_back_by_the_decoder() {
+    let (alice, bob) = (key("alice"), key("bob"));
+    let outputs = json!([
+        { "address": address(&bob), "amount": "1500000000000000000" },
+        { "address": address(&alice), "amount": "1" },
+    ])
+    .to_string();
+    // The first transaction of an account carries its key.
+    let draft = builder(&alice, "1", r#"{"memo":"rent"}"#)
+        .transfer(&outputs)
+        .unwrap();
+    let facts = summary(&draft);
+    assert_eq!(facts["kind"], "transfer");
+    assert_eq!(facts["fee"], facts["feeFloor"]);
+    assert_eq!(facts["members"], json!([0]));
+    assert_eq!(
+        facts["signingPayload"],
+        hex_encode(&draft.signing_payload())
+    );
+    let signed = draft.sign(&[(0, &alice)]).unwrap();
+    let transaction = read(&signed);
+    assert_eq!(transaction["id"], draft.id());
+    assert_eq!(transaction["carriedKey"], true);
+    assert_eq!(transaction["memo"], "rent");
+    assert_eq!(transaction["sender"], address(&alice));
+    assert_eq!(
+        transaction["operation"]["outputs"][0]["address"],
+        address(&bob)
+    );
+    assert_eq!(
+        transaction["operation"]["outputs"][0]["amount"],
+        "1500000000000000000"
+    );
+    assert_eq!(transaction["length"], facts["length"]);
+    // The bytes decode again in Heartwood's decoder.
+    let decoded = Signed::decode(&signed.bytes()).unwrap();
+    assert_eq!(decoded.to_hex(), signed.to_hex());
+
+    // From the second transaction on the key is no longer carried.
+    let second = builder(&alice, "2", "")
+        .transfer(&json!([{ "address": address(&bob), "amount": "5" }]).to_string())
+        .unwrap()
+        .sign(&[(0, &alice)])
+        .unwrap();
+    assert_eq!(read(&second)["carriedKey"], false);
+    assert_eq!(read(&second)["nonce"], "2");
+}
+
+#[test]
+fn a_two_of_three_payment_is_signed_on_separate_devices() {
+    let (owner, first, second, third, payee) = (
+        key("owner"),
+        key("member one"),
+        key("member two"),
+        key("member three"),
+        key("payee"),
+    );
+    let members = json!([
+        hex_encode(&first.public_key().unwrap()),
+        hex_encode(&second.public_key().unwrap()),
+        hex_encode(&third.public_key().unwrap()),
+    ])
+    .to_string();
+    let registration = builder(&owner, "1", "")
+        .multisig_register(2, &members)
+        .unwrap()
+        .sign(&[(0, &owner)])
+        .unwrap();
+    assert_eq!(read(&registration)["kind"], "multisig-register");
+
+    // The payment is signed by members 0 and 2 on two devices, in any order.
+    let payment = builder(&owner, "2", r#"{"signers":[0,2]}"#)
+        .transfer(&json!([{ "address": address(&payee), "amount": "7" }]).to_string())
+        .unwrap();
+    assert_eq!(summary(&payment)["members"], json!([0, 2]));
+    let device_two: Value = serde_json::from_str(&payment.witness(2, &third).unwrap()).unwrap();
+    let device_one: Value = serde_json::from_str(&payment.witness(0, &first).unwrap()).unwrap();
+    assert_eq!(device_one["member"], 0);
+    assert!(
+        device_one.get("publicKey").is_none(),
+        "the key is carried at nonce 1 only"
+    );
+    let together = payment
+        .attach(&Value::Array(vec![device_two, device_one]).to_string())
+        .unwrap();
+    assert_eq!(read(&together)["members"], json!([0, 2]));
+    assert_eq!(read(&together)["id"], payment.id());
+    Signed::decode(&together.bytes()).unwrap();
+
+    // Entries for members other than the planned ones are refused.
+    let one = payment.witness(0, &first).unwrap();
+    let error = payment.attach(&format!("[{one}]")).err().unwrap();
+    assert_eq!(error.code(), "BuildRefused");
+    assert_eq!(error.details()["problem"], "witness-members");
+}
+
+#[test]
+fn a_name_is_registered_and_claimed_on_the_holders_authorization() {
+    let (holder, claimant) = (key("holder"), key("claimant"));
+    let register = builder(&holder, "1", "").name_register("alice").unwrap();
+    let signed = register.sign(&[(0, &holder)]).unwrap();
+    assert_eq!(read(&signed)["operation"]["name"], "alice");
+
+    // The holder signs a permission for the claimant on its own device.
+    let chain = chain();
+    let permission = Authorization::new(
+        &chain,
+        "alice",
+        &address(&holder),
+        &address(&claimant),
+        "2",
+        1_000,
+    )
+    .unwrap();
+    let entry = permission.entry(0, &holder).unwrap();
+    let authorization = permission.with_entries(&format!("[{entry}]")).unwrap();
+    assert_eq!(authorization.entries(), format!("[{entry}]"));
+    authorization.check_current("2", "10").unwrap();
+
+    let claim = builder(&claimant, "1", "")
+        .name_claim(&authorization, "2", "10")
+        .unwrap();
+    let claimed = claim.sign(&[(0, &claimant)]).unwrap();
+    assert_eq!(read(&claimed)["kind"], "name-claim");
+    Signed::decode(&claimed.bytes()).unwrap();
+
+    // The holder's nonce moved on: the permission is stale, and an expired one is refused.
+    let stale = builder(&claimant, "1", "")
+        .name_claim(&authorization, "3", "10")
+        .err()
+        .unwrap();
+    assert_eq!(stale.code(), "BuildRefused");
+    assert_eq!(stale.details()["problem"], "stale-authorization");
+    assert_eq!(stale.details()["signedFor"], "2");
+    let expired = authorization.check_current("2", "1000").unwrap_err();
+    assert_eq!(expired.details()["problem"], "authorization-expired");
+
+    // A signed permission by the key itself is the same as the member's entry.
+    let by_keys = Authorization::new(
+        &chain,
+        "alice",
+        &address(&holder),
+        &address(&claimant),
+        "2",
+        1_000,
+    )
+    .unwrap()
+    .sign(&[(0, &holder)])
+    .unwrap();
+    assert_eq!(by_keys.message(), authorization.message());
+}
+
+#[test]
+fn names_are_judged_by_the_lists_before_a_transaction_is_built() {
+    let alice = key("names");
+    let sender = builder(&alice, "1", "");
+    for (name, reason) in [
+        ("Alice", "bad_name"),
+        ("", "bad_name"),
+        ("iceroothq", "name_forbidden_substring"),
+    ] {
+        let error = sender.name_register(name).err().unwrap();
+        assert_eq!(error.code(), "InvalidName", "{name}");
+        assert_eq!(error.details()["reason"], reason, "{name}");
+    }
+}
+
+#[test]
+fn a_validator_is_registered_in_the_genesis_block_and_updated_later() {
+    let chain = chain();
+    let (operator, consensus, node) = (key("operator"), key("consensus"), key("node"));
+    let nonce = hex_encode(&[7u8; 32]);
+    let ceremony = Ceremony::new(&chain, &nonce).unwrap();
+    assert_eq!(ceremony.id().len(), 64);
+    assert_eq!(
+        Ceremony::from_id(&chain, &ceremony.id()).unwrap().id(),
+        ceremony.id()
+    );
+
+    let genesis = Builder::for_ceremony(&ceremony, &address(&operator), "1", "").unwrap();
+    let registration = genesis
+        .validator_register(
+            Some("alpha"),
+            &genesis.prove("consensus", &consensus).unwrap(),
+            &genesis.prove("node", &node).unwrap(),
+        )
+        .unwrap();
+    // No fee in the genesis block.
+    assert_eq!(summary(&registration)["fee"], "0");
+    let signed = registration.sign(&[(0, &operator)]).unwrap();
+    assert_eq!(read(&signed)["kind"], "validator-register");
+    // Nothing else is admitted there.
+    let error = genesis.burn("1").err().unwrap();
+    assert_eq!(error.code(), "BuildRefused");
+    assert_eq!(error.details()["problem"], "not-in-genesis");
+
+    // Later the consensus key is replaced, and the validator declares its reward sharing.
+    let renewal = key("consensus two");
+    let later = builder(&operator, "2", "");
+    let update = later
+        .validator_update("consensus", &later.prove("consensus", &renewal).unwrap())
+        .unwrap();
+    assert_eq!(summary(&update)["kind"], "validator-update");
+    Signed::decode(&update.sign(&[(0, &operator)]).unwrap().bytes()).unwrap();
+    let declare = builder(&operator, "3", "")
+        .share_declare(500, 7, &address(&operator))
+        .unwrap()
+        .sign(&[(0, &operator)])
+        .unwrap();
+    assert_eq!(read(&declare)["operation"]["intervalDays"], 7);
+}
+
+#[test]
+fn keys_are_proved_registered_and_rotated() {
+    let (alice, second, fresh) = (key("keys alice"), key("keys second"), key("keys fresh"));
+    let first = builder(&alice, "1", "");
+    let registration = first
+        .second_key_register(&first.prove("second", &second).unwrap())
+        .unwrap();
+    assert_eq!(summary(&registration)["kind"], "second-key-register");
+    registration.sign(&[(0, &alice)]).unwrap();
+
+    // Once the account has a second key, both sign.
+    let rotating = builder(&alice, "2", r#"{"signers":[0,1]}"#);
+    let rotation = rotating
+        .key_rotate("account", &rotating.prove("account", &fresh).unwrap())
+        .unwrap();
+    let signed = rotation.sign(&[(0, &alice), (1, &second)]).unwrap();
+    assert_eq!(read(&signed)["members"], json!([0, 1]));
+    // Signing with one member short is refused.
+    assert_eq!(
+        rotation.sign(&[(0, &alice)]).err().unwrap().details()["problem"],
+        "witness-members"
+    );
+    // A rotation names its target.
+    assert_eq!(
+        rotating.key_rotate("third", "{}").err().unwrap().code(),
+        "InvalidArgument"
+    );
+}
+
+#[test]
+fn a_vote_of_twenty_validators_and_a_burn() {
+    let voter = key("voter");
+    let entries: Vec<Value> = (0..20u8)
+        .map(|i| json!({ "validator": format!("v{}", char::from(b'a' + i)), "basisPoints": 500 }))
+        .collect();
+    let draft = builder(&voter, "1", "")
+        .vote(&Value::Array(entries).to_string())
+        .unwrap();
+    let signed = draft.sign(&[(0, &voter)]).unwrap();
+    let vote = read(&signed);
+    assert_eq!(vote["operation"]["entries"].as_array().unwrap().len(), 20);
+    assert_eq!(vote["operation"]["entries"][0]["basisPoints"], 500);
+
+    let few = json!([{ "validator": "va", "basisPoints": 10_000 }]).to_string();
+    let error = builder(&voter, "1", "").vote(&few).err().unwrap();
+    assert_eq!(error.code(), "BuildRefused");
+    let burned = builder(&voter, "2", "")
+        .burn("100")
+        .unwrap()
+        .sign(&[(0, &voter)])
+        .unwrap();
+    assert_eq!(read(&burned)["operation"]["amount"], "100");
+}
+
+#[test]
+fn the_fee_is_the_floor_unless_chosen_and_never_below_it() {
+    let alice = key("fees");
+    let outputs = json!([{ "address": address(&alice), "amount": "1" }]).to_string();
+    let floor = summary(&builder(&alice, "1", "").transfer(&outputs).unwrap())["feeFloor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let exact = format!(
+        r#"{{"fee":{{"kind":"exact","amount":"{}"}}}}"#,
+        floor.parse::<u128>().unwrap() + 1
+    );
+    assert_eq!(
+        summary(&builder(&alice, "1", &exact).transfer(&outputs).unwrap())["fee"],
+        (floor.parse::<u128>().unwrap() + 1).to_string()
+    );
+    let below = r#"{"fee":{"kind":"exact","amount":"1"}}"#;
+    let error = builder(&alice, "1", below)
+        .transfer(&outputs)
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "FeeBelowFloor");
+    assert_eq!(error.details()["floor"], floor);
+    assert_eq!(error.details()["fee"], "1");
+    // An unchecked fee is for making that refusal observable.
+    let unchecked = r#"{"fee":{"kind":"unchecked","amount":"1"}}"#;
+    assert_eq!(
+        summary(&builder(&alice, "1", unchecked).transfer(&outputs).unwrap())["fee"],
+        "1"
+    );
+    // Nonce 0 belongs to the genesis issuance.
+    let error = Builder::new(
+        &chain(),
+        &FeeScheduleHandle::first_milestone(),
+        &address(&alice),
+        "0",
+        "",
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.details()["problem"], "nonce-zero");
+}
+
+#[test]
+fn the_fee_schedule_is_read_from_the_nodes_answers() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../iceroot-sdk-api/tests/fixtures/v2");
+    let text = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    // The example transfer of the fee route: 5,426 bytes, one signature.
+    let expected = "40562500000000000";
+    let from_fees =
+        FeeScheduleHandle::from_next_block_fees(&text("network-fees.answer.json")).unwrap();
+    assert_eq!(from_fees.floor("transfer", 5426, 1).unwrap(), expected);
+    assert_eq!(from_fees.floor("TRANSFER", 5426, 1).unwrap(), expected);
+    let from_configuration = FeeScheduleHandle::from_configuration(&text(
+        "network-configuration.full-milestone.answer.json",
+    ))
+    .unwrap();
+    assert_eq!(
+        from_configuration.floor("transfer", 5426, 1).unwrap(),
+        expected
+    );
+    // The schedule writes itself out and reads itself back.
+    let again = FeeScheduleHandle::from_json(&from_fees.to_json()).unwrap();
+    assert_eq!(again.to_json(), from_fees.to_json());
+    // A ROOT burn pays nothing.
+    assert_eq!(from_fees.floor("burn", 1000, 1).unwrap(), "0");
+    // A configuration that lacks the fee values gives no schedule.
+    let error = FeeScheduleHandle::from_configuration(&text("network-configuration.answer.json"))
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "FeeUnavailable");
+    assert_eq!(
+        from_fees
+            .floor("no-such-operation", 1, 1)
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+}
+
+fn code(error: &BindingError) -> &'static str {
+    error.code()
+}
+
+#[test]
+fn an_argument_of_the_wrong_shape_is_an_invalid_argument() {
+    let alice = key("shapes");
+    let build = builder(&alice, "1", "");
+    for outputs in [
+        "[]",
+        "{}",
+        "not json",
+        r#"[{"address":1}]"#,
+        r#"[{"amount":"1"}]"#,
+    ] {
+        let error = build.transfer(outputs).err().unwrap();
+        assert!(
+            ["InvalidArgument", "BuildRefused"].contains(&code(&error)),
+            "{outputs}: {error:?}"
+        );
+    }
+    assert_eq!(build.burn("-1").err().unwrap().code(), "InvalidArgument");
+    assert_eq!(build.burn("0").err().unwrap().code(), "BuildRefused");
+    assert_eq!(
+        Builder::new(
+            &chain(),
+            &FeeScheduleHandle::first_milestone(),
+            "tice1",
+            "1",
+            ""
+        )
+        .err()
+        .unwrap()
+        .code(),
+        "InvalidAddress"
+    );
+}

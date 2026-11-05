@@ -1,0 +1,495 @@
+//! The v2 node API client through the bindings' JSON surface, against the recorded fixtures of
+//! the client: an unchecked relay can only be asked for its configuration, every request is a
+//! `POST` of the fixture's body, every answer comes back as JSON, and the errors keep their codes.
+
+// Tests may panic on a broken fixture: that is how they fail.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::PathBuf;
+
+use iceroot_sdk::Profile;
+use iceroot_sdk_bindings::id::api::{PreparedCall, Session, signing_facts};
+use iceroot_sdk_bindings::id::chain::FeeScheduleHandle;
+use iceroot_sdk_bindings::profile;
+use serde_json::{Value, json};
+
+const GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
+const ALICE: &str = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+
+fn fixture(name: &str) -> String {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../iceroot-sdk-api/tests/fixtures/v2");
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+fn value(name: &str) -> Value {
+    serde_json::from_str(&fixture(name)).unwrap()
+}
+
+fn profile(chain: &str) -> Profile {
+    profile::from_json(
+        &json!({
+            "id": "id-devnet",
+            "backend": "iceroot",
+            "api": { "relays": ["http://127.0.0.1:4003/api"] },
+            "chain": serde_json::from_str::<Value>(chain).unwrap(),
+            "keyScheme": "slip10-mldsa65",
+            "coinType": 1,
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+fn pinned() -> Profile {
+    profile(&format!(
+        r#"{{"chainId":"27668","genesisHash":"{GENESIS}"}}"#
+    ))
+}
+
+/// A session whose relay's configuration was read.
+fn session_with(configuration: &str) -> Session {
+    let mut session = Session::new(&pinned(), "iceroot-devnet").unwrap();
+    session
+        .accept_configuration(200, "", fixture(configuration).as_bytes())
+        .unwrap();
+    session
+}
+
+fn session() -> Session {
+    session_with("network-configuration.answer.json")
+}
+
+fn request(call: &PreparedCall) -> Value {
+    serde_json::from_str(&call.request()).unwrap()
+}
+
+/// The call is a `POST` of the fixture's body to the route.
+fn sends(call: &PreparedCall, route: &str, body: &str) {
+    let sent = request(call);
+    assert_eq!(sent["method"], "POST");
+    assert_eq!(sent["path"], route);
+    assert_eq!(sent["target"], route);
+    let headers = sent["headers"].to_string();
+    assert!(headers.contains("Content-Type"), "{headers}");
+    let text = sent["body"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), value(body));
+}
+
+fn read(call: &PreparedCall, status: u16, answer: &str) -> Value {
+    serde_json::from_str(&call.decode(status, "", fixture(answer).as_bytes()).unwrap()).unwrap()
+}
+
+#[test]
+fn an_unchecked_relay_can_only_be_asked_for_its_configuration() {
+    let session = Session::new(&pinned(), "iceroot-devnet").unwrap();
+    assert!(!session.is_checked());
+    assert!(session.pin().is_none());
+    sends(
+        &session.configuration(),
+        "/network/configuration",
+        "request-common.json",
+    );
+    for operation in [
+        "networkStatus",
+        "accountDetails",
+        "submit",
+        "mempool",
+        "anything",
+    ] {
+        let error = session.prepare(operation, "{}").err().unwrap();
+        assert_eq!(error.code(), "RelayNotChecked", "{operation}");
+    }
+    assert_eq!(
+        session.fee_schedule().err().unwrap().code(),
+        "RelayNotChecked"
+    );
+}
+
+#[test]
+fn the_network_list_names_the_network_to_ask_about() {
+    let call = PreparedCall::network_list();
+    sends(&call, "/network/list", "network-list.request.json");
+    let list = read(&call, 200, "network-list.answer.json");
+    assert_eq!(list["network_identifiers"][0]["network"], "iceroot-devnet");
+}
+
+#[test]
+fn the_configuration_checks_the_relay_and_makes_the_session() {
+    let mut session = Session::new(&pinned(), "iceroot-devnet").unwrap();
+    let configuration = session
+        .accept_configuration(
+            200,
+            "",
+            fixture("network-configuration.answer.json").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&configuration).unwrap(),
+        value("network-configuration.answer.json")
+    );
+    assert!(session.is_checked());
+    let pin: Value = serde_json::from_str(&session.pin().unwrap()).unwrap();
+    assert_eq!(pin["chainId"], "27668");
+    assert_eq!(pin["genesisHash"], GENESIS);
+    assert_eq!(pin["hrp"], "tice");
+    // Reading it again is the same call.
+    sends(
+        &session.configuration(),
+        "/network/configuration",
+        "request-common.json",
+    );
+}
+
+#[test]
+fn a_profile_that_pins_nothing_pins_by_the_first_relay() {
+    let mut session = Session::new(&profile("{}"), "iceroot-devnet").unwrap();
+    session
+        .accept_configuration(
+            200,
+            "",
+            fixture("network-configuration.answer.json").as_bytes(),
+        )
+        .unwrap();
+    let pin: Value = serde_json::from_str(&session.pin().unwrap()).unwrap();
+    assert_eq!(pin["chainId"], "27668");
+}
+
+#[test]
+fn a_relay_of_another_chain_is_refused_before_anything_of_it_is_used() {
+    for (answer, problem) in [
+        (
+            "network-configuration.other-genesis.answer.json",
+            "genesis-hash",
+        ),
+        (
+            "network-configuration.other-chain-id.answer.json",
+            "chain-id",
+        ),
+        ("network-configuration.other-network.answer.json", "network"),
+    ] {
+        let mut session = Session::new(&pinned(), "iceroot-devnet").unwrap();
+        let error = session
+            .accept_configuration(200, "", fixture(answer).as_bytes())
+            .unwrap_err();
+        assert_eq!(error.code(), "WrongChain", "{answer}");
+        assert_eq!(error.details()["problem"], problem, "{answer}");
+        assert!(!session.is_checked(), "{answer}");
+    }
+    // The decoders hold every later answer to the pin as well.
+    let status = session().prepare("networkStatus", "{}").unwrap();
+    let error = status
+        .decode(
+            200,
+            "",
+            fixture("network-status.other-genesis.answer.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "WrongChain");
+}
+
+#[test]
+fn every_route_is_prepared_with_the_fixtures_body_and_decoded_as_json() {
+    let session = session();
+    let cases: Vec<(&str, Value, &str, &str, &str)> = vec![
+        (
+            "networkStatus",
+            json!({}),
+            "/network/status",
+            "request-common.json",
+            "network-status.answer.json",
+        ),
+        (
+            "networkFees",
+            json!({ "estimates": [{ "operation": "TRANSFER", "size": 5426, "signatures": 1 }] }),
+            "/network/fees",
+            "network-fees.request.json",
+            "network-fees.answer.json",
+        ),
+        (
+            "mempool",
+            json!({}),
+            "/mempool",
+            "mempool.request.json",
+            "mempool.answer.json",
+        ),
+        (
+            "mempoolTransaction",
+            json!({ "transaction": "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378" }),
+            "/mempool/transaction",
+            "mempool-transaction.request.json",
+            "mempool-transaction.answer.json",
+        ),
+        (
+            "accountBalance",
+            json!({ "address": ALICE }),
+            "/account/balance",
+            "account-balance.request.json",
+            "account-balance.answer.json",
+        ),
+        (
+            "accountAllBalances",
+            json!({ "address": ALICE }),
+            "/account/all-balances",
+            "account-all-balances.request.json",
+            "account-all-balances.answer.json",
+        ),
+        (
+            "accountDetails",
+            json!({ "address": ALICE }),
+            "/account/details",
+            "account-details.request.json",
+            "account-details.answer.json",
+        ),
+        (
+            "submit",
+            json!({ "transactions": ["0102030405", "06070809"] }),
+            "/transaction/submit",
+            "transaction-submit.request.json",
+            "transaction-submit.answer.json",
+        ),
+        (
+            "validatorList",
+            json!({ "statuses": ["active"] }),
+            "/validator/list",
+            "validator-list.request.json",
+            "validator-list.answer.json",
+        ),
+        (
+            "roundValidators",
+            json!({}),
+            "/round/validators",
+            "round-validators.request.json",
+            "round-validators.answer.json",
+        ),
+        (
+            "block",
+            json!({}),
+            "/block",
+            "block.request.json",
+            "block-two.answer.json",
+        ),
+        (
+            "blockTransaction",
+            json!({
+                "block": { "index": 1, "hash": GENESIS },
+                "transaction": "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c",
+            }),
+            "/block/transaction",
+            "block-transaction.request.json",
+            "block-transaction.answer.json",
+        ),
+        (
+            "validator",
+            json!({ "name": "exampleval" }),
+            "/validator",
+            "validator.request.json",
+            "validator.answer.json",
+        ),
+        (
+            "validatorVoters",
+            json!({ "name": "exampleval" }),
+            "/validator/voters",
+            "validator-voters.request.json",
+            "validator-voters.answer.json",
+        ),
+        (
+            "name",
+            json!({ "name": "exampleval" }),
+            "/name",
+            "name.request.json",
+            "name.answer.json",
+        ),
+        (
+            "asset",
+            json!({ "assetId": "ROOT" }),
+            "/asset",
+            "asset.request.json",
+            "asset.answer.json",
+        ),
+        (
+            "assetList",
+            json!({}),
+            "/asset/list",
+            "asset-list.request.json",
+            "asset-list.answer.json",
+        ),
+    ];
+    for (operation, mut args, route, body, answer) in cases {
+        // The fixtures ask about the account their request names.
+        if args.get("address").is_some() {
+            args["address"] = value(body)["account_identifier"]["address"].clone();
+        }
+        let call = session.prepare(operation, &args.to_string()).unwrap();
+        sends(&call, route, body);
+        let decoded = read(&call, 200, answer);
+        // The answer is the fixture, field for field.
+        assert_eq!(decoded, value(answer), "{operation}");
+    }
+}
+
+#[test]
+fn arguments_are_checked_when_a_call_is_prepared() {
+    let session = session();
+    for (operation, args) in [
+        ("noSuchOperation", "{}"),
+        ("accountDetails", "{}"),
+        ("accountDetails", r#"{"address":1}"#),
+        ("mempoolTransaction", r#"{"transaction":"xyz"}"#),
+        ("mempool", r#"{"page":{"offset":0,"limit":101}}"#),
+        ("submit", r#"{"transactions":[]}"#),
+        ("validator", r#"{"name":"a","address":"b"}"#),
+        ("validator", "{}"),
+        ("accountBalance", r#"{"address":"x","currencies":["ff"]}"#),
+        ("block", r#"{"block":{"hash":"zz"}}"#),
+        (
+            "networkFees",
+            r#"{"estimates":[{"operation":"TRANSFER","size":0,"signatures":1}]}"#,
+        ),
+    ] {
+        let error = session.prepare(operation, args).err().unwrap();
+        assert!(
+            ["InvalidArgument", "InvalidRequest"].contains(&error.code()),
+            "{operation} {args}: {error:?}"
+        );
+    }
+    assert_eq!(
+        session
+            .prepare("accountDetails", "not json")
+            .err()
+            .unwrap()
+            .code(),
+        "InvalidArgument"
+    );
+}
+
+#[test]
+fn the_rate_limit_is_a_typed_value_and_the_nodes_errors_keep_their_table() {
+    let call = session().prepare("mempool", "{}").unwrap();
+    let limited = call
+        .decode(429, "", fixture("rate-limited.answer.json").as_bytes())
+        .unwrap_err();
+    assert_eq!(limited.code(), "RateLimited");
+    assert_eq!(limited.details()["retryAfterSeconds"], 60);
+    // The edge's wait in a header, when the body names none.
+    let header = call
+        .decode(
+            429,
+            r#"[["Retry-After","7"]]"#,
+            fixture("error-rate-limited-no-wait.answer.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(header.details()["retryAfterSeconds"], 7);
+    let bare = call
+        .decode(
+            429,
+            "",
+            fixture("error-rate-limited-no-wait.answer.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(bare.code(), "RateLimited");
+    assert!(bare.details().get("retryAfterSeconds").is_none());
+
+    let node = call
+        .decode(
+            404,
+            "",
+            fixture("error-block-not-found.answer.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(node.code(), "Node");
+    assert_eq!(node.details()["code"], 2000);
+    assert_eq!(node.details()["message"], "block_not_found");
+    assert_eq!(node.details()["status"], 404);
+    assert!(node.details()["retriable"].is_boolean());
+}
+
+#[test]
+fn a_verdict_of_a_submission_keeps_its_typed_refusals() {
+    let call = session()
+        .prepare("submit", r#"{"transactions":["0102030405","06070809"]}"#)
+        .unwrap();
+    let verdict = read(&call, 200, "transaction-submit.answer.json");
+    assert_eq!(verdict["invalid"].as_array().unwrap().len(), 1);
+    let none = call
+        .decode(
+            422,
+            "",
+            fixture("transaction-submit.none-accepted.answer.json").as_bytes(),
+        )
+        .unwrap();
+    assert!(serde_json::from_str::<Value>(&none).unwrap()["invalid"].is_array());
+    // The status has to agree with the verdict.
+    let disagree = call
+        .decode(
+            200,
+            "",
+            fixture("transaction-submit.none-accepted.answer.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(disagree.code(), "BadResponse");
+}
+
+#[test]
+fn the_session_gives_the_fee_schedule_of_its_configuration() {
+    // The recorded example lists no fee values; a network's configuration does.
+    assert_eq!(
+        session().fee_schedule().err().unwrap().code(),
+        "FeeUnavailable"
+    );
+    let full = session_with("network-configuration.full-milestone.answer.json");
+    let schedule = full.fee_schedule().unwrap();
+    assert_eq!(
+        schedule.floor("transfer", 5426, 1).unwrap(),
+        "40562500000000000"
+    );
+}
+
+#[test]
+fn the_nonce_and_the_floor_of_the_next_transaction() {
+    let schedule = FeeScheduleHandle::first_milestone();
+    let details = fixture("account-details.answer.json");
+    // The node's pool holds one transaction of the account: the next nonce is 2, with no key.
+    let facts: Value = serde_json::from_str(
+        &signing_facts(&details, "[]", &schedule, "transfer", 5426, 1).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(facts["nonce"], "2");
+    assert_eq!(facts["carriesKey"], false);
+    assert!(facts["feeFloor"].as_str().unwrap().parse::<u128>().unwrap() > 0);
+    // A transaction of the account read from the pool at nonce 5 raises it.
+    let pooled = value("mempool-transaction.nonce-five.answer.json")["transaction"].clone();
+    let facts: Value = serde_json::from_str(
+        &signing_facts(
+            &details,
+            &json!([pooled]).to_string(),
+            &schedule,
+            "transfer",
+            5426,
+            1,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(facts["nonce"], "6");
+    // An account with nothing on record and nothing pending signs its key at nonce 1.
+    let new = fixture("account-details.new.answer.json");
+    let facts: Value = serde_json::from_str(
+        &signing_facts(&new, "[]", &schedule, "name-register", 400, 1).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(facts["nonce"], "1");
+    assert_eq!(facts["carriesKey"], true);
+    assert_eq!(
+        signing_facts("{}", "[]", &schedule, "transfer", 1, 1)
+            .err()
+            .unwrap()
+            .code(),
+        "InvalidArgument"
+    );
+}

@@ -371,3 +371,27 @@ async fn only_a_relay_of_the_client_is_sent_to() {
         .unwrap_err();
     assert_eq!(error.code(), "InvalidRequest");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_keeps_calls_in_another_form_gets_the_same_wait_and_sees_every_answer() {
+    let (url, _) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (429, fixture("error-rate-limited-no-wait.answer.json")),
+        (200, fixture("network-status.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 3);
+    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let call = api.status();
+    let answers = Mutex::new(Vec::new());
+    let tip = client
+        .exchange_v2(&relay, call.request(), |response| {
+            answers.lock().unwrap().push(response.status());
+            call.decode(response)
+                .map(|status| status.current_block_identifier.index)
+        })
+        .await
+        .unwrap();
+    assert_eq!(tip, 2);
+    assert_eq!(*answers.lock().unwrap(), [429, 200]);
+}

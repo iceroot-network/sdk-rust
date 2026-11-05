@@ -17,7 +17,7 @@ use std::fmt;
 
 use crate::error::ApiError;
 use crate::limits::Backoff;
-use crate::request::Relay;
+use crate::request::{Relay, Request, Response};
 use crate::v2::{Api, Call, Configuration, Error, Unchecked};
 
 use super::HttpClient;
@@ -76,6 +76,24 @@ impl HttpClient {
     /// reader's errors, and [`Error::InvalidRequest`] (as an answer error) for a relay that is not
     /// one of the client's.
     pub async fn send_v2<T>(&self, relay: &Relay, call: &Call<T>) -> Result<T, V2SendError> {
+        self.exchange_v2(relay, call.request(), |response| call.decode(response))
+            .await
+    }
+
+    /// Sends `request` to `relay` and reads the answer with `decode`, exactly as
+    /// [`HttpClient::send_v2`] sends a call: for a host that keeps its calls in another form, such
+    /// as the SDK's bindings, which hold each call with a reader that writes its answer as JSON.
+    /// `decode` is called once per answer received, so it may be called again after a rate limit.
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpClient::send_v2`].
+    pub async fn exchange_v2<T>(
+        &self,
+        relay: &Relay,
+        request: &Request,
+        decode: impl Fn(&Response) -> Result<T, Error>,
+    ) -> Result<T, V2SendError> {
         if !self.relays.contains(relay) {
             return Err(Error::InvalidRequest {
                 reason: "the relay is not one of the client's".to_owned(),
@@ -87,10 +105,10 @@ impl HttpClient {
         loop {
             self.spend().await;
             let response = self
-                .fetch(relay, call.request())
+                .fetch(relay, request)
                 .await
                 .map_err(V2SendError::Transport)?;
-            match call.decode(&response) {
+            match decode(&response) {
                 Err(Error::RateLimited { retry_after }) => {
                     let wait = retry_after.unwrap_or(self.backoff.initial);
                     if waited >= retries || wait > Backoff::MAX_RETRY_AFTER {

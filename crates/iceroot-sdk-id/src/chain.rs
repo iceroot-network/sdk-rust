@@ -17,7 +17,7 @@
 use heartwood_crypto_id::managers::Network;
 use heartwood_primitives_id::hex;
 use heartwood_primitives_id::signing::{ChainIdentity, SigningContext, SigningScope};
-use iceroot_sdk_core::profile::{Backend, Hrp, KeyScheme, Profile, Stage};
+use iceroot_sdk_core::profile::{Hrp, Profile};
 
 use crate::address::IdAddress;
 use crate::address::{sdk_hrp, wire_hrp};
@@ -33,20 +33,13 @@ pub struct IdChain {
 impl IdChain {
     /// Load the network description `network_json` for `profile`.
     ///
-    /// The profile must use the ID formats (the IceRoot backend at the ID stage with ML-DSA-65
-    /// keys). The description is read strictly; its first fault is [`Error::Network`].
+    /// The description is read strictly; its first fault is [`Error::Network`].
     pub fn load(profile: &Profile, network_json: &str) -> Result<IdChain, Error> {
         IdChain::from_network(profile, Network::load(network_json)?)
     }
 
     /// The same for a description already read.
     pub fn from_network(profile: &Profile, network: Network) -> Result<IdChain, Error> {
-        if profile.backend() != Backend::IceRoot
-            || profile.stage() != Stage::Id
-            || profile.key_scheme() != KeyScheme::Slip10MlDsa65
-        {
-            return Err(ChainProblem::NotIdProfile.into());
-        }
         let prefix = profile.chain().hrp.ok_or(ChainProblem::NoPrefix)?;
         if prefix != sdk_hrp(network.hrp) {
             return Err(ChainProblem::Prefix {

@@ -26,8 +26,6 @@ http = ["iceroot-sdk-api/http"]
 # Serialize and Deserialize on the node API client's request values and answers, in the JSON form
 # the SDK's bindings share (see the documentation of `api`).
 serde = ["iceroot-sdk-api/serde"]
-# Test seam of the bindings only: see the feature of the same name in iceroot-sdk-core.
-fixed-aux = ["iceroot-sdk-core/fixed-aux"]
 
 [dependencies]
 iceroot-keystore = { workspace = true, optional = true }

@@ -608,23 +608,3 @@ fn a_key_operation_proves_possession_for_its_own_slot() {
         .unwrap();
     decodes(&rotate);
 }
-
-#[test]
-fn only_an_id_profile_derives_accounts() {
-    use iceroot_sdk_core::profile::{DevnetOptions, Profile};
-    use iceroot_sdk_core::{AccountOptions, Mnemonic};
-    use iceroot_sdk_id::{ChainProblem, IdAccount};
-    let phrase = Mnemonic::parse(&format!("{}art", "abandon ".repeat(23))).unwrap();
-    let options = AccountOptions {
-        account: 0,
-        index: 0,
-        passphrase: "",
-    };
-    let pq = Profile::devnet_pq(DevnetOptions::default());
-    assert!(matches!(
-        IdAccount::from_phrase(&pq, &phrase, &options),
-        Err(Error::Chain(ChainProblem::NotIdProfile))
-    ));
-    let id = Profile::id_devnet(Default::default()).unwrap();
-    assert!(IdAccount::from_phrase(&id, &phrase, &options).is_ok());
-}

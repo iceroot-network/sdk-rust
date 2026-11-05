@@ -3,12 +3,12 @@
 use std::fmt;
 
 use iceroot_sdk_core::derivation::DerivationPath;
-use iceroot_sdk_core::profile::{Backend, Capability, Hrp, KeyScheme, Profile, Stage};
+use iceroot_sdk_core::profile::{Hrp, Profile};
 use iceroot_sdk_core::{AccountOptions, Mnemonic};
 
 use crate::address::IdAddress;
 use crate::derive;
-use crate::error::{ChainProblem, Error};
+use crate::error::Error;
 use crate::key::MlDsaKey;
 
 /// An account of the network's own chain: an ML-DSA-65 key made from a recovery phrase at
@@ -23,30 +23,12 @@ pub struct IdAccount {
 
 impl IdAccount {
     /// The account at `options.account` and `options.index` of `phrase`, with the coin type of
-    /// `profile`, which must be an IceRoot profile at the ID stage with ML-DSA-65 keys (any other
-    /// is refused with [`ChainProblem::NotIdProfile`], or as unsupported when its keys are not
-    /// ML-DSA-65). A different BIP39 passphrase gives different
-    /// keys from the same phrase.
+    /// `profile`. A different BIP39 passphrase gives different keys from the same phrase.
     pub fn from_phrase(
         profile: &Profile,
         phrase: &Mnemonic,
         options: &AccountOptions<'_>,
     ) -> Result<IdAccount, Error> {
-        match profile.key_scheme() {
-            KeyScheme::Slip10MlDsa65 => {}
-            KeyScheme::Bip32Secp256k1 => {
-                return Err(iceroot_sdk_core::Error::UnsupportedOnNetwork {
-                    capability: Capability::PhraseAccounts,
-                    profile: profile.id().to_owned(),
-                }
-                .into());
-            }
-        }
-        // The same profile test as `IdChain`: a post-quantum profile of today's backend derives
-        // the same keys, but its addresses and transactions are not these.
-        if profile.backend() != Backend::IceRoot || profile.stage() != Stage::Id {
-            return Err(ChainProblem::NotIdProfile.into());
-        }
         let path = DerivationPath::new(profile.coin_type(), options.account, options.index)?;
         IdAccount::from_phrase_at(phrase, &path, options.passphrase)
     }

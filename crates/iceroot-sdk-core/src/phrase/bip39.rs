@@ -284,7 +284,6 @@ fn push_nfkd(out: &mut String, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use heartwood_crypto::utils::hex;
 
     use super::*;
 

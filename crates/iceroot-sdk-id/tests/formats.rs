@@ -19,7 +19,7 @@ use heartwood_primitives_id::signing::offchain_message;
 use heartwood_primitives_id::{AnyPublicKey, SchemeId};
 use iceroot_sdk_core::Profile;
 use iceroot_sdk_core::amount::{Amount, AssetId, FormatOptions};
-use iceroot_sdk_core::profile::{DevnetOptions, Hrp, IdDevnetOptions};
+use iceroot_sdk_core::profile::{Hrp, IdDevnetOptions};
 use iceroot_sdk_id::amount::{
     ONE_ROOT, ROOT_DECIMALS, base_units_text, format_root, parse_asset_id, parse_base_units,
     parse_root, root_asset, to_wire,
@@ -189,13 +189,6 @@ fn addresses_follow_the_profile() {
     let text = address.to_text_for(&id).unwrap();
     assert!(text.starts_with("tice1"));
     assert_eq!(IdAddress::parse_for(&id, &text).unwrap(), address);
-    // A profile in today's formats has no Bech32m prefix.
-    let devnet = Profile::devnet(DevnetOptions::default());
-    assert!(matches!(
-        address.to_text_for(&devnet),
-        Err(Error::Chain(ChainProblem::NoPrefix))
-    ));
-    assert!(IdAddress::parse_for(&devnet, &text).is_err());
 }
 
 #[test]
@@ -438,13 +431,6 @@ fn the_profile_and_the_network_must_agree_on_prefix_and_coin_type() {
             expected: 1,
             actual: 2
         }
-    );
-    // A profile of today's formats is not an ID profile.
-    let devnet = Profile::devnet(DevnetOptions::default());
-    let json = network_json(27668, "tice", Some(GENESIS), 1);
-    assert_eq!(
-        problem(IdChain::load(&devnet, &json)),
-        ChainProblem::NotIdProfile
     );
     // A network file with an old key is refused by Heartwood's strict reader.
     let old =

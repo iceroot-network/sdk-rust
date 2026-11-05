@@ -15,7 +15,7 @@ mod common;
 
 use iceroot_sdk_core::derivation::DerivationPath;
 use iceroot_sdk_core::phrase::Mnemonic;
-use iceroot_sdk_core::profile::{DevnetOptions, IdDevnetOptions, Profile};
+use iceroot_sdk_core::profile::{IdDevnetOptions, Profile};
 use iceroot_sdk_core::{AccountOptions, Error as CoreError};
 use iceroot_sdk_id::derive::{HARDENED, parse_path, seed_at, seed_at_bytes};
 use iceroot_sdk_id::error::PathProblem;
@@ -256,18 +256,8 @@ fn the_coin_type_is_a_step_of_the_path() {
 }
 
 #[test]
-fn the_profile_chooses_the_scheme_and_the_numbers_stay_below_two_to_the_31() {
+fn the_numbers_stay_below_two_to_the_31() {
     let phrase = w0_phrase();
-    let options = AccountOptions {
-        account: 0,
-        index: 0,
-        passphrase: "",
-    };
-    let secp = Profile::devnet(DevnetOptions::default());
-    assert!(matches!(
-        IdAccount::from_phrase(&secp, &phrase, &options),
-        Err(Error::Core(CoreError::UnsupportedOnNetwork { .. }))
-    ));
     let too_big = AccountOptions {
         account: 1 << 31,
         index: 0,

@@ -5,16 +5,9 @@
 //! there, through its [`Capabilities`]: an operation a network lacks fails with
 //! [`Error::UnsupportedOnNetwork`] naming the [`Capability`], and is never faked.
 //!
-//! Built-in profiles:
-//!
-//! - [`Profile::devnet`]: a devnet in today's formats, served by the backend of the reference
-//!   implementation's formats and relay API.
-//!   This is the profile the SDK fully supports now.
-//! - [`Profile::devnet_pq`]: the post-quantum stage of today's backend, declared so that
-//!   applications can list and select it. Every capability is off until the SDK release that
-//!   supports the stage, so any use fails with [`Error::UnsupportedOnNetwork`].
-//! - [`Profile::id_devnet`]: the IceRoot chain's own formats, with the capabilities of the
-//!   builders this release has for them.
+//! The built-in profile is [`Profile::id_devnet`]: the IceRoot chain's own formats, with the
+//! capabilities of the builders this release has for them. The chain is a fresh one: the SDK talks
+//! to no other.
 //!
 //! The public testnet and mainnet have no profile yet: each gets its compiled-in chain identity in
 //! the release made when its genesis is fixed, so no application can point at a guessed identity.
@@ -24,23 +17,19 @@ use std::fmt;
 use iceroot_sdk_api::Relay;
 
 use crate::error::Error;
-use crate::utils::is_lower_hex;
 
 /// The backend that talks to a network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Backend {
-    /// The backend compatible with the reference implementation: today's formats and its relay
-    /// API.
-    SolarCompatible,
     /// The IceRoot backend: the IceRoot formats, node API and indexer.
     IceRoot,
 }
 
 impl Backend {
-    /// The stable string form: `solar-compat` or `iceroot`.
+    /// The stable string form: `iceroot`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Backend::SolarCompatible => "solar-compat",
             Backend::IceRoot => "iceroot",
         }
     }
@@ -48,42 +37,34 @@ impl Backend {
 
 /// The format stage of a chain, chosen by its milestones for the next block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum Stage {
-    /// Today's formats: secp256k1 keys, BIP340 signatures and Base58Check addresses.
-    S1,
-    /// The post-quantum formats: ML-DSA-65 keys and signatures.
-    Pq,
     /// The IceRoot formats from the fresh genesis: Bech32m addresses and 128-bit amounts.
     Id,
 }
 
 impl Stage {
-    /// The stable string form: `s1`, `pq` or `id`.
+    /// The stable string form: `id`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Stage::S1 => "s1",
-            Stage::Pq => "pq",
             Stage::Id => "id",
         }
     }
 }
 
-/// How new keys are derived from a recovery phrase. Both schemes are hardened-only.
+/// How new keys are derived from a recovery phrase. The scheme is hardened-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum KeyScheme {
-    /// BIP39 seed, BIP32 master key and hardened secp256k1 steps at
-    /// `m/44'/coin'/account'/0'/index'`.
-    Bip32Secp256k1,
     /// BIP39 seed, a SLIP-0010-style master key for ML-DSA-65 and hardened steps at
     /// `m/44'/coin'/account'/0'/index'`.
     Slip10MlDsa65,
 }
 
 impl KeyScheme {
-    /// The stable string form: `bip32-secp256k1` or `slip10-mldsa65`.
+    /// The stable string form: `slip10-mldsa65`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            KeyScheme::Bip32Secp256k1 => "bip32-secp256k1",
             KeyScheme::Slip10MlDsa65 => "slip10-mldsa65",
         }
     }
@@ -116,8 +97,6 @@ pub enum Capability {
     Connect,
     /// Accounts from recovery phrases.
     PhraseAccounts,
-    /// The legacy passphrase import (the reference's passphrase keys).
-    LegacyPassphraseImport,
     /// Transfers to one or more recipients, with a memo.
     Transfer,
     /// Burns.
@@ -165,10 +144,9 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in declaration order.
-    pub const ALL: [Capability; 24] = [
+    pub const ALL: [Capability; 23] = [
         Capability::Connect,
         Capability::PhraseAccounts,
-        Capability::LegacyPassphraseImport,
         Capability::Transfer,
         Capability::Burn,
         Capability::Vote,
@@ -197,7 +175,6 @@ impl Capability {
         match self {
             Capability::Connect => "connect",
             Capability::PhraseAccounts => "phrase-accounts",
-            Capability::LegacyPassphraseImport => "legacy-passphrase-import",
             Capability::Transfer => "transfer",
             Capability::Burn => "burn",
             Capability::Vote => "vote",
@@ -273,13 +250,8 @@ impl Capabilities {
 /// What identifies a profile's chain. Unset fields are unknown until the first contact.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ChainIdentity {
-    /// The address network byte (today's and the post-quantum formats): 90 on devnets.
-    pub network_byte: Option<u8>,
     /// The Bech32m prefix (IceRoot formats).
     pub hrp: Option<Hrp>,
-    /// The network hash (today's and the post-quantum formats), pinned at the first contact on a
-    /// devnet.
-    pub nethash: Option<String>,
     /// The chain id (IceRoot formats).
     pub chain_id: Option<String>,
     /// The genesis hash (IceRoot formats).
@@ -350,15 +322,6 @@ pub struct Endpoints {
     pub indexer: Option<String>,
 }
 
-/// Options of [`Profile::devnet`] and [`Profile::devnet_pq`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DevnetOptions {
-    /// Relay base URLs, each including the API base path.
-    pub relays: Vec<String>,
-    /// The network hash pinned at an earlier contact, if any.
-    pub nethash: Option<String>,
-}
-
 /// Options of [`Profile::id_devnet`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IdDevnetOptions {
@@ -371,9 +334,6 @@ pub struct IdDevnetOptions {
     /// The genesis hash pinned at an earlier contact, if any.
     pub genesis_hash: Option<String>,
 }
-
-/// The network byte of every devnet in today's formats.
-pub const DEVNET_NETWORK_BYTE: u8 = 90;
 
 /// The SLIP-44 coin type of devnets and the public testnet: the shared test coin type.
 pub const TEST_COIN_TYPE: u32 = 1;
@@ -392,58 +352,6 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// A devnet in today's formats (network byte 90), served by the backend compatible with the
-    /// reference implementation.
-    ///
-    /// Devnets are generated again from time to time, so their network hash is not compiled in:
-    /// the first contact pins it ([`crate::chain::Chain::load`]), and pass the pinned value back
-    /// in `options.nethash` on later runs so that a different chain is refused.
-    pub fn devnet(options: DevnetOptions) -> Profile {
-        Profile {
-            id: "devnet".to_owned(),
-            backend: Backend::SolarCompatible,
-            stage: Stage::S1,
-            endpoints: Endpoints {
-                relays: options.relays,
-                indexer: None,
-            },
-            chain: ChainIdentity {
-                network_byte: Some(DEVNET_NETWORK_BYTE),
-                nethash: options.nethash.map(|hash| hash.to_ascii_lowercase()),
-                ..ChainIdentity::default()
-            },
-            key_scheme: KeyScheme::Bip32Secp256k1,
-            coin_type: TEST_COIN_TYPE,
-            capabilities: Capabilities::of(&[
-                Capability::Connect,
-                Capability::PhraseAccounts,
-                Capability::LegacyPassphraseImport,
-                Capability::Transfer,
-                Capability::Burn,
-                Capability::Vote,
-                Capability::ValidatorRegistration,
-                Capability::ValidatorResignation,
-                Capability::SecondKey,
-                Capability::ValidatorNames,
-                Capability::HistorySearch,
-                Capability::MessageSigning,
-            ]),
-        }
-    }
-
-    /// The same devnet chain after its post-quantum milestone, served by the same backend and
-    /// relay API as [`Profile::devnet`]. Declared only: every capability is off until the SDK
-    /// release that supports the post-quantum formats.
-    pub fn devnet_pq(options: DevnetOptions) -> Profile {
-        Profile {
-            id: "devnet-pq".to_owned(),
-            stage: Stage::Pq,
-            key_scheme: KeyScheme::Slip10MlDsa65,
-            capabilities: Capabilities::NONE,
-            ..Profile::devnet(options)
-        }
-    }
-
     /// A fresh-genesis devnet in the IceRoot formats, with the `tice` prefix that every network but
     /// mainnet uses. The capabilities are those of the builders this release has for the IceRoot
     /// formats: connecting, phrase accounts, transfers, burns, votes, validator registration, the
@@ -451,7 +359,7 @@ impl Profile {
     /// transaction id before signing. The rest stay off: validator resignation (no builder),
     /// validator names (names are for any account here), native assets, swaps, hashed time-locks
     /// and time-locks (not in these formats), finality, history search and live events (the
-    /// indexer's), message signing, the legacy passphrase import and migration exits.
+    /// indexer's), message signing and migration exits.
     ///
     /// The options are checked here, and the first bad one is refused with
     /// [`Error::InvalidProfile`]: each relay and the indexer must be an `http` or `https` URL with
@@ -536,20 +444,9 @@ impl Profile {
         self
     }
 
-    /// The same profile with the address network byte `network_byte`, for a custom development
-    /// devnet generated with another byte than [`DEVNET_NETWORK_BYTE`]. Profiles without today's
-    /// address format are returned unchanged.
-    pub fn with_network_byte(mut self, network_byte: u8) -> Profile {
-        if self.chain.network_byte.is_some() {
-            self.chain.network_byte = Some(network_byte);
-        }
-        self
-    }
-
     /// The same profile with the chain id `chain_id` pinned (see [`parse_chain_id`]), for a
     /// profile in the IceRoot formats. Anything else is refused with [`Error::InvalidProfile`].
     pub fn with_chain_id(mut self, chain_id: &str) -> Result<Profile, Error> {
-        self.require_chain_identity()?;
         let number = parse_chain_id(chain_id).ok_or(Error::InvalidProfile {
             reason: CHAIN_ID_REASON,
         })?;
@@ -561,7 +458,6 @@ impl Profile {
     /// case, kept in lower case), for a profile in the IceRoot formats. Anything else is refused
     /// with [`Error::InvalidProfile`].
     pub fn with_genesis_hash(mut self, genesis_hash: &str) -> Result<Profile, Error> {
-        self.require_chain_identity()?;
         let hash = parse_genesis_hash(genesis_hash).ok_or(Error::InvalidProfile {
             reason: GENESIS_HASH_REASON,
         })?;
@@ -569,29 +465,7 @@ impl Profile {
         Ok(self)
     }
 
-    fn require_chain_identity(&self) -> Result<(), Error> {
-        if self.backend == Backend::IceRoot {
-            Ok(())
-        } else {
-            Err(Error::InvalidProfile {
-                reason: "this profile has no chain id or genesis hash",
-            })
-        }
-    }
-
-    /// The same profile with the network hash `nethash` pinned (64 hex digits, in either case).
-    /// Anything else is refused with [`Error::InvalidProfile`].
-    pub fn with_nethash(mut self, nethash: &str) -> Result<Profile, Error> {
-        if nethash.len() != 64 || !nethash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(Error::InvalidProfile {
-                reason: "a network hash is 64 hex digits",
-            });
-        }
-        self.chain.nethash = Some(nethash.to_ascii_lowercase());
-        Ok(self)
-    }
-
-    /// The profile id: `devnet`, `devnet-pq`, `id-devnet` or a custom id.
+    /// The profile id: `id-devnet` or a custom id.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -642,58 +516,6 @@ impl Profile {
             })
         }
     }
-
-    /// The network byte of today's address format, for profiles that have one.
-    pub(crate) fn network_byte(&self) -> Result<u8, Error> {
-        match self.chain.network_byte {
-            Some(byte) if self.capabilities.has(Capability::Connect) => Ok(byte),
-            _ => Err(Error::UnsupportedOnNetwork {
-                capability: Capability::Connect,
-                profile: self.id.clone(),
-            }),
-        }
-    }
-
-    /// The network name that message signatures and sign-in messages carry, for example
-    /// `heartwood-devnet-v90`.
-    pub fn message_network(&self) -> Result<String, Error> {
-        // `of_message_network` reads this name back: a name it cannot read would let plain
-        // message signing sign that network's sign-in messages.
-        self.require(Capability::MessageSigning)?;
-        Ok(format!("heartwood-devnet-v{}", self.network_byte()?))
-    }
-
-    /// A profile whose [`Profile::message_network`] is `name`, with that network's addresses, or
-    /// `None` when no profile has that name. Text such as a sign-in message names its network, so
-    /// the text is read on that network without the reader's profile.
-    pub(crate) fn of_message_network(name: &str) -> Option<Profile> {
-        let byte = name
-            .strip_prefix("heartwood-devnet-v")?
-            .parse::<u8>()
-            .ok()?;
-        let profile = Profile::devnet(DevnetOptions::default()).with_network_byte(byte);
-        (profile.message_network().ok()? == name).then_some(profile)
-    }
-
-    /// Whether `nethash` is this profile's pinned network hash, or the profile has none pinned.
-    pub(crate) fn accepts_nethash(&self, nethash: &str) -> bool {
-        self.chain
-            .nethash
-            .as_deref()
-            .is_none_or(|pinned| pinned.eq_ignore_ascii_case(nethash))
-    }
-
-    /// The same profile with `nethash` pinned; only called once the hash is known to be valid.
-    pub(crate) fn pinned(&self, nethash: &str) -> Profile {
-        let mut profile = self.clone();
-        profile.chain.nethash = Some(nethash.to_ascii_lowercase());
-        profile
-    }
-
-    /// Whether `text` is a network hash in the form the SDK pins: 64 lowercase hex digits.
-    pub(crate) fn is_nethash(text: &str) -> bool {
-        text.len() == 64 && is_lower_hex(text)
-    }
 }
 
 #[cfg(test)]
@@ -701,48 +523,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn devnet_capabilities() {
-        let profile = Profile::devnet(DevnetOptions::default());
-        assert_eq!(profile.id(), "devnet");
-        assert_eq!(profile.backend().as_str(), "solar-compat");
-        assert_eq!(profile.stage().as_str(), "s1");
-        assert_eq!(profile.key_scheme().as_str(), "bip32-secp256k1");
-        assert_eq!(profile.coin_type(), 1);
-        assert_eq!(profile.chain().network_byte, Some(90));
-        let caps = profile.capabilities();
-        for capability in [
-            Capability::Transfer,
-            Capability::Vote,
-            Capability::Burn,
-            Capability::SecondKey,
-            Capability::ValidatorNames,
-            Capability::MessageSigning,
-            Capability::LegacyPassphraseImport,
-        ] {
-            assert!(caps.has(capability), "{capability}");
-        }
-        for capability in [
-            Capability::Names,
-            Capability::Finality,
-            Capability::KeyRotation,
-            Capability::Multisig,
-            Capability::Swaps,
-            Capability::LiveEvents,
-            Capability::TransactionIdBeforeSigning,
-        ] {
-            assert!(!caps.has(capability), "{capability}");
-        }
-        assert_eq!(
-            profile.message_network().unwrap(),
-            "heartwood-devnet-v90".to_owned()
-        );
-    }
-
-    #[test]
-    fn the_post_quantum_profile_has_no_capability_and_the_id_profile_has_its_builders() {
-        let pq = Profile::devnet_pq(DevnetOptions::default());
+    fn the_id_profile_has_the_capabilities_of_its_builders() {
         let id = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
-        assert_eq!(pq.capabilities().iter().count(), 0);
+        assert_eq!(id.id(), "id-devnet");
+        assert_eq!(id.backend().as_str(), "iceroot");
+        assert_eq!(id.stage().as_str(), "id");
+        assert_eq!(id.key_scheme().as_str(), "slip10-mldsa65");
         let on: Vec<&str> = id.capabilities().iter().map(Capability::as_str).collect();
         assert_eq!(
             on,
@@ -769,50 +555,21 @@ mod tests {
             Capability::HistorySearch,
             Capability::LiveEvents,
             Capability::MessageSigning,
-            Capability::LegacyPassphraseImport,
             Capability::MigrationExit,
         ] {
             assert!(!id.capabilities().has(off), "{off}");
         }
-        assert_eq!(pq.backend(), Backend::SolarCompatible);
-        assert_eq!(pq.chain().network_byte, Some(DEVNET_NETWORK_BYTE));
         assert_eq!(id.backend(), Backend::IceRoot);
         assert_eq!(id.chain().hrp, Some(Hrp::Tice));
         assert_eq!(id.coin_type(), 1);
-        let error = pq.require(Capability::Transfer).unwrap_err();
+        let error = id.require(Capability::Finality).unwrap_err();
         assert_eq!(
             error,
             Error::UnsupportedOnNetwork {
-                capability: Capability::Transfer,
-                profile: "devnet-pq".into()
+                capability: Capability::Finality,
+                profile: "id-devnet".into()
             }
         );
-        assert!(id.network_byte().is_err());
-        assert!(pq.message_network().is_err());
-    }
-
-    #[test]
-    fn every_message_network_name_is_read_back() {
-        for byte in 0..=u8::MAX {
-            let profile = Profile::devnet(DevnetOptions::default()).with_network_byte(byte);
-            let name = profile.message_network().unwrap();
-            let read = Profile::of_message_network(&name).unwrap();
-            assert_eq!(read.message_network().unwrap(), name);
-            assert_eq!(read.network_byte().unwrap(), byte);
-        }
-        for name in [
-            "",
-            "heartwood-devnet-v",
-            "heartwood-devnet-v090",
-            "heartwood-devnet-v+90",
-            "heartwood-devnet-v-1",
-            "heartwood-devnet-v256",
-            "heartwood-devnet-v90 ",
-            "Heartwood-devnet-v90",
-            "heartwood-testnet-v90",
-        ] {
-            assert!(Profile::of_message_network(name).is_none(), "{name}");
-        }
     }
 
     #[test]
@@ -885,10 +642,6 @@ mod tests {
                 "{text:?}"
             );
         }
-        // A profile in today's formats has no such identity.
-        let devnet = Profile::devnet(DevnetOptions::default());
-        assert!(devnet.clone().with_chain_id("27668").is_err());
-        assert!(devnet.with_genesis_hash(&"ab".repeat(32)).is_err());
     }
 
     fn refused(options: IdDevnetOptions, reason: &'static str) {
@@ -1006,28 +759,5 @@ mod tests {
             },
             RELAY_REASON,
         );
-    }
-
-    #[test]
-    fn pinning() {
-        let hash = "ab".repeat(32);
-        let profile = Profile::devnet(DevnetOptions::default())
-            .with_nethash(&hash.to_uppercase())
-            .unwrap();
-        assert_eq!(profile.chain().nethash.as_deref(), Some(hash.as_str()));
-        assert!(profile.accepts_nethash(&hash));
-        assert!(!profile.accepts_nethash(&"cd".repeat(32)));
-        for bad in ["12", &"zz".repeat(32), &"ab".repeat(33)] {
-            let error = Profile::devnet(DevnetOptions::default())
-                .with_nethash(bad)
-                .unwrap_err();
-            assert_eq!(
-                error,
-                Error::InvalidProfile {
-                    reason: "a network hash is 64 hex digits"
-                }
-            );
-            assert_eq!(error.code().group(), crate::error::ErrorGroup::Input);
-        }
     }
 }

@@ -15,7 +15,7 @@ mod common;
 use heartwood_primitives_id::signing::offchain_message;
 use iceroot_sdk_core::Error as CoreError;
 use iceroot_sdk_core::error::SignInProblem;
-use iceroot_sdk_core::profile::{DevnetOptions, Profile};
+use iceroot_sdk_core::profile::Profile;
 use iceroot_sdk_core::signin::SignInExpected;
 use iceroot_sdk_core::signin::v2::{self, Fields};
 use iceroot_sdk_id::signin::{self, SignInRequest};
@@ -76,6 +76,26 @@ fn expecting<'a>(public: &'a str, address: &'a str) -> SignInExpected<'a> {
         public_key: Some(public),
         address: Some(address),
     }
+}
+
+/// A sign-in message of version 1, the format the SDK no longer makes, as a website that still
+/// asks for it would send it.
+fn version_one_text() -> String {
+    [
+        "IceRoot Validator Portal sign-in",
+        "Version: 1",
+        &format!("Origin: {ORIGIN}"),
+        &format!("URI: {ORIGIN}/login"),
+        "Network: heartwood-devnet-v90",
+        "Public key: 034151a3ec46b5670a682b0a63394f863587d1bc97483b1b6c70eb58e7f0aed192",
+        "Address: dEHxjxZybRiykTqqZUgfQoMqZZ3RxVj1dt",
+        &format!("Nonce: {NONCE}"),
+        "Issued at: 2026-09-26T12:34:56Z",
+        "Expires at: 2026-09-26T12:39:56Z",
+        "Intent: Sign in to manage your validator proposal and contributions.",
+        "No transaction or transfer is authorized.",
+    ]
+    .join("\n")
 }
 
 #[test]
@@ -220,19 +240,7 @@ fn the_checked_path_refuses_a_well_formed_message_that_breaks_a_rule() {
         problem_of(signin::sign(&chain, &key, "hello", ORIGIN, NOW)),
         SignInProblem::Format
     );
-    let profile = Profile::devnet(DevnetOptions::default());
-    let account = iceroot_sdk_core::Account::from_legacy_passphrase(&profile, "example").unwrap();
-    let version_one = iceroot_sdk_core::signin::build(
-        &profile,
-        &iceroot_sdk_core::signin::SignInRequest {
-            origin: ORIGIN,
-            public_key: account.public_key(),
-            nonce: NONCE,
-            issued_at: ISSUED,
-            expires_at: ISSUED + 300,
-        },
-    )
-    .unwrap();
+    let version_one = version_one_text();
     assert_eq!(
         problem_of(signin::sign(&chain, &key, &version_one, ORIGIN, NOW)),
         SignInProblem::Format
@@ -335,19 +343,7 @@ fn a_server_cannot_build_a_message_a_wallet_would_refuse() {
 #[test]
 fn the_plain_path_refuses_sign_in_text_of_both_versions() {
     let (chain, key) = (chain(), key_of("vec/signin"));
-    let profile = Profile::devnet(DevnetOptions::default());
-    let account = iceroot_sdk_core::Account::from_legacy_passphrase(&profile, "example").unwrap();
-    let version_one = iceroot_sdk_core::signin::build(
-        &profile,
-        &iceroot_sdk_core::signin::SignInRequest {
-            origin: ORIGIN,
-            public_key: account.public_key(),
-            nonce: NONCE,
-            issued_at: ISSUED,
-            expires_at: ISSUED + 300,
-        },
-    )
-    .unwrap();
+    let version_one = version_one_text();
     let version_two = message_of(&chain, &key, ORIGIN);
     let refused = |text: &str| {
         matches!(
@@ -384,7 +380,7 @@ fn the_plain_path_refuses_sign_in_text_of_both_versions() {
         message::sign(&chain, &key, &[0xff, 0x03, 0x5a, 0x01]),
         Err(Error::Core(CoreError::InvalidArgument { .. }))
     ));
-    assert!(refused(iceroot_sdk_core::ownership::TITLE));
+    assert!(refused("IceRoot migration ownership proof"));
     // Ordinary text is signed, and verifies under its key on this chain only.
     let signed = message::sign(&chain, &key, b"hello").unwrap();
     assert!(message::verify(

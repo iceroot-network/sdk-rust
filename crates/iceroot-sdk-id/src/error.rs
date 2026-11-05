@@ -26,9 +26,6 @@ pub enum PathProblem {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChainProblem {
-    /// The profile does not use the ID formats.
-    #[error("the profile does not use the IceRoot formats")]
-    NotIdProfile,
     /// The profile has no address prefix.
     #[error("the profile has no address prefix")]
     NoPrefix,
@@ -83,7 +80,6 @@ impl ChainProblem {
     /// `chain-id`, `genesis-hash`, `no-genesis`, `network-name`, `epoch` or `ceremony-name`.
     pub const fn as_str(&self) -> &'static str {
         match self {
-            ChainProblem::NotIdProfile => "not-id-profile",
             ChainProblem::NoPrefix => "no-prefix",
             ChainProblem::Prefix { .. } => "prefix",
             ChainProblem::CoinType { .. } => "coin-type",

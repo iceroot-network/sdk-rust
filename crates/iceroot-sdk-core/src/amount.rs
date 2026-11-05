@@ -1,11 +1,10 @@
 //! Amounts in base units, and their decimal text.
 //!
-//! An [`Amount`] is a whole number of base units. It holds 128 bits, enough for every stage (64-bit
-//! amounts today, 128-bit amounts from the IceRoot genesis); a field that carries fewer bits
+//! An [`Amount`] is a whole number of base units. It holds 128 bits, enough for the IceRoot
+//! chain's 128-bit amounts; a field that carries fewer bits
 //! refuses a larger amount with [`AmountProblem::TooLarge`]. Nothing here uses floating point.
 //!
-//! The decimals of an amount's text come from its asset: 8 for ROOT today, 18 from the IceRoot
-//! genesis ([`crate::chain::Token::decimals`]).
+//! The decimals of an amount's text come from its asset: 18 for ROOT.
 
 use std::fmt;
 

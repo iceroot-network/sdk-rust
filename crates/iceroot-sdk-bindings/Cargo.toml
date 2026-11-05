@@ -25,7 +25,7 @@ id = ["dep:iceroot-sdk-id"]
 legacy = ["dep:iceroot-sdk-legacy"]
 # Test seam of the bindings' test builds: ownership proofs with fixed auxiliary randomness, and the
 # vote library's constants and relay-form snapshots. No build that ships may enable it.
-fixed-aux = ["iceroot-sdk/fixed-aux", "iceroot-sdk-legacy?/fixed-aux"]
+fixed-aux = ["iceroot-sdk-legacy?/fixed-aux"]
 # Test seam of the bindings' test builds: the keystore vectors' own salts and nonces and their
 # lowered parameter floor. It turns on the keystore's test-only feature, which no build that ships
 # may enable.

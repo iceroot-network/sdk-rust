@@ -266,7 +266,12 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
     Error::Node(NodeError {
         status,
         code,
-        retriable: error.retriable,
+        // For a code of the table, the table says whether to try again, not the body.
+        retriable: if code.message().is_some() {
+            code.retriable()
+        } else {
+            error.retriable
+        },
         refusal: text("refusal"),
         field: text("field"),
     })

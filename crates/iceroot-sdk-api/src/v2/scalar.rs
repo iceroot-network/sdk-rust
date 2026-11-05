@@ -82,34 +82,25 @@ pub(crate) fn parse_decimal(text: &str) -> Option<u128> {
     if plain { text.parse().ok() } else { None }
 }
 
-/// A decimal string as a `u64` (nonces, fees' counters).
-pub(crate) mod dec_u64 {
+/// A decimal string as an unsigned integer (nonces, fees, counters): the digit rules of the node
+/// API, no JSON number.
+pub(crate) mod dec {
     use super::*;
 
-    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_string())
+    pub fn serialize<S: Serializer, T: Copy + Into<u128>>(
+        value: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&(*value).into().to_string())
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>, T: TryFrom<u128>>(
+        deserializer: D,
+    ) -> Result<T, D::Error> {
         let text = String::deserialize(deserializer)?;
         parse_decimal(&text)
-            .and_then(|value| u64::try_from(value).ok())
-            .ok_or_else(|| de::Error::custom("a decimal string of at most 64 bits"))
-    }
-}
-
-/// A decimal string as a `u128` (amounts, fees).
-pub(crate) mod dec_u128 {
-    use super::*;
-
-    pub fn serialize<S: Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_string())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u128, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        parse_decimal(&text)
-            .ok_or_else(|| de::Error::custom("a decimal string of at most 128 bits"))
+            .and_then(|value| T::try_from(value).ok())
+            .ok_or_else(|| de::Error::custom("a decimal string that fits the field"))
     }
 }
 

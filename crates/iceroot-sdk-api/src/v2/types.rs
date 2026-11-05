@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::scalar::{AmountValue, Hash32, dec_u64, dec_u128};
+use super::scalar::{AmountValue, Hash32, dec};
 
 /// The blockchain name of every identifier.
 pub const BLOCKCHAIN: &str = "iceroot";
@@ -226,12 +226,12 @@ pub struct TransactionDetails {
     /// The operation's name.
     pub type_name: String,
     /// The sender's nonce.
-    #[serde(with = "dec_u64")]
+    #[serde(with = "dec")]
     pub nonce: u64,
     /// The sender's address.
     pub sender: String,
     /// The fee in base units of ROOT.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub fee: u128,
     /// The memo text, which a client displays escaped and never interprets.
     pub memo: String,
@@ -289,16 +289,16 @@ pub struct BlockMetadata {
     /// The count in the header.
     pub number_of_transactions: u64,
     /// Fees in the block.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub total_fee: u128,
     /// The block reward.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub reward: u128,
     /// The part of the fees that is burned.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub burned_fees: u128,
     /// What the producer receives.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub forger_payout: u128,
     /// The length of the payload.
     pub payload_length: u64,
@@ -589,14 +589,14 @@ pub struct WitnessAllowance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeParameters {
     /// Base units of ROOT per fee unit.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub min_fee: u128,
     /// Allowance per signature.
     pub witness_allowance: WitnessAllowance,
     /// The burned part of every fee.
     pub fee_basis_points: u32,
     /// The smallest ROOT burn.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub burn_minimum: u128,
     /// Add-on bytes by operation name.
     pub add_on_bytes: Map<String, Value>,
@@ -625,7 +625,7 @@ pub struct FeeEstimate {
     /// The fee units of the floor.
     pub fee_units: u64,
     /// The fee floor in base units.
-    #[serde(with = "dec_u128")]
+    #[serde(with = "dec")]
     pub fee: u128,
 }
 
@@ -676,7 +676,7 @@ pub struct MempoolPage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BalanceMetadata {
     /// The confirmed nonce.
-    #[serde(with = "dec_u64")]
+    #[serde(with = "dec")]
     pub nonce: u64,
     /// False for an address never credited.
     pub exists: bool,
@@ -799,10 +799,10 @@ pub struct AccountDetails {
     /// False for an address never credited.
     pub exists: bool,
     /// The confirmed nonce.
-    #[serde(with = "dec_u64")]
+    #[serde(with = "dec")]
     pub nonce: u64,
     /// The highest nonce among the account's transactions in this node's pool, or `nonce`.
-    #[serde(with = "dec_u64")]
+    #[serde(with = "dec")]
     pub mempool_nonce: u64,
     /// The authentication record.
     pub authentication: Authentication,

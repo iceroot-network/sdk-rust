@@ -101,7 +101,7 @@ impl Paging {
         Ok(Paging { offset, limit })
     }
 
-    /// The first page of the node's default size.
+    /// The first page, with the node's defaults (offset 0, limit 100).
     pub const fn first() -> Self {
         Paging {
             offset: 0,
@@ -222,6 +222,10 @@ impl<T> Call<T> {
     /// for an answer that is too long, not of the documented shape, or contradicts the request.
     pub fn decode(&self, response: &Response) -> Result<T, Error> {
         if let Err(ApiError::BadResponse { status, detail }) = check_size(response) {
+            // A rate limit is a rate limit whatever page the edge wrote with it.
+            if status == 429 {
+                return Err(from_answer(status, &[], response.header("Retry-After")));
+            }
             return Err(Error::bad(status, &detail));
         }
         (self.reader)(response, &self.context)
@@ -482,7 +486,7 @@ impl Api {
                         "the tip and the genesis block do not agree",
                     ));
                 }
-                check_stamp(&context.pin, &status.current_block_identifier)?;
+                check_stamp(context, &status.current_block_identifier)?;
                 Ok(status)
             },
         )
@@ -526,7 +530,7 @@ impl Api {
             context,
             |response, context| {
                 let fees: Fees = read(response)?;
-                check_stamp(&context.pin, &fees.block_identifier)?;
+                check_stamp(context, &fees.block_identifier)?;
                 let echoed = fees.estimates.as_deref().unwrap_or_default();
                 let same = echoed.len() == context.estimates.len()
                     && echoed
@@ -564,7 +568,7 @@ impl Api {
                 let answer: BlockAnswer = read(response)?;
                 let found = answer.block.block_identifier;
                 let parent = answer.block.parent_block_identifier;
-                check_stamp(&context.pin, &found)?;
+                check_stamp(context, &found)?;
                 let asked_index = context.block.index.is_none_or(|index| index == found.index);
                 let asked_hash = context.block.hash.is_none_or(|hash| hash == found.hash);
                 let linked = if found.index == 1 {
@@ -620,7 +624,8 @@ impl Api {
                     Some(next) => continues && next == end,
                     None => !continues,
                 };
-                if count > u64::from(asked.limit) || !next_ok {
+                // A page that says more remain holds at least one entry, so paging ends.
+                if count > u64::from(asked.limit) || !next_ok || (continues && count == 0) {
                     return Err(Error::bad(200, "the page does not follow the paging rules"));
                 }
                 Ok(page)
@@ -682,6 +687,7 @@ impl Api {
         }
         let context = Context {
             address,
+            block: block.unwrap_or_default(),
             currencies: currencies.iter().map(|c| c.metadata.asset_id).collect(),
             ..self.context()
         };
@@ -704,7 +710,7 @@ impl Api {
             context,
             |response, context| {
                 let answer: AccountBalance = read(response)?;
-                check_stamp(&context.pin, &answer.block_identifier)?;
+                check_stamp(context, &answer.block_identifier)?;
                 let held = answer.balances.iter().map(|b| b.currency.metadata.asset_id);
                 let listed = if context.currencies.is_empty() {
                     answer.balances.first().is_some_and(|first| {
@@ -739,7 +745,7 @@ impl Api {
             context,
             |response, context| {
                 let answer: AllBalances = read(response)?;
-                check_stamp(&context.pin, &answer.block_identifier)?;
+                check_stamp(context, &answer.block_identifier)?;
                 let credit = answer
                     .account_balances
                     .iter()
@@ -771,7 +777,7 @@ impl Api {
             context,
             |response, context| {
                 let answer: AccountDetails = read(response)?;
-                check_stamp(&context.pin, &answer.block_identifier)?;
+                check_stamp(context, &answer.block_identifier)?;
                 let consistent = answer.address.eq_ignore_ascii_case(&context.address)
                     && answer.mempool_nonce >= answer.nonce
                     && (answer.exists || answer.nonce == 0);
@@ -791,15 +797,26 @@ fn raw_flag(body: &mut serde_json::Map<String, Value>, include_raw: bool) {
     }
 }
 
-/// The genesis block has height 1; a stamp that names it must name the pinned genesis hash.
-fn check_stamp(pin: &ChainPin, stamp: &BlockIdentifier) -> Result<(), Error> {
-    match pin.genesis_hash {
+/// The block an answer is stamped with: the genesis block (height 1) is the pinned one, and a
+/// block the request named is the block answered.
+fn check_stamp(context: &Context, stamp: &BlockIdentifier) -> Result<(), Error> {
+    match context.pin.genesis_hash {
         Some(expected) if stamp.index == 1 && stamp.hash != expected => {
-            Err(Error::WrongChain(ChainMismatch::GenesisHash {
+            return Err(Error::WrongChain(ChainMismatch::GenesisHash {
                 expected: expected.to_hex(),
                 actual: stamp.hash.to_hex(),
-            }))
+            }));
         }
-        _ => Ok(()),
+        _ => {}
+    }
+    let named_index = context.block.index.is_none_or(|index| index == stamp.index);
+    let named_hash = context.block.hash.is_none_or(|hash| hash == stamp.hash);
+    if named_index && named_hash {
+        Ok(())
+    } else {
+        Err(Error::bad(
+            200,
+            "the answer is stamped with another block than the one asked for",
+        ))
     }
 }

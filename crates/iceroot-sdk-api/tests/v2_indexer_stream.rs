@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use iceroot_sdk_api::Method;
 use iceroot_sdk_api::v2::{
-    ChainMismatch, ChainPin, Configuration, DEFAULT_RETRY_MS, EventStream, Hash32, Indexer,
+    ChainMismatch, ChainPin, Configuration, DEFAULT_RETRY_MS, Error, EventStream, Hash32, Indexer,
     IndexerStatus, IndexerUnchecked, MAX_RETRY_MS, MIN_RETRY_MS, SseItem, SseParser, StreamCursor,
     StreamError, StreamEvent, StreamOutput,
 };
@@ -213,7 +213,7 @@ fn an_empty_event_name_is_the_default_one_and_an_empty_id_is_no_id() {
 }
 
 #[test]
-fn the_parser_gives_the_same_items_for_every_cutting_of_the_bytes() {
+fn the_parser_gives_the_same_items_for_every_cutting_of_the_bytes_hand_written_from_the_spec() {
     let input = format!(
         "\u{feff}{}retry: 20\n{}: tail\n",
         hello(EPOCH, 0, 0),
@@ -242,7 +242,7 @@ fn the_parser_gives_the_same_items_for_every_cutting_of_the_bytes() {
 }
 
 #[test]
-fn the_three_line_endings_of_the_format_give_the_same_items() {
+fn the_three_line_endings_of_the_format_give_the_same_items_hand_written_from_the_spec() {
     let lf = format!("{}{}", hello(EPOCH, 0, 0), recorded());
     let read = |input: &str, chunk: usize| {
         let mut parser = SseParser::new();
@@ -297,7 +297,8 @@ fn the_specifications_example_frame_is_read_hand_written_hello_before_it() {
 }
 
 #[test]
-fn every_recorded_event_is_typed_and_its_data_is_written_out_again_unchanged() {
+fn every_recorded_event_is_typed_and_its_data_is_written_out_again_unchanged_hand_written_from_the_spec()
+ {
     let mut stream = indexer().event_stream(StreamCursor::new());
     let (outputs, error) = feed(&mut stream, &fresh_connection(), 0);
     assert_eq!(error, None);
@@ -465,7 +466,8 @@ fn a_resumed_stream_continues_with_no_gap_and_no_duplicate_hand_written_from_the
 }
 
 #[test]
-fn the_reconnection_time_of_the_indexer_is_advice_and_is_kept_across_connections() {
+fn the_reconnection_time_of_the_indexer_is_advice_and_is_kept_across_connections_hand_written_from_the_spec()
+ {
     let node = indexer();
     let mut stream = node.event_stream(StreamCursor::new());
     assert_eq!(stream.reconnect().delay_ms, DEFAULT_RETRY_MS);
@@ -525,7 +527,8 @@ fn a_cursor_names_a_position_the_indexer_could_hold_and_nothing_else() {
 }
 
 #[test]
-fn a_client_that_held_event_one_is_not_served_from_event_three_without_notice() {
+fn a_client_that_held_event_one_is_not_served_from_event_three_without_notice_hand_written_from_the_spec()
+ {
     // The recorded stream from event 3, as a client that saw only event 1 reads it: event 2
     // is missing.
     let cursor = StreamCursor::resuming(1, Some(EPOCH)).unwrap();
@@ -555,7 +558,7 @@ fn a_client_that_held_event_one_is_not_served_from_event_three_without_notice() 
 }
 
 #[test]
-fn an_event_seen_again_is_a_duplicate_not_a_second_delivery() {
+fn an_event_seen_again_is_a_duplicate_not_a_second_delivery_hand_written_from_the_spec() {
     // A client that saw event 3 reads the recorded stream from event 3 again.
     let cursor = StreamCursor::resuming(3, Some(EPOCH)).unwrap();
     let mut stream = indexer().event_stream(cursor);
@@ -674,7 +677,7 @@ fn a_connection_that_drops_before_the_first_event_or_the_reset_loses_no_position
 }
 
 #[test]
-fn a_stream_from_an_indexer_that_sends_no_hello_is_not_used() {
+fn a_stream_from_an_indexer_that_sends_no_hello_is_not_used_hand_written_from_the_spec() {
     // An indexer from before the stream epoch sends events and no hello.
     let mut stream = indexer().event_stream(StreamCursor::new());
     let (outputs, error) = feed(&mut stream, &recorded(), 0);
@@ -686,7 +689,8 @@ fn a_stream_from_an_indexer_that_sends_no_hello_is_not_used() {
 // ---- the stream is held to the chain ----
 
 #[test]
-fn an_event_of_another_network_is_refused_plain_word_edit_of_the_network_name() {
+fn an_event_of_another_network_is_refused_plain_word_edit_of_the_network_name_hand_written_from_the_spec()
+ {
     let node = indexer();
     let changed = through_event(1).replace("iceroot-devnet", "iceroot-other");
     let mut stream = node.event_stream(StreamCursor::new());
@@ -698,7 +702,7 @@ fn an_event_of_another_network_is_refused_plain_word_edit_of_the_network_name() 
 }
 
 #[test]
-fn an_event_that_names_the_first_block_of_another_chain_is_refused() {
+fn an_event_that_names_the_first_block_of_another_chain_is_refused_hand_written_from_the_spec() {
     // The genesis hash of the other chain is the one the recorded status of another genesis
     // block states.
     let other: Value =
@@ -728,4 +732,175 @@ fn the_events_exist_only_on_an_accepted_indexer() {
     let _status = unchecked.status();
     let _configuration = unchecked.configuration();
     assert_eq!(indexer().pin().genesis_hash(), pin().genesis_hash());
+}
+
+// ---- the head of the response ----
+
+fn head(status: u16, content_type: Option<&str>, body: Vec<u8>) -> iceroot_sdk_api::Response {
+    let response = iceroot_sdk_api::Response::new(status, body);
+    match content_type {
+        Some(value) => response.with_header("Content-Type", value),
+        None => response,
+    }
+}
+
+fn opened(response: &iceroot_sdk_api::Response) -> (EventStream, Result<(), Error>) {
+    let mut stream = indexer().event_stream(StreamCursor::new());
+    let result = stream.open(response);
+    (stream, result)
+}
+
+#[test]
+fn a_success_answer_is_an_event_stream_or_it_is_not_used_hand_written_from_the_spec() {
+    for good in [
+        "text/event-stream",
+        "Text/Event-Stream",
+        "text/event-stream; charset=utf-8",
+        " text/event-stream ;charset=utf-8",
+    ] {
+        let (mut stream, result) = opened(&head(200, Some(good), Vec::new()));
+        assert_eq!(result, Ok(()), "{good}");
+        let (outputs, error) = feed(&mut stream, &fresh_connection(), 0);
+        assert_eq!(error, None);
+        assert_eq!(ids(&outputs).len(), 10);
+    }
+    for other in [
+        Some("application/json"),
+        Some("text/event-streams"),
+        Some("text/html; charset=utf-8"),
+        None,
+    ] {
+        let (mut stream, result) = opened(&head(200, other, recorded().into_bytes()));
+        assert!(
+            matches!(result, Err(Error::BadResponse { status: 200, .. })),
+            "{other:?}"
+        );
+        // No body is read from a connection that was refused.
+        let pushed = stream.push(fresh_connection().as_bytes());
+        assert!(pushed.outputs.is_empty());
+        assert_eq!(pushed.error, Some(StreamError::NotOpened));
+        assert_eq!(stream.error(), Some(&StreamError::NotOpened));
+    }
+    // Any other success status is no stream either.
+    let (_, result) = opened(&head(204, Some("text/event-stream"), Vec::new()));
+    assert!(matches!(
+        result,
+        Err(Error::BadResponse { status: 204, .. })
+    ));
+}
+
+#[test]
+fn a_refusal_of_the_epoch_is_the_error_of_the_table_hand_written_from_the_spec() {
+    let (stream, result) = opened(&head(
+        400,
+        Some("application/json"),
+        bytes("indexer-events.invalid-epoch.answer.json"),
+    ));
+    let Err(Error::Node(node)) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(node.status, 400);
+    assert_eq!(node.refusal.as_deref(), Some("bad_hex"));
+    assert_eq!(node.field.as_deref(), Some("epoch"));
+    assert!(!node.retriable);
+    assert_eq!(stream.error(), Some(&StreamError::NotOpened));
+    // The wait is the advice's own: the answer named none.
+    assert_eq!(stream.reconnect().delay_ms, DEFAULT_RETRY_MS);
+
+    // The recorded refusal of an unknown field reads the same way.
+    let (_, result) = opened(&head(
+        400,
+        Some("application/json"),
+        bytes("error-invalid-request.answer.json"),
+    ));
+    let Err(Error::Node(node)) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(node.refusal.as_deref(), Some("unknown_field"));
+}
+
+#[test]
+fn a_node_that_is_overloaded_is_retriable_and_its_wait_is_kept_hand_written_from_the_spec() {
+    let (stream, result) = opened(
+        &head(
+            503,
+            Some("application/json"),
+            bytes("indexer-events.unavailable.answer.json"),
+        )
+        .with_header("Retry-After", "12"),
+    );
+    let Err(Error::Node(node)) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(node.status, 503);
+    assert!(node.retriable);
+    assert_eq!(stream.reconnect().delay_ms, 12_000);
+    assert_eq!(stream.reconnect().cursor, *stream.cursor());
+}
+
+#[test]
+fn a_rate_limit_carries_its_wait_into_the_next_connection_hand_written_from_the_spec() {
+    // The wait is in the header only.
+    let (stream, result) = opened(
+        &head(
+            429,
+            Some("application/json"),
+            bytes("error-rate-limited-no-wait.answer.json"),
+        )
+        .with_header("Retry-After", "7"),
+    );
+    assert_eq!(
+        result,
+        Err(Error::RateLimited {
+            retry_after: Some(std::time::Duration::from_secs(7)),
+        })
+    );
+    assert_eq!(stream.reconnect().delay_ms, 7_000);
+
+    // The wait is in the recorded body.
+    let (stream, result) = opened(&head(
+        429,
+        Some("application/json"),
+        bytes("rate-limited.answer.json"),
+    ));
+    assert_eq!(
+        result,
+        Err(Error::RateLimited {
+            retry_after: Some(std::time::Duration::from_secs(60)),
+        })
+    );
+    assert_eq!(stream.reconnect().delay_ms, 60_000);
+
+    // A wait beyond the bound is shortened to it, and no wait leaves the default.
+    let (stream, _) = opened(
+        &head(
+            429,
+            Some("application/json"),
+            bytes("error-rate-limited-no-wait.answer.json"),
+        )
+        .with_header("Retry-After", "86400"),
+    );
+    assert_eq!(stream.reconnect().delay_ms, MAX_RETRY_MS);
+    let (stream, result) = opened(&head(
+        429,
+        Some("application/json"),
+        bytes("error-rate-limited-no-wait.answer.json"),
+    ));
+    assert_eq!(result, Err(Error::RateLimited { retry_after: None }));
+    assert_eq!(stream.reconnect().delay_ms, DEFAULT_RETRY_MS);
+}
+
+#[test]
+fn a_refused_connection_keeps_the_position_of_the_stream_hand_written_from_the_spec() {
+    let mut stream = indexer().event_stream(StreamCursor::resuming(5, Some(EPOCH)).unwrap());
+    let result = stream.open(&head(
+        429,
+        Some("application/json"),
+        bytes("rate-limited.answer.json"),
+    ));
+    assert!(result.is_err());
+    let next = stream.reconnect();
+    assert_eq!(next.cursor.last_id(), Some(5));
+    assert_eq!(next.cursor.epoch(), Some(EPOCH));
+    assert!(next.request.path_and_query().contains("after=5"));
 }

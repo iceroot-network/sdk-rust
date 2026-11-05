@@ -37,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::request::{Method, Request};
-use crate::v2::error::ChainMismatch;
+use crate::request::{Method, Request, Response};
+use crate::v2::error::{ChainMismatch, Error, from_answer};
 use crate::v2::routes::{ChainPin, address_shape};
 use crate::v2::scalar::Hash32;
 use crate::v2::types::{BlockIdentifier, NetworkIdentifier, TransactionIdentifier};
@@ -455,6 +455,10 @@ pub enum StreamError {
     /// A retained range that cannot be one.
     #[error("the retained range of the event log cannot be")]
     BadRange,
+    /// The response head was refused by [`EventStream::open`]: no event was read from this
+    /// connection.
+    #[error("the connection was refused and no event stream was opened")]
+    NotOpened,
 }
 
 impl From<SseError> for StreamError {
@@ -505,6 +509,14 @@ impl StreamCursor {
     pub fn epoch(&self) -> Option<&str> {
         self.epoch.as_deref()
     }
+}
+
+/// Whether a `Content-Type` value is `text/event-stream`, with or without parameters.
+fn event_stream_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
 fn epoch_ok(text: &str) -> bool {
@@ -651,6 +663,55 @@ impl EventStream {
     /// Where a new connection resumes: after the last event this connection delivered.
     pub fn cursor(&self) -> &StreamCursor {
         &self.cursor
+    }
+
+    /// Reads the head of the response to [`request`](EventStream::request) before any body
+    /// byte is pushed. The stream route answers like every route of the indexer: a refusal is a
+    /// JSON error answer of the table (`invalid_request` with the refusal `bad_hex` or
+    /// `bad_length` for `epoch`, `rate_limited`, `unavailable`, `internal_error`,
+    /// `method_not_allowed`), not a stream, and a success has the `Content-Type`
+    /// `text/event-stream` (a media type parameter such as `charset` is allowed). Call it with
+    /// the status and headers before the first [`push`](EventStream::push); the body of an error
+    /// answer is read here and never pushed.
+    ///
+    /// A `Retry-After` of the answer (or the `retry_after_seconds` of a rate limit) becomes the
+    /// delay of the next [`reconnect`](EventStream::reconnect), at most [`MAX_RETRY_MS`].
+    ///
+    /// # Errors
+    ///
+    /// The error the answer carries, as for any other route ([`Error::RateLimited`],
+    /// [`Error::Node`], [`Error::BadResponse`]); [`Error::BadResponse`] also for a status of 200
+    /// that is not an event stream or any other success status. After an error the stream reads
+    /// no body: [`push`](EventStream::push) reports [`StreamError::NotOpened`].
+    pub fn open(&mut self, response: &Response) -> Result<(), Error> {
+        let status = response.status();
+        let outcome = if status != 200 {
+            let error = from_answer(status, response.body(), response.header("Retry-After"));
+            let wait = match &error {
+                Error::RateLimited { retry_after } => retry_after.map(|wait| wait.as_secs()),
+                _ => response
+                    .header("Retry-After")
+                    .and_then(|text| text.trim().parse::<u64>().ok()),
+            };
+            if let Some(seconds) = wait {
+                self.cursor.retry_ms = Some(seconds.saturating_mul(1_000).min(MAX_RETRY_MS));
+            }
+            Err(error)
+        } else if response
+            .header("Content-Type")
+            .is_some_and(event_stream_type)
+        {
+            Ok(())
+        } else {
+            Err(Error::bad(
+                status,
+                "the answer is not an event stream (Content-Type text/event-stream)",
+            ))
+        };
+        if outcome.is_err() {
+            self.failed = Some(StreamError::NotOpened);
+        }
+        outcome
     }
 
     /// The error that stopped the stream, if one did.

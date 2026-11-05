@@ -4,6 +4,7 @@ use heartwood_crypto_id::errors::ConfigError;
 use heartwood_crypto_id::transactions::builders::BuildError;
 use heartwood_crypto_id::transactions::codec::DecodeError;
 use heartwood_crypto_id::transactions::types::BodyError;
+use heartwood_crypto_id::validation::names::{NameError, RulesError};
 use heartwood_primitives_id::errors::{AddressError, AmountError, AssetError};
 
 /// Why a path was refused.
@@ -66,11 +67,14 @@ pub enum ChainProblem {
     /// The network has no genesis hash yet, so nothing can be bound to it.
     #[error("the network has no genesis hash yet")]
     NoGenesis,
+    /// The network's name cannot be part of a ceremony id (1 to 255 ASCII bytes).
+    #[error("the network's name cannot be part of a ceremony id")]
+    CeremonyName,
 }
 
 impl ChainProblem {
     /// A stable string for the problem: `not-id-profile`, `no-prefix`, `prefix`, `coin-type`,
-    /// `chain-id`, `genesis-hash` or `no-genesis`.
+    /// `chain-id`, `genesis-hash`, `no-genesis` or `ceremony-name`.
     pub const fn as_str(&self) -> &'static str {
         match self {
             ChainProblem::NotIdProfile => "not-id-profile",
@@ -80,6 +84,7 @@ impl ChainProblem {
             ChainProblem::ChainId { .. } => "chain-id",
             ChainProblem::GenesisHash { .. } => "genesis-hash",
             ChainProblem::NoGenesis => "no-genesis",
+            ChainProblem::CeremonyName => "ceremony-name",
         }
     }
 }
@@ -134,6 +139,53 @@ pub enum BuildProblem {
         /// The members of the entries given.
         given: Vec<u8>,
     },
+    /// The genesis block admits only a multisig registration, a name registration and a
+    /// validator registration.
+    #[error("{operation} is not admitted in the genesis block")]
+    NotInGenesis {
+        /// The operation's type name.
+        operation: &'static str,
+    },
+    /// Every transaction of the genesis block pays no fee.
+    #[error("a transaction of the genesis block pays no fee")]
+    GenesisFee,
+    /// A name claim is the first transaction of the claimant: its nonce is 1.
+    #[error("a name claim is the claimant's first transaction (nonce 1)")]
+    ClaimNotFirst,
+    /// The authorization names another claimant than the account that sends the claim.
+    #[error("the authorization is for another claimant")]
+    ClaimantMismatch,
+    /// The authorization was made for another chain.
+    #[error("the authorization was made for another chain")]
+    ForeignAuthorization,
+    /// The holder and the claimant are the same account; a claim moves a name to a fresh one.
+    #[error("the holder and the claimant are the same account")]
+    SelfClaim,
+    /// The milestone does not set a value the builder reads.
+    #[error("the milestone does not set {0}")]
+    MilestoneUnset(&'static str),
+    /// The authorization holds no signature.
+    #[error("the authorization holds no signature")]
+    NoAuthorization,
+    /// A member signs the authorization twice, or a member is out of range.
+    #[error("the authorization names a member twice or one out of range")]
+    AuthorizationMembers,
+    /// The holder's nonce has moved on since the authorization was made.
+    #[error("the authorization is for nonce {signed_for}, the holder is at {current}")]
+    StaleAuthorization {
+        /// The holder's nonce the authorization is bound to.
+        signed_for: u64,
+        /// The holder's nonce now.
+        current: u64,
+    },
+    /// The authorization's expiry height has been reached.
+    #[error("the authorization expired at height {expiry}, the next block is {height}")]
+    AuthorizationExpired {
+        /// The height from which the authorization is void.
+        expiry: u32,
+        /// The height of the next block.
+        height: u64,
+    },
 }
 
 /// The errors of keys and accounts.
@@ -183,6 +235,12 @@ pub enum Error {
     /// A transaction could not be put together.
     #[error("transaction: {0}")]
     Problem(#[from] BuildProblem),
+    /// A name breaks the syntax or a rule of the list: the code is [`NameError::code`].
+    #[error("the name was refused: {0}")]
+    Name(#[from] NameError),
+    /// This release has no name list of that version.
+    #[error("the name list is not available: {0}")]
+    NameList(#[from] RulesError),
     /// Heartwood Core's builder refused the transaction; the code of the refusal is
     /// [`heartwood_crypto_id::transactions::builders::BuildError::code`].
     #[error("the transaction was refused: {0}")]

@@ -30,10 +30,16 @@ use iceroot_sdk_core::amount::Amount;
 
 use crate::address::IdAddress;
 use crate::amount::{from_wire, to_wire};
+use crate::ceremony::IdCeremony;
 use crate::chain::IdChain;
 use crate::error::{BuildProblem, Error, FeeProblem};
 use crate::fee::FeeSchedule;
 use crate::key::{MlDsaKey, hex};
+use crate::names::NameRules;
+
+mod names_validators;
+
+pub use self::names_validators::ValidatorKey;
 
 /// The bytes of a witness entry besides the signature and the key: the scheme, the member, the
 /// key length and the signature length.
@@ -71,7 +77,9 @@ pub enum Fee {
 pub struct IdBuilder {
     scope: SigningScope,
     rules: TxRules,
-    fees: FeeSchedule,
+    /// `None` for a transaction of the genesis block, which pays no fee.
+    fees: Option<FeeSchedule>,
+    names: NameRules,
     sender: IdAddress,
     nonce: u64,
     memo: Memo,
@@ -99,7 +107,8 @@ impl IdBuilder {
         Ok(IdBuilder {
             scope: chain.signing_scope()?,
             rules: TxRules::default(),
-            fees,
+            fees: Some(fees),
+            names: NameRules::first()?,
             sender,
             nonce,
             memo: Memo::default(),
@@ -108,12 +117,56 @@ impl IdBuilder {
         })
     }
 
+    /// A builder for a transaction of the genesis block of `ceremony`: `sender` registers a
+    /// validator, a name or a multisig account with `nonce` (1 for an account's first
+    /// transaction). Every signature and proof is bound to the ceremony id in place of the
+    /// genesis hash, the fee is 0 and no other operation is admitted
+    /// ([`BuildProblem::NotInGenesis`]). The substring rule for `iceroot` and `heartwood` is
+    /// lifted for names.
+    pub fn for_ceremony(
+        ceremony: &IdCeremony,
+        sender: IdAddress,
+        nonce: u64,
+    ) -> Result<IdBuilder, Error> {
+        if nonce == 0 {
+            return Err(BuildProblem::NonceZero.into());
+        }
+        Ok(IdBuilder {
+            scope: ceremony.signing_scope(),
+            rules: TxRules::default().for_genesis(),
+            fees: None,
+            names: NameRules::first()?,
+            sender,
+            nonce,
+            memo: Memo::default(),
+            fee: Fee::Floor,
+            signers: vec![0],
+        })
+    }
+
+    /// Whether this builder makes transactions of the genesis block (it has no fee schedule).
+    fn in_genesis(&self) -> bool {
+        self.fees.is_none()
+    }
+
+    /// The same builder with the name rules `names`, the list version in force at the next
+    /// block's height ([`NameRules::from_params`]). A builder starts with version 1, the fresh
+    /// genesis's; a name registration is judged by the rules before it is built.
+    pub fn with_name_rules(mut self, names: NameRules) -> IdBuilder {
+        self.names = names;
+        self
+    }
+
     /// The same builder with the rules `rules`, the milestone values in force at the next
     /// block's height. The members that will sign are checked against the new rules
     /// ([`BuildProblem::Signers`]).
     pub fn with_rules(mut self, rules: TxRules) -> Result<IdBuilder, Error> {
         check_signers(&self.signers, self.nonce, &rules)?;
-        self.rules = rules;
+        self.rules = if self.in_genesis() {
+            rules.for_genesis()
+        } else {
+            rules
+        };
         Ok(self)
     }
 
@@ -235,7 +288,16 @@ impl IdBuilder {
         let sized = make(&self.heartwood(0)?)?;
         let (length, signatures) = self.signed_size(&sized)?;
         let kind = sized.operation.kind();
-        let floor = self.fees.floor(kind, length, signatures)?;
+        let floor = match &self.fees {
+            Some(fees) => fees.floor(kind, length, signatures)?,
+            None if kind.allowed_in_genesis() => 0,
+            None => {
+                return Err(BuildProblem::NotInGenesis {
+                    operation: kind.name(),
+                }
+                .into());
+            }
+        };
         let fee = match self.fee {
             Fee::Floor => floor,
             Fee::Exact(amount) if amount.base_units() >= floor => amount.base_units(),
@@ -248,6 +310,9 @@ impl IdBuilder {
             }
             Fee::Unchecked(amount) => amount.base_units(),
         };
+        if self.in_genesis() && fee != 0 {
+            return Err(BuildProblem::GenesisFee.into());
+        }
         let unsigned = make(&self.heartwood(fee)?)?;
         let id = unsigned.id().map_err(BuildError::Refused)?;
         Ok(IdDraft {

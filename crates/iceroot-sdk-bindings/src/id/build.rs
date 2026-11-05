@@ -27,7 +27,10 @@ use serde_json::{Map, Value, json};
 
 use super::chain::{Ceremony, FeeScheduleHandle, IdChainHandle};
 use super::keys::IdKey;
-use super::{hex_decode, hex_encode, parse_address, parse_public_key};
+use super::{
+    amount_member, decimal, decimal_u64, hex_decode, hex_encode, only, parse_address,
+    parse_public_key,
+};
 use crate::error::{BindingError, Result};
 use crate::json;
 
@@ -71,6 +74,7 @@ fn signature(text: &str) -> Result<AnySignature> {
 
 fn proven_of(text: &str) -> Result<ProvenKey> {
     let object = json::parse_object(text, "the key with its proof")?;
+    only(&object, &["publicKey", "proof"], "the key with its proof")?;
     Ok(ProvenKey {
         key: parse_public_key(json::string(&object, "publicKey")?)?,
         proof: signature(json::string(&object, "proof")?)?,
@@ -97,6 +101,11 @@ fn witness_json(witness: &Witness) -> Value {
 
 fn witness_of(value: &Value) -> Result<Witness> {
     let object = json::object(value, "a witness entry")?;
+    only(
+        object,
+        &["member", "publicKey", "signature"],
+        "a witness entry",
+    )?;
     let public_key = json::optional_string(object, "publicKey")?
         .map(parse_public_key)
         .transpose()?;
@@ -114,6 +123,7 @@ fn entry_json(entry: &AuthorizationEntry) -> Value {
 
 fn entry_of(value: &Value) -> Result<AuthorizationEntry> {
     let object = json::object(value, "an authorization entry")?;
+    only(object, &["member", "signature"], "an authorization entry")?;
     Ok(AuthorizationEntry {
         member: member_of(object)?,
         signature: signature(json::string(object, "signature")?)?,
@@ -126,16 +136,24 @@ fn entry_of(value: &Value) -> Result<AuthorizationEntry> {
 fn fee_of(value: &Value) -> Result<Fee> {
     let object = json::object(value, "the fee")?;
     match json::string(object, "kind")? {
-        "floor" => Ok(Fee::Floor),
-        "exact" => Ok(Fee::Exact(json::amount(object, "amount")?)),
-        "unchecked" => Ok(Fee::Unchecked(json::amount(object, "amount")?)),
+        "floor" => {
+            only(object, &["kind"], "the fee")?;
+            Ok(Fee::Floor)
+        }
+        "exact" => {
+            only(object, &["kind", "amount"], "the fee")?;
+            Ok(Fee::Exact(amount_member(object, "amount")?))
+        }
+        "unchecked" => {
+            only(object, &["kind", "amount"], "the fee")?;
+            Ok(Fee::Unchecked(amount_member(object, "amount")?))
+        }
         other => Err(BindingError::argument(format!("no fee kind is {other:?}"))),
     }
 }
 
 fn nonce_of(text: &str) -> Result<u64> {
-    u64::try_from(json::decimal(&Value::String(text.to_owned()), "the nonce")?)
-        .map_err(|_| BindingError::argument("the nonce is out of range"))
+    decimal_u64(&Value::String(text.to_owned()), "the nonce")
 }
 
 /// The builder of the transactions of one account at one nonce.
@@ -188,6 +206,11 @@ impl Builder {
             return Ok(Builder { inner, hrp });
         }
         let options = json::parse_object(options, "the options")?;
+        only(
+            &options,
+            &["memo", "fee", "signers", "nameListVersion"],
+            "the options",
+        )?;
         if let Some(version) = json::optional(&options, "nameListVersion") {
             let version = version
                 .as_u64()
@@ -246,9 +269,10 @@ impl Builder {
             .iter()
             .map(|line| {
                 let line = json::object(line, "an output")?;
+                only(line, &["address", "amount"], "an output")?;
                 Ok((
                     parse_address(self.hrp, json::string(line, "address")?)?,
-                    json::amount(line, "amount")?,
+                    amount_member(line, "amount")?,
                 ))
             })
             .collect::<Result<Vec<(IdAddress, Amount)>>>()?;
@@ -257,7 +281,7 @@ impl Builder {
 
     /// `BURN` of `amount` (a decimal string) of ROOT.
     pub fn burn(&self, amount: &str) -> Result<Draft> {
-        let units = json::decimal(&Value::String(amount.to_owned()), "the amount")?;
+        let units = decimal(&Value::String(amount.to_owned()), "the amount")?;
         Ok(self.draft(self.inner.burn(Amount::from_base_units(units))?))
     }
 
@@ -274,6 +298,7 @@ impl Builder {
             .iter()
             .map(|entry| {
                 let entry = json::object(entry, "a vote entry")?;
+                only(entry, &["validator", "basisPoints"], "a vote entry")?;
                 let basis_points = u16::try_from(json::unsigned(entry, "basisPoints", 10_000)?)
                     .map_err(|_| BindingError::argument("basisPoints is out of range"))?;
                 Ok((json::string(entry, "validator")?.to_owned(), basis_points))
@@ -340,11 +365,7 @@ impl Builder {
         holder_nonce_now: &str,
         next_height: &str,
     ) -> Result<Draft> {
-        let height = u64::try_from(json::decimal(
-            &Value::String(next_height.to_owned()),
-            "the height",
-        )?)
-        .map_err(|_| BindingError::argument("the height is out of range"))?;
+        let height = decimal_u64(&Value::String(next_height.to_owned()), "the height")?;
         Ok(self.draft(self.inner.name_claim(
             &authorization.inner,
             nonce_of(holder_nonce_now)?,
@@ -630,11 +651,7 @@ impl Authorization {
     /// Whether the authorization still holds: the holder's nonce is the one it is bound to and
     /// the next block's height is below the expiry (both decimal strings from the node).
     pub fn check_current(&self, holder_nonce_now: &str, next_height: &str) -> Result<()> {
-        let height = u64::try_from(json::decimal(
-            &Value::String(next_height.to_owned()),
-            "the height",
-        )?)
-        .map_err(|_| BindingError::argument("the height is out of range"))?;
+        let height = decimal_u64(&Value::String(next_height.to_owned()), "the height")?;
         Ok(self
             .inner
             .check_current(nonce_of(holder_nonce_now)?, height)?)

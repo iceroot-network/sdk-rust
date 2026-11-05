@@ -1,8 +1,7 @@
 //! The bindings of the IceRoot chain's formats against the stored vectors: the transactions the
 //! builders make from a record's fields and its stored witness entries (class I02), their signing
 //! payloads and the name-transfer message (I03), addresses (I01), names (I07), fee floors (I09),
-//! ceremony ids (I10) and amounts (I14). Every call goes through the JSON surface the WebAssembly
-//! module exposes.
+//! ceremony ids (I10) and amounts (I14). Every call goes through the JSON surface the hosts wrap.
 
 // Tests may panic on a broken vector or fixture: that is how they fail.
 #![allow(

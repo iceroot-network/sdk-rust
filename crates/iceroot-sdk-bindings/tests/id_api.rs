@@ -493,3 +493,53 @@ fn the_nonce_and_the_floor_of_the_next_transaction() {
         "InvalidArgument"
     );
 }
+
+#[test]
+fn a_later_read_of_the_configuration_replaces_the_fee_values_in_force() {
+    // The first read states no fee values; a later read (after a milestone) does.
+    let mut session = session();
+    assert_eq!(
+        session.fee_schedule().err().unwrap().code(),
+        "FeeUnavailable"
+    );
+    session
+        .accept_configuration(
+            200,
+            "",
+            fixture("network-configuration.full-milestone.answer.json").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        session
+            .fee_schedule()
+            .unwrap()
+            .floor("transfer", 5426, 1)
+            .unwrap(),
+        "40562500000000000"
+    );
+    // A later read of another chain is refused all the same, and changes nothing.
+    let error = session
+        .accept_configuration(
+            200,
+            "",
+            fixture("network-configuration.other-genesis.answer.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "WrongChain");
+    assert!(session.fee_schedule().is_ok());
+}
+
+#[test]
+fn a_misspelt_argument_is_an_error_and_not_a_request_without_it() {
+    let session = session();
+    for (operation, args) in [
+        ("accountDetails", r#"{"address":"x","include_keys":true}"#),
+        ("block", r#"{"includeraw":true}"#),
+        ("mempool", r#"{"page":{"offset":0,"limit":10,"size":1}}"#),
+        ("block", r#"{"block":{"height":1}}"#),
+        ("networkStatus", r#"{"x":1}"#),
+    ] {
+        let error = session.prepare(operation, args).err().unwrap();
+        assert_eq!(error.code(), "InvalidArgument", "{operation} {args}");
+    }
+}

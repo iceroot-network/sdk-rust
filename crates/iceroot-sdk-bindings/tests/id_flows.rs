@@ -518,6 +518,17 @@ fn the_fee_is_the_floor_unless_chosen_and_never_below_it() {
         summary(&builder(&alice, "1", unchecked).transfer(&outputs).unwrap())["fee"],
         "1"
     );
+    // An option that is misspelt is refused, not ignored.
+    let error = Builder::new(
+        &chain(),
+        &FeeScheduleHandle::first_milestone(),
+        &address(&alice),
+        "1",
+        r#"{"signer":[0]}"#,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.code(), "InvalidArgument");
     // Nonce 0 belongs to the genesis issuance.
     let error = Builder::new(
         &chain(),
@@ -604,5 +615,90 @@ fn an_argument_of_the_wrong_shape_is_an_invalid_argument() {
         .unwrap()
         .code(),
         "InvalidAddress"
+    );
+}
+
+#[test]
+fn text_that_is_not_canonical_is_refused_not_read_loosely() {
+    let alice = key("canonical");
+    let build = builder(&alice, "1", "");
+    // Hexadecimal digits only: a sign inside a pair is no digit.
+    assert_eq!(
+        iceroot_sdk_bindings::id::hex_decode("+1+2", "x")
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+    assert_eq!(
+        iceroot_sdk_bindings::id::hex_decode("0aFf", "x").unwrap(),
+        [10, 255]
+    );
+    // The base-unit text has no leading zero, for amounts, nonces and heights alike.
+    for amount in ["0100", "00", "+5", "1.0", " 1"] {
+        assert_eq!(
+            build.burn(amount).err().unwrap().code(),
+            "InvalidArgument",
+            "{amount}"
+        );
+    }
+    for nonce in ["001", "01", "+1"] {
+        let error = Builder::new(
+            &chain(),
+            &FeeScheduleHandle::first_milestone(),
+            &address(&alice),
+            nonce,
+            "",
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code(), "InvalidArgument", "{nonce}");
+    }
+    assert_eq!(
+        chain()
+            .check_identity("027668", GENESIS)
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+    // An asset id is lower-case hexadecimal.
+    let upper = "AB".repeat(32);
+    assert_eq!(
+        iceroot_sdk_bindings::id::chain::check_asset_id(&upper)
+            .unwrap_err()
+            .code(),
+        "InvalidAsset"
+    );
+}
+
+#[test]
+fn a_member_that_is_not_read_is_an_error() {
+    let alice = key("strict");
+    let outputs = json!([{ "address": address(&alice), "amount": "1", "memo": "x" }]).to_string();
+    assert_eq!(
+        builder(&alice, "1", "")
+            .transfer(&outputs)
+            .err()
+            .unwrap()
+            .code(),
+        "InvalidArgument"
+    );
+    let floor_with_amount = r#"{"fee":{"kind":"floor","amount":"5"}}"#;
+    assert_eq!(
+        Builder::new(
+            &chain(),
+            &FeeScheduleHandle::first_milestone(),
+            &address(&alice),
+            "1",
+            floor_with_amount,
+        )
+        .err()
+        .unwrap()
+        .code(),
+        "InvalidArgument"
+    );
+    let schedule = r#"{"minFee":"1","witnessAllowance":3000,"addons":{}}"#;
+    assert_eq!(
+        FeeScheduleHandle::from_json(schedule).err().unwrap().code(),
+        "InvalidArgument"
     );
 }

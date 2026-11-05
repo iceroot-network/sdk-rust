@@ -51,7 +51,7 @@ use serde_json::{Map, Value, json};
 
 use super::build::kind_from_text;
 use super::chain::FeeScheduleHandle;
-use super::hex_decode;
+use super::{decimal_u64, hex_decode, only};
 use crate::api::{request_json, response};
 use crate::error::{BindingError, Result};
 use crate::json;
@@ -253,12 +253,20 @@ impl Session {
             State::Unchecked(unchecked) => unchecked.configuration().decode(response)?,
             State::Checked { api, .. } => api.configuration().decode(response)?,
         };
-        if let State::Unchecked(unchecked) = &self.state {
-            let api = unchecked.accept(&configuration)?;
-            self.state = State::Checked {
-                api,
-                configuration: Box::new(configuration.clone()),
-            };
+        match &mut self.state {
+            State::Unchecked(unchecked) => {
+                let api = unchecked.accept(&configuration)?;
+                self.state = State::Checked {
+                    api,
+                    configuration: Box::new(configuration.clone()),
+                };
+            }
+            // A later read, held to the pin like the first: the fee values it states are the
+            // ones in force now.
+            State::Checked {
+                configuration: held,
+                ..
+            } => **held = configuration.clone(),
         }
         serde_json::to_string(&configuration)
             .map_err(|error| BindingError::argument(error.to_string()))
@@ -302,6 +310,7 @@ impl Session {
             return Err(unchecked());
         };
         let args = json::parse_object(args, "the arguments")?;
+        only(&args, arguments(operation)?, "the arguments")?;
         let page = || paging(&args);
         let include_raw = flag(&args, "includeRaw")?;
         let include_keys = flag(&args, "includeKeys")?;
@@ -314,6 +323,7 @@ impl Session {
             "block" => erase(api.block(partial_block(&args)?, include_raw)),
             "blockTransaction" => {
                 let block = json::object(json::member(&args, "block")?, "block")?;
+                only(block, &["index", "hash"], "block")?;
                 let identifier = BlockIdentifier {
                     index: height(json::member(block, "index")?)?,
                     hash: hash(json::string(block, "hash")?)?,
@@ -350,6 +360,32 @@ impl Session {
             }
         })
     }
+}
+
+/// The members each operation reads.
+fn arguments(operation: &str) -> Result<&'static [&'static str]> {
+    Ok(match operation {
+        "networkStatus" | "networkOptions" | "networkConfiguration" => &[],
+        "networkFees" => &["estimates"],
+        "block" => &["block", "includeRaw"],
+        "blockTransaction" => &["block", "transaction", "includeRaw"],
+        "mempool" | "assetList" => &["page"],
+        "mempoolTransaction" => &["transaction", "includeRaw"],
+        "accountBalance" | "accountAllBalances" => &["address", "block", "currencies"],
+        "accountDetails" => &["address", "includeKeys"],
+        "submit" => &["transactions"],
+        "validatorList" => &["statuses", "page", "includeKeys"],
+        "validator" => &["name", "address", "includeKeys"],
+        "validatorVoters" => &["name", "address", "page"],
+        "roundValidators" => &["round"],
+        "name" => &["name"],
+        "asset" => &["assetId"],
+        other => {
+            return Err(BindingError::argument(format!(
+                "no node API operation is named {other:?}"
+            )));
+        }
+    })
 }
 
 fn unchecked() -> BindingError {
@@ -411,8 +447,7 @@ fn flag(args: &Map<String, Value>, key: &str) -> Result<bool> {
 fn height(value: &Value) -> Result<u64> {
     match value.as_u64() {
         Some(height) => Ok(height),
-        None => u64::try_from(json::decimal(value, "a height")?)
-            .map_err(|_| BindingError::argument("a height is out of range")),
+        None => decimal_u64(value, "a height"),
     }
 }
 
@@ -425,6 +460,7 @@ fn paging(args: &Map<String, Value>) -> Result<Paging> {
         return Ok(Paging::first());
     };
     let page = json::object(page, "page")?;
+    only(page, &["offset", "limit"], "page")?;
     let number = |key: &str| {
         u32::try_from(json::unsigned(page, key, u64::from(u32::MAX))?)
             .map_err(|_| BindingError::argument(format!("{key} is out of range")))
@@ -437,6 +473,7 @@ fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {
         return Ok(PartialBlockIdentifier::default());
     };
     let block = json::object(block, "block")?;
+    only(block, &["index", "hash"], "block")?;
     Ok(PartialBlockIdentifier {
         index: json::optional(block, "index").map(height).transpose()?,
         hash: json::optional_string(block, "hash")?
@@ -492,6 +529,11 @@ fn estimates(args: &Map<String, Value>) -> Result<Vec<FeeQuery>> {
         .iter()
         .map(|estimate| {
             let estimate = json::object(estimate, "an estimate")?;
+            only(
+                estimate,
+                &["operation", "size", "signatures"],
+                "an estimate",
+            )?;
             Ok(FeeQuery {
                 operation: json::string(estimate, "operation")?.to_owned(),
                 size: json::unsigned(estimate, "size", u64::MAX)?,

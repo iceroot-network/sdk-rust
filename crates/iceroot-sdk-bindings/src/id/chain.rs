@@ -9,7 +9,9 @@ use iceroot_sdk_id::wire::{OperationKind, addon_key};
 use iceroot_sdk_id::{FeeSchedule, IdAddress, IdCeremony, IdChain, NameRules, amount, relay};
 use serde_json::{Map, Value, json};
 
-use super::{hex_decode, hex_encode, parse_address, parse_hrp, parse_public_key};
+use super::{
+    decimal, decimal_u64, hex_decode, hex_encode, only, parse_address, parse_hrp, parse_public_key,
+};
 use crate::error::{BindingError, Result};
 use crate::json;
 
@@ -71,10 +73,7 @@ impl IdChainHandle {
     /// Whether a node that reports `chain_id` (a decimal string) and `genesis_hash` (64 hex
     /// digits) serves this chain; otherwise `ChainMismatch`.
     pub fn check_identity(&self, chain_id: &str, genesis_hash: &str) -> Result<()> {
-        let chain_id = json::decimal(&Value::String(chain_id.to_owned()), "the chain id")
-            .ok()
-            .and_then(|id| u64::try_from(id).ok())
-            .ok_or_else(|| BindingError::argument("the chain id is not a decimal integer"))?;
+        let chain_id = decimal_u64(&Value::String(chain_id.to_owned()), "the chain id")?;
         let hash: [u8; 32] = hex_decode(genesis_hash, "the genesis hash")?
             .try_into()
             .map_err(|_| BindingError::argument("the genesis hash is not 32 bytes"))?;
@@ -186,10 +185,7 @@ impl Ceremony {
         epoch_seconds: u32,
         nonce: &str,
     ) -> Result<Ceremony> {
-        let chain_id = json::decimal(&Value::String(chain_id.to_owned()), "the chain id")
-            .ok()
-            .and_then(|id| u64::try_from(id).ok())
-            .ok_or_else(|| BindingError::argument("the chain id is not a decimal integer"))?;
+        let chain_id = decimal_u64(&Value::String(chain_id.to_owned()), "the chain id")?;
         let hrp = parse_hrp(hrp)?;
         Ok(Ceremony {
             ceremony: IdCeremony::derive(
@@ -253,9 +249,17 @@ impl FeeScheduleHandle {
     /// the base rate a decimal string.
     pub fn from_json(text: &str) -> Result<FeeScheduleHandle> {
         let object = json::parse_object(text, "the fee schedule")?;
-        let min_fee = json::decimal(json::member(&object, "minFee")?, "minFee")?;
-        let allowance = json::decimal_u64(&object, "witnessAllowance")
-            .or_else(|_| json::unsigned(&object, "witnessAllowance", u64::MAX))?;
+        only(
+            &object,
+            &["minFee", "witnessAllowance", "addonBytes"],
+            "the fee schedule",
+        )?;
+        let min_fee = decimal(json::member(&object, "minFee")?, "minFee")?;
+        let allowance = json::member(&object, "witnessAllowance")?;
+        let allowance = match allowance.as_u64() {
+            Some(allowance) => allowance,
+            None => decimal_u64(allowance, "witnessAllowance")?,
+        };
         let mut schedule =
             FeeSchedule::new(min_fee, allowance).map_err(iceroot_sdk_id::Error::from)?;
         if let Some(addon) = json::optional(&object, "addonBytes") {

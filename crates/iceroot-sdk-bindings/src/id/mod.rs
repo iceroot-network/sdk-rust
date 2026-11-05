@@ -1,7 +1,8 @@
 //! The IceRoot chain's own formats: ML-DSA-65 keys, Bech32m addresses, ROOT amounts, the builders
 //! of its transactions and the client of its node API (version 2).
 //!
-//! The same rules as the rest of the bindings hold:
+//! The same rules as the rest of the bindings hold. The hosts (the WebAssembly module, the native
+//! plugin) wrap these functions and types:
 //!
 //! - Secret keys stay in the binding. [`keys::IdKey`] holds an ML-DSA-65 key made from a recovery
 //!   phrase or a 32-byte seed; a host receives public keys, addresses and signatures only, signs
@@ -13,6 +14,9 @@
 //!   integers are numbers.
 //! - Nothing here does I/O. The node API's requests are built and its answers decoded
 //!   ([`api`]); the host sends them.
+//! - Arguments are strict: a member a function does not read is an error, not a value left out
+//!   without notice. Amounts, nonces, heights and chain ids are decimal strings with no sign and no
+//!   leading zero (the base-unit text of the wire), and bytes are hexadecimal digits only.
 //!
 //! | Module | What |
 //! |---|---|
@@ -29,11 +33,52 @@ pub mod chain;
 pub mod error;
 pub mod keys;
 
+use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_id::wire::{AnyPublicKey, SchemeId};
 use iceroot_sdk_id::{IdAddress, MlDsaKey};
 
+use serde_json::{Map, Value};
+
 use crate::error::{BindingError, Result};
+use crate::json;
+
+/// The number in the base-unit text of the wire, which `value` must be: ASCII digits only, no
+/// sign, no leading zero, at most 2^128 - 1. A JavaScript number is not accepted, since it could
+/// not hold every value.
+pub fn decimal(value: &Value, what: &str) -> Result<u128> {
+    value
+        .as_str()
+        .and_then(|text| iceroot_sdk_id::amount::parse_base_units(text).ok())
+        .map(iceroot_sdk::Amount::base_units)
+        .ok_or_else(|| {
+            BindingError::argument(format!(
+                "{what} is not a decimal integer without a sign or a leading zero"
+            ))
+        })
+}
+
+/// As [`decimal`], at most 2^64 - 1.
+pub fn decimal_u64(value: &Value, what: &str) -> Result<u64> {
+    u64::try_from(decimal(value, what)?)
+        .map_err(|_| BindingError::argument(format!("{what} is out of range")))
+}
+
+/// The amount member `key` of `object`, in the base-unit text of the wire.
+pub fn amount_member(object: &Map<String, Value>, key: &str) -> Result<Amount> {
+    decimal(json::member(object, key)?, key).map(Amount::from_base_units)
+}
+
+/// Refuses a member of `object` that is not in `allowed`: a misspelt name is an error, not a
+/// value that is silently left out.
+pub fn only(object: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<()> {
+    match object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(unknown) => Err(BindingError::argument(format!(
+            "{what} has no member named {unknown:?}"
+        ))),
+        None => Ok(()),
+    }
+}
 
 /// The lower-case hexadecimal text of `bytes`.
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -44,7 +89,7 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 /// `what` in the error.
 pub fn hex_decode(text: &str, what: &str) -> Result<Vec<u8>> {
     let bad = || BindingError::argument(format!("{what} is not hexadecimal text"));
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(bad());
     }
     text.as_bytes()

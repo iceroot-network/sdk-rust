@@ -40,7 +40,8 @@ impl From<Error> for BindingError {
                 json!({ "problem": match problem {
                     iceroot_sdk_id::error::PathProblem::Shape => "shape",
                     iceroot_sdk_id::error::PathProblem::Step => "step",
-                    _ => "not-hardened",
+                    iceroot_sdk_id::error::PathProblem::NotHardened => "not-hardened",
+                    _ => "other",
                 } }),
             ),
             Error::Core(core) => BindingError::from(core),

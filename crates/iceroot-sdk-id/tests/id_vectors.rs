@@ -57,12 +57,14 @@ fn the_manifest_and_every_copied_file_agree() {
         );
         present.insert(name.clone());
     }
-    for (class, _) in COPIED {
-        assert!(
-            present.contains(&format!("{class}.jsonl")),
-            "{class} is copied"
-        );
-    }
+    // Exactly the classes this crate replays (and the README, which the manifest lists) are
+    // copied, no more and no fewer.
+    let mut copied: BTreeSet<String> = COPIED
+        .iter()
+        .map(|(class, _)| format!("{class}.jsonl"))
+        .collect();
+    copied.insert("README.md".to_owned());
+    assert_eq!(present, copied);
     // Every class file in the directory is one the manifest lists.
     for entry in std::fs::read_dir(&dir).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
@@ -93,7 +95,7 @@ fn the_record_counts_match_the_manifest() {
 #[test]
 fn the_copy_is_listed_in_the_directory_manifest() {
     // `vectors/heartwood/MANIFEST.sha256` lists every file of the directory, the ID copy
-    // included (the S1 runners check that it lists exactly the files present).
+    // included (the directory's runners check that it lists exactly the files present).
     let root = vectors_dir().join("..");
     let sums = std::fs::read_to_string(root.join("MANIFEST.sha256")).unwrap();
     let mut checked = 0;

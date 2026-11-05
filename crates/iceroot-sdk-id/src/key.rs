@@ -4,6 +4,7 @@ use std::fmt;
 
 use heartwood_crypto_id::transactions::codec::{TransactionId, Witness};
 use heartwood_crypto_id::transactions::signer::sign_entry;
+use heartwood_primitives_id::errors::SigError;
 use heartwood_primitives_id::keyid::node_id;
 use heartwood_primitives_id::signing::{self, AnySecretKey, SigningMessage, SigningScope};
 use heartwood_primitives_id::{Address, AnyPublicKey, AnySignature, KeyId, MlDsaSeed};
@@ -17,8 +18,7 @@ pub const SEED_LEN: usize = 32;
 /// An ML-DSA-65 key: its 32-byte seed, wiped when the key is dropped, and the public key made
 /// from it.
 ///
-/// A key signs; nothing hands the seed out except [`MlDsaKey::seed`], which exists for the
-/// keystore and for nothing else. `Debug` shows the public key only.
+/// A key signs; nothing hands the seed out. `Debug` shows the key id only.
 pub struct MlDsaKey {
     seed: Zeroizing<[u8; SEED_LEN]>,
     public_key: AnyPublicKey,
@@ -70,15 +70,10 @@ impl MlDsaKey {
         Address::from_public_key(&self.public_key)
     }
 
-    /// The seed, as the payload of a keystore of the kind `ml-dsa-65-seed`. As secret as the key.
-    pub fn seed(&self) -> Zeroizing<[u8; SEED_LEN]> {
-        self.seed.clone()
-    }
-
     /// A signature of `message` by this key: hedged, and checked by the verifier before it is
     /// returned.
     pub fn sign(&self, message: &SigningMessage) -> Result<AnySignature, Error> {
-        signing::sign(&self.secret(), message).map_err(|_| Error::Signing)
+        signing::sign(&self.secret(), message).map_err(signing_error)
     }
 
     /// The witness entry of `member` for the transaction `id` under `scope`, made by Heartwood
@@ -91,7 +86,7 @@ impl MlDsaKey {
         carry_key: bool,
         scope: &SigningScope,
     ) -> Result<Witness, Error> {
-        sign_entry(id, member, &self.secret(), carry_key, scope).map_err(|_| Error::Signing)
+        sign_entry(id, member, &self.secret(), carry_key, scope).map_err(signing_error)
     }
 
     /// A short-lived secret key for one signature, given its public key so that signing does not
@@ -111,10 +106,24 @@ fn signing_seed(seed: &[u8; SEED_LEN], known: Option<AnyPublicKey>) -> MlDsaSeed
     }
 }
 
+/// A failure of Heartwood's signer: no randomness is its own error, because a caller may retry;
+/// every other failure (including a signature the signer's own check discarded) is `Signing`.
+fn signing_error(error: SigError) -> Error {
+    match error {
+        SigError::Randomness => Error::Randomness,
+        _ => Error::Signing,
+    }
+}
+
+/// The lower-case hexadecimal text of `bytes`.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 impl fmt::Debug for MlDsaKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MlDsaKey")
-            .field("key_id", &self.key_id())
+            .field("key_id", &hex(&self.key_id().0))
             .finish_non_exhaustive()
     }
 }

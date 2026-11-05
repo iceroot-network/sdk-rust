@@ -14,7 +14,8 @@ use crate::key::MlDsaKey;
 /// An account of the network's own chain: an ML-DSA-65 key made from a recovery phrase at
 /// `m/44'/coin'/account'/0'/index'`, with the profile's coin type.
 ///
-/// The key is wiped when the account is dropped. `Debug` shows the address and the path.
+/// The key is wiped when the account is dropped. `Debug` shows the address bytes (in hex, as no
+/// prefix is known) and the path.
 pub struct IdAccount {
     key: MlDsaKey,
     path: DerivationPath,
@@ -40,9 +41,19 @@ impl IdAccount {
             }
         }
         let path = DerivationPath::new(profile.coin_type(), options.account, options.index)?;
-        let seed = phrase.seed(options.passphrase)?;
+        IdAccount::from_phrase_at(phrase, &path, options.passphrase)
+    }
+
+    /// The account at `path` of `phrase` and the BIP39 passphrase `passphrase` (empty for none),
+    /// whatever the coin type of the path.
+    pub fn from_phrase_at(
+        phrase: &Mnemonic,
+        path: &DerivationPath,
+        passphrase: &str,
+    ) -> Result<IdAccount, Error> {
+        let seed = phrase.seed(passphrase)?;
         let key = MlDsaKey::from_seed(derive::seed_at(&seed, &path.steps())?);
-        Ok(IdAccount { key, path })
+        Ok(IdAccount { key, path: *path })
     }
 
     /// The account's key.
@@ -69,7 +80,7 @@ impl IdAccount {
 impl fmt::Debug for IdAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdAccount")
-            .field("address", &self.address().to_text(Hrp::Tice))
+            .field("address_bytes", &crate::key::hex(self.address().as_bytes()))
             .field("path", &self.path.to_string())
             .finish_non_exhaustive()
     }

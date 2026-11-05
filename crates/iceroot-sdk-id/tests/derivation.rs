@@ -13,17 +13,17 @@
 
 mod common;
 
+use iceroot_sdk_core::derivation::DerivationPath;
 use iceroot_sdk_core::phrase::Mnemonic;
 use iceroot_sdk_core::profile::{DevnetOptions, IdDevnetOptions, Profile};
 use iceroot_sdk_core::{AccountOptions, Error as CoreError};
 use iceroot_sdk_id::derive::{HARDENED, parse_path, seed_at, seed_at_bytes};
 use iceroot_sdk_id::error::PathProblem;
-use iceroot_sdk_id::{Error, IdAccount};
+use iceroot_sdk_id::{Error, IdAccount, MlDsaKey};
 
 use common::{fixture, text, vectors_dir};
 
-// The vectors W0 to W2 of the post-quantum architecture's wallet derivation, as `derive.py`
-// states them: the all-zero entropy phrase with the empty passphrase.
+// The published vectors W0 to W2 of the wallet derivation, as the reference states them: the all-zero entropy phrase with the empty passphrase.
 const W0_SEED: &str = "408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf70\
                        5489c6fc77dbd4e3dc1dd8cc6bc9f043db8ada1e243c4a0eafb290d399480840";
 const W0_MASTER_K: &str = "c0986540a85591a12b8ce6de0d311e77073e46e61cba8ac9a48729ad057a29ec";
@@ -45,6 +45,12 @@ fn at(seed: &iceroot_sdk_core::phrase::Seed, path: &str) -> String {
             .unwrap()
             .as_slice(),
     )
+}
+
+/// Whether `account`'s key is the key of the 32-byte seed in `seed_hex`.
+fn is_key_of(account: &IdAccount, seed_hex: &str) -> bool {
+    let expected = MlDsaKey::from_seed_bytes(&hex::decode(seed_hex).unwrap()).unwrap();
+    account.key().public_key() == expected.public_key()
 }
 
 #[test]
@@ -74,8 +80,8 @@ fn the_account_at_account_zero_is_w1_and_w2() {
         };
         IdAccount::from_phrase(&id_profile(), &phrase, &options).unwrap()
     };
-    assert_eq!(hex::encode(account(0).key().seed().as_slice()), W1_XI);
-    assert_eq!(hex::encode(account(1).key().seed().as_slice()), W2_XI);
+    assert!(is_key_of(&account(0), W1_XI));
+    assert!(is_key_of(&account(1), W2_XI));
     assert_eq!(account(1).path().to_string(), "m/44'/1'/0'/0'/1'");
 }
 
@@ -165,16 +171,13 @@ fn the_development_fixture_is_recomputed_bit_for_bit() {
     };
     for (i, account) in accounts.iter().enumerate() {
         let made = account_at(i as u32);
-        assert_eq!(
-            hex::encode(made.key().seed().as_slice()),
-            text(account, "seed")
-        );
+        assert!(is_key_of(&made, text(account, "seed")), "account {i}");
     }
     for (i, validator) in validators.iter().enumerate() {
         let made = account_at(3 + i as u32);
-        assert_eq!(
-            hex::encode(made.key().seed().as_slice()),
-            text(validator, "account")
+        assert!(
+            is_key_of(&made, text(validator, "account")),
+            "validator {i}"
         );
     }
 }
@@ -201,19 +204,55 @@ fn a_path_is_hardened_throughout() {
 }
 
 #[test]
-fn a_phrase_of_twelve_words_makes_no_account() {
+fn no_phrase_of_fewer_than_eighteen_words_can_make_an_account() {
+    // Accounts take a checked phrase, and a valid phrase of 12 or 15 words is not accepted as one.
     let twelve = format!("{}about", "abandon ".repeat(11));
     assert!(matches!(
         Mnemonic::parse(&twelve),
-        Err(CoreError::PhraseTooShort { .. })
+        Err(CoreError::PhraseTooShort { words: 12, .. })
     ));
-    let eighteen = Mnemonic::from_entropy(&[0x11; 24]).unwrap();
+    let fifteen = iceroot_sdk_core::phrase::bip39::entropy_to_mnemonic(&[0u8; 20]).unwrap();
+    assert_eq!(fifteen.split(' ').count(), 15);
+    assert!(matches!(
+        Mnemonic::parse(&fifteen),
+        Err(CoreError::PhraseTooShort { words: 15, .. })
+    ));
+    assert!(Mnemonic::from_entropy(&[0x11; 16]).is_err());
+    // Phrases of 18, 21 and 24 words make accounts.
+    for length in [24, 28, 32] {
+        let phrase = Mnemonic::from_entropy(&vec![0x11; length]).unwrap();
+        let options = AccountOptions {
+            account: 0,
+            index: 0,
+            passphrase: "",
+        };
+        assert!(IdAccount::from_phrase(&id_profile(), &phrase, &options).is_ok());
+    }
+}
+
+#[test]
+fn the_coin_type_is_a_step_of_the_path() {
+    let phrase = w0_phrase();
     let options = AccountOptions {
         account: 0,
         index: 0,
         passphrase: "",
     };
-    assert!(IdAccount::from_phrase(&id_profile(), &eighteen, &options).is_ok());
+    let profile = id_profile();
+    let account = IdAccount::from_phrase(&profile, &phrase, &options).unwrap();
+    assert_eq!(account.path().coin_type(), profile.coin_type());
+    // Another coin type (the profile of mainnet will have one) gives another key, at the path
+    // that names it.
+    let mainnet_like = DerivationPath::new(1034, 0, 0).unwrap();
+    let other = IdAccount::from_phrase_at(&phrase, &mainnet_like, "").unwrap();
+    assert_eq!(other.path().to_string(), "m/44'/1034'/0'/0'/0'");
+    assert_ne!(other.key().public_key(), account.key().public_key());
+    let seed = phrase.seed("").unwrap();
+    assert!(is_key_of(&other, &at(&seed, "m/44'/1034'/0'/0'/0'")));
+    // The same path through the profile's way gives the profile's account.
+    let same = DerivationPath::new(profile.coin_type(), 0, 0).unwrap();
+    let again = IdAccount::from_phrase_at(&phrase, &same, "").unwrap();
+    assert_eq!(again.key().public_key(), account.key().public_key());
 }
 
 #[test]

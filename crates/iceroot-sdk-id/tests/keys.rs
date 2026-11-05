@@ -89,9 +89,6 @@ fn a_generated_key_is_new_each_time() {
     let a = MlDsaKey::generate().unwrap();
     let b = MlDsaKey::generate().unwrap();
     assert_ne!(a.public_key(), b.public_key());
-    // The seed it gives back makes the same key.
-    let again = MlDsaKey::from_seed(a.seed());
-    assert_eq!(again.public_key(), a.public_key());
 }
 
 #[test]
@@ -162,10 +159,39 @@ fn hedged_signatures_of_one_message_differ_and_both_verify() {
 }
 
 #[test]
-fn a_key_shows_nothing_of_its_seed() {
-    let signer = key(0xab);
+fn nothing_prints_a_seed() {
+    let seed = [0xab_u8; 32];
+    let seed_hex = hex::encode(seed);
+    let signer = MlDsaKey::from_seed(Zeroizing::new(seed));
     let shown = format!("{signer:?}");
-    assert!(!shown.contains("abab"), "{shown}");
     assert!(shown.starts_with("MlDsaKey"));
-    assert!(!shown.contains(&hex::encode(signer.seed().as_slice())));
+    assert!(
+        !shown.contains(&seed_hex) && !shown.contains("abababab"),
+        "{shown}"
+    );
+
+    // An account made from a seed of that value, its path, and every error text.
+    let phrase = iceroot_sdk_core::Mnemonic::from_entropy(&seed).unwrap();
+    let profile = iceroot_sdk_core::Profile::id_devnet(Default::default());
+    let options = iceroot_sdk_core::AccountOptions {
+        account: 0,
+        index: 0,
+        passphrase: "",
+    };
+    let account = iceroot_sdk_id::IdAccount::from_phrase(&profile, &phrase, &options).unwrap();
+    let shown = format!("{account:?}");
+    assert!(shown.starts_with("IdAccount") && shown.contains("m/44'/1'/0'/0'/0'"));
+    let secret_like = [seed_hex.as_str(), phrase.phrase()];
+    for text in secret_like {
+        assert!(!shown.contains(text));
+    }
+    for error in [
+        Error::SeedLength { actual: 31 },
+        Error::Derivation,
+        Error::Randomness,
+        Error::Signing,
+    ] {
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains(&seed_hex), "{shown}");
+    }
 }

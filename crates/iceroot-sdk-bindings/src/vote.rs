@@ -541,7 +541,7 @@ fn entries_json(entries: &[VoteEntry]) -> String {
     json.finish()
 }
 
-fn snapshot_json(snapshot: &VoteSnapshot) -> String {
+pub(crate) fn snapshot_json(snapshot: &VoteSnapshot) -> String {
     let mut json = Json::new();
     json.open()
         .field_big("height", snapshot.height)

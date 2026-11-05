@@ -64,3 +64,15 @@ required-features = ["id"]
 [[test]]
 name = "id_vectors"
 required-features = ["id"]
+
+[[test]]
+name = "id_indexer"
+required-features = ["id"]
+
+[[test]]
+name = "id_indexer_stream"
+required-features = ["id"]
+
+[[test]]
+name = "id_facts"
+required-features = ["id"]

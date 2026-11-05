@@ -37,12 +37,16 @@
 //!
 //! Blocks and hashes are `{ index, hash }` with the hash in 64 hexadecimal digits; heights in
 //! arguments are numbers or decimal strings.
+//!
+//! The indexer's routes (history search, the validator measurements, the event stream) have their
+//! own session in [`super::indexer`], which prepares the routes it shares with a relay by the code of
+//! [`Session::prepare`].
 
 use iceroot_sdk::Profile;
 use iceroot_sdk::api::v2::{
     AccountDetails, Api, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Currency, Error,
-    FeeQuery, Hash32, Paging, PartialBlockIdentifier, Submission, Transaction, Unchecked,
-    ValidatorId, ValidatorStatus, network_list,
+    FeeQuery, Hash32, IndexerProblem, Paging, PartialBlockIdentifier, Submission, Transaction,
+    Unchecked, ValidatorId, ValidatorStatus, network_list,
 };
 use iceroot_sdk::api::{Request, Response};
 use iceroot_sdk_id::relay;
@@ -94,6 +98,7 @@ impl From<Error> for BindingError {
                 with("Node", Value::Object(details))
             }
             Error::WrongChain(mismatch) => with("WrongChain", mismatch_details(mismatch)),
+            Error::Indexer(problem) => with("Indexer", indexer_details(problem)),
             Error::BadResponse { status, detail } => {
                 with("BadResponse", json!({ "status": status, "detail": detail }))
             }
@@ -102,7 +107,7 @@ impl From<Error> for BindingError {
     }
 }
 
-fn mismatch_details(mismatch: &ChainMismatch) -> Value {
+pub(super) fn mismatch_details(mismatch: &ChainMismatch) -> Value {
     match mismatch {
         ChainMismatch::ChainId { expected, actual } => json!({
             "problem": "chain-id",
@@ -118,6 +123,24 @@ fn mismatch_details(mismatch: &ChainMismatch) -> Value {
         ChainMismatch::AddressPrefix { expected } => {
             json!({ "problem": "address-prefix", "expected": expected })
         }
+        ChainMismatch::CeremonyId { expected, actual } => {
+            json!({ "problem": "ceremony-id", "expected": expected, "actual": actual })
+        }
+        _ => json!({ "problem": "other" }),
+    }
+}
+
+/// The details of an indexer that cannot be used: `problem` is `relay-of-other-chain`, `halted`
+/// or `behind` (with `needed` and `indexed`, the heights as decimal strings).
+fn indexer_details(problem: &IndexerProblem) -> Value {
+    match problem {
+        IndexerProblem::RelayOfOtherChain => json!({ "problem": "relay-of-other-chain" }),
+        IndexerProblem::Halted => json!({ "problem": "halted" }),
+        IndexerProblem::Behind { needed, indexed } => json!({
+            "problem": "behind",
+            "needed": needed.to_string(),
+            "indexed": indexed.to_string(),
+        }),
         _ => json!({ "problem": "other" }),
     }
 }
@@ -138,7 +161,7 @@ impl std::fmt::Debug for PreparedCall {
     }
 }
 
-fn erase<T: Serialize + 'static>(call: iceroot_sdk::api::v2::Call<T>) -> PreparedCall {
+pub(super) fn erase<T: Serialize + 'static>(call: iceroot_sdk::api::v2::Call<T>) -> PreparedCall {
     PreparedCall {
         request: call.request().clone(),
         decode: Box::new(move |response| {
@@ -279,16 +302,7 @@ impl Session {
         let State::Checked { api, .. } = &self.state else {
             return None;
         };
-        let pin: &ChainPin = api.pin();
-        Some(
-            json!({
-                "chainId": pin.chain_id().map(|id| id.to_string()),
-                "genesisHash": pin.genesis_hash().map(|hash| super::hex_encode(&hash)),
-                "network": api.network(),
-                "hrp": api.hrp(),
-            })
-            .to_string(),
-        )
+        Some(pin_json(api))
     }
 
     /// The fee floor the checked configuration states (the milestone in force at the tip). The
@@ -309,57 +323,76 @@ impl Session {
         let State::Checked { api, .. } = &self.state else {
             return Err(unchecked());
         };
-        let args = json::parse_object(args, "the arguments")?;
-        only(&args, arguments(operation)?, "the arguments")?;
-        let page = || paging(&args);
-        let include_raw = flag(&args, "includeRaw")?;
-        let include_keys = flag(&args, "includeKeys")?;
-        let text = |key: &str| json::string(&args, key);
-        Ok(match operation {
-            "networkStatus" => erase(api.status()),
-            "networkOptions" => erase(api.options()),
-            "networkConfiguration" => erase(api.configuration()),
-            "networkFees" => erase(api.fees(&estimates(&args)?)?),
-            "block" => erase(api.block(partial_block(&args)?, include_raw)),
-            "blockTransaction" => {
-                let block = json::object(json::member(&args, "block")?, "block")?;
-                only(block, &["index", "hash"], "block")?;
-                let identifier = BlockIdentifier {
-                    index: height(json::member(block, "index")?)?,
-                    hash: hash(json::string(block, "hash")?)?,
-                };
-                erase(api.block_transaction(identifier, hash(text("transaction")?)?, include_raw))
-            }
-            "mempool" => erase(api.mempool(page()?)),
-            "mempoolTransaction" => {
-                erase(api.mempool_transaction(hash(text("transaction")?)?, include_raw))
-            }
-            "accountBalance" => erase(api.account_balance(
-                text("address")?,
-                optional_block(&args)?,
-                &currencies(&args)?,
-            )?),
-            "accountAllBalances" => erase(api.account_all_balances(
-                text("address")?,
-                optional_block(&args)?,
-                &currencies(&args)?,
-            )?),
-            "accountDetails" => erase(api.account_details(text("address")?, include_keys)?),
-            "submit" => erase(api.submit(&submissions(&args)?)?),
-            "validatorList" => erase(api.validator_list(&statuses(&args)?, page()?, include_keys)),
-            "validator" => erase(api.validator(&validator_id(&args)?, include_keys)?),
-            "validatorVoters" => erase(api.validator_voters(&validator_id(&args)?, page()?)?),
-            "roundValidators" => erase(api.round_validators(round(&args)?)?),
-            "name" => erase(api.name(text("name")?)?),
-            "assetList" => erase(api.asset_list(page()?)),
-            "asset" => erase(api.asset(asset(text("assetId")?)?)),
-            other => {
-                return Err(BindingError::argument(format!(
-                    "no node API operation is named {other:?}"
-                )));
-            }
-        })
+        prepare_relay(api, operation, args)
     }
+}
+
+/// Prepares the node API operation `operation` with `args` on a checked client: the operations of
+/// [`Session::prepare`], which an indexer's session shares for the routes it has in common with a
+/// relay.
+pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<PreparedCall> {
+    let args = json::parse_object(args, "the arguments")?;
+    only(&args, arguments(operation)?, "the arguments")?;
+    let page = || paging(&args);
+    let include_raw = flag(&args, "includeRaw")?;
+    let include_keys = flag(&args, "includeKeys")?;
+    let text = |key: &str| json::string(&args, key);
+    Ok(match operation {
+        "networkStatus" => erase(api.status()),
+        "networkOptions" => erase(api.options()),
+        "networkConfiguration" => erase(api.configuration()),
+        "networkFees" => erase(api.fees(&estimates(&args)?)?),
+        "block" => erase(api.block(partial_block(&args)?, include_raw)),
+        "blockTransaction" => {
+            let block = json::object(json::member(&args, "block")?, "block")?;
+            only(block, &["index", "hash"], "block")?;
+            let identifier = BlockIdentifier {
+                index: height(json::member(block, "index")?)?,
+                hash: hash(json::string(block, "hash")?)?,
+            };
+            erase(api.block_transaction(identifier, hash(text("transaction")?)?, include_raw))
+        }
+        "mempool" => erase(api.mempool(page()?)),
+        "mempoolTransaction" => {
+            erase(api.mempool_transaction(hash(text("transaction")?)?, include_raw))
+        }
+        "accountBalance" => erase(api.account_balance(
+            text("address")?,
+            optional_block(&args)?,
+            &currencies(&args)?,
+        )?),
+        "accountAllBalances" => erase(api.account_all_balances(
+            text("address")?,
+            optional_block(&args)?,
+            &currencies(&args)?,
+        )?),
+        "accountDetails" => erase(api.account_details(text("address")?, include_keys)?),
+        "submit" => erase(api.submit(&submissions(&args)?)?),
+        "validatorList" => erase(api.validator_list(&statuses(&args)?, page()?, include_keys)),
+        "validator" => erase(api.validator(&validator_id(&args)?, include_keys)?),
+        "validatorVoters" => erase(api.validator_voters(&validator_id(&args)?, page()?)?),
+        "roundValidators" => erase(api.round_validators(round(&args)?)?),
+        "name" => erase(api.name(text("name")?)?),
+        "assetList" => erase(api.asset_list(page()?)),
+        "asset" => erase(api.asset(asset(text("assetId")?)?)),
+        other => {
+            return Err(BindingError::argument(format!(
+                "no node API operation is named {other:?}"
+            )));
+        }
+    })
+}
+
+/// The pin of a checked client in JSON: `{ chainId, genesisHash, network, hrp }`.
+pub(super) fn pin_json(api: &Api) -> String {
+    let pin: &ChainPin = api.pin();
+    json!({
+        "chainId": pin.chain_id().map(|id| id.to_string()),
+        "genesisHash": pin.genesis_hash().map(|hash| super::hex_encode(&hash)),
+        "network": api.network(),
+        "hrp": api.hrp(),
+    })
+    .to_string()
 }
 
 /// The members each operation reads.
@@ -388,7 +421,7 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
     })
 }
 
-fn unchecked() -> BindingError {
+pub(super) fn unchecked() -> BindingError {
     BindingError::new(
         "RelayNotChecked",
         "the relay's configuration was not read and checked yet; only the configuration can be asked",
@@ -432,7 +465,7 @@ pub fn signing_facts(
     .to_string())
 }
 
-fn flag(args: &Map<String, Value>, key: &str) -> Result<bool> {
+pub(super) fn flag(args: &Map<String, Value>, key: &str) -> Result<bool> {
     json::optional(args, key)
         .map(|value| {
             value
@@ -444,18 +477,18 @@ fn flag(args: &Map<String, Value>, key: &str) -> Result<bool> {
 }
 
 /// A height: a number or a decimal string.
-fn height(value: &Value) -> Result<u64> {
+pub(super) fn height(value: &Value) -> Result<u64> {
     match value.as_u64() {
         Some(height) => Ok(height),
         None => decimal_u64(value, "a height"),
     }
 }
 
-fn hash(text: &str) -> Result<Hash32> {
+pub(super) fn hash(text: &str) -> Result<Hash32> {
     Hash32::from_hex(text).ok_or_else(|| BindingError::argument("a hash is 64 hexadecimal digits"))
 }
 
-fn paging(args: &Map<String, Value>) -> Result<Paging> {
+pub(super) fn paging(args: &Map<String, Value>) -> Result<Paging> {
     let Some(page) = json::optional(args, "page") else {
         return Ok(Paging::first());
     };
@@ -468,7 +501,7 @@ fn paging(args: &Map<String, Value>) -> Result<Paging> {
     Ok(Paging::new(number("offset")?, number("limit")?)?)
 }
 
-fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {
+pub(super) fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {
     let Some(block) = json::optional(args, "block") else {
         return Ok(PartialBlockIdentifier::default());
     };
@@ -482,7 +515,7 @@ fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {
     })
 }
 
-fn optional_block(args: &Map<String, Value>) -> Result<Option<PartialBlockIdentifier>> {
+pub(super) fn optional_block(args: &Map<String, Value>) -> Result<Option<PartialBlockIdentifier>> {
     json::optional(args, "block")
         .map(|_| partial_block(args))
         .transpose()
@@ -513,7 +546,7 @@ fn currencies(args: &Map<String, Value>) -> Result<Vec<Currency>> {
 }
 
 /// An asset id: `ROOT` or 64 hexadecimal digits.
-fn asset(text: &str) -> Result<Hash32> {
+pub(super) fn asset(text: &str) -> Result<Hash32> {
     if text == "ROOT" {
         return Ok(Hash32::from_bytes([0; 32]));
     }

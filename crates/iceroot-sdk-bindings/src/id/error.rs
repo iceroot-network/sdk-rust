@@ -18,10 +18,15 @@
 //! | `NameListUnavailable` | a name list version this release lacks | |
 //! | `DecodeRefused` | transaction bytes the decoder refuses | `reason` |
 //! | `InvalidPublicKey`, `InvalidSignature` | key or signature text | |
+//! | `Indexer` | an indexer that cannot be used | `problem`: `relay-of-other-chain`, `halted` or `behind` (with `needed` and `indexed`, decimal strings) |
+//! | `InvalidDeclaration` | a memo that is no declaration, or a declaration that cannot be written | `problem`, and `field`, `reason` (and `character`) for a value |
+//! | `SnapshotPages` | pages that are not the pages of one read of the snapshot route | `problem`: `no-pages`, `mixed-pages`, `out-of-order` or `incomplete` (with `held` and `total`) |
+//! | `EventStream` | the event stream cannot be used any further (a value of `push`, not thrown) | `problem`, see [`super::stream`] |
 //!
 //! The errors of the core (a recovery phrase, a profile) keep the core's codes, and the node API's
 //! (`InvalidRequest`, `RateLimited`, `Node`, `WrongChain`, `BadResponse`) are described in
-//! [`super::api`].
+//! [`super::api`] and [`super::indexer`]. A relay of another chain also has the problem `ceremony-id`
+//! (an indexer whose status and configuration name two ceremonies).
 
 use iceroot_sdk_id::{BuildProblem, ChainProblem, Error, FeeProblem};
 use serde_json::{Value, json};

@@ -25,6 +25,9 @@
 //! | [`build`] | [`build::Builder`], [`build::Draft`], [`build::Signed`] and [`build::Authorization`] |
 //! | [`signin`] | message signatures and the sign-in message, version 2: [`signin::build_sign_in`], [`signin::parse_sign_in`], [`signin::verify_sign_in`], [`signin::verify_message`], and `IdKey::sign_message` and `IdKey::sign_sign_in` |
 //! | [`api`] | [`api::Session`] and [`api::PreparedCall`]: the v2 requests and their decoders |
+//! | [`indexer`] | [`indexer::IndexerSession`]: the client of the indexer's routes, held to the chain by its status and configuration |
+//! | [`stream`] | [`stream::IndexerStream`]: one connection of the indexer's event stream, fed chunks of bytes |
+//! | [`facts`] | the declaration memo, the facts shown beside a name and the vote snapshot of the indexer's pages |
 //!
 //! The codes of the errors are in [`error`].
 
@@ -32,8 +35,11 @@ pub mod api;
 pub mod build;
 pub mod chain;
 pub mod error;
+pub mod facts;
+pub mod indexer;
 pub mod keys;
 pub mod signin;
+pub mod stream;
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;

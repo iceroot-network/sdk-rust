@@ -17,8 +17,9 @@
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_id::wire::{
-    AnyPublicKey, AnySignature, AuthorizationEntry, BuildError, KeyRole, Operation, OperationKind,
-    ProvenKey, RotateTarget, SchemeId, TxRules, Witness, encode_unsigned,
+    AnyPublicKey, AnySignature, Authentication, AuthorizationEntry, BuildError, CrossCheckPolicy,
+    KeyRole, Operation, OperationKind, ProvenKey, RotateTarget, Sampling, SchemeId, TxRules,
+    Witness, encode_unsigned, mldsa,
 };
 use iceroot_sdk_id::{
     Fee, IdAddress, IdBuilder, IdDraft, IdTransaction, NameAuthorization, NameRules, ValidatorKey,
@@ -529,6 +530,63 @@ impl Signed {
     /// The transaction id in hexadecimal text.
     pub fn id(&self) -> String {
         self.inner.id_hex()
+    }
+
+    /// Verifies the transaction's signatures with Heartwood's verifier: every witness entry
+    /// against the key on record (`key`, or, when `None`, the key the transaction carries), in the
+    /// scope of `chain` (the genesis hash) or, when `ceremony` is given, of the genesis block's
+    /// ceremony; and the proof of possession of every key the operation introduces (a second key,
+    /// a rotation, a validator's keys). The first failure is `InvalidSignature`; a transaction
+    /// that carries no key with none on record is the same code.
+    ///
+    /// For an application, this is the check that a transaction made on another device is the
+    /// one its key signed, before it is submitted.
+    pub fn verify(
+        &self,
+        chain: &IdChainHandle,
+        ceremony: Option<&Ceremony>,
+        key: Option<&IdKey>,
+    ) -> Result<()> {
+        let refused = |reason: &str| BindingError::new("InvalidSignature", reason.to_owned());
+        let scope = match ceremony {
+            Some(ceremony) => ceremony.ceremony().signing_scope(),
+            None => chain.chain().signing_scope()?,
+        };
+        let transaction = self.inner.inner();
+        let record = match key {
+            Some(key) => Authentication::Key(key.key()?.public_key().clone()),
+            None => Authentication::from_carried_key(transaction)
+                .ok_or_else(|| refused("the transaction carries no key and none is on record"))?,
+        };
+        mldsa::selftest::run()
+            .map_err(|_| refused("the signature verifier could not be started"))?;
+        let policy = CrossCheckPolicy {
+            transactions: Sampling { every: 1 },
+            consensus_objects: mldsa::AfterAccept,
+        };
+        transaction
+            .verify_witness(&record, &scope, &policy)
+            .map_err(|_| refused("a signature of the transaction does not verify"))?;
+        let unsigned = transaction.unsigned();
+        let sender = unsigned.sender;
+        let proofs: Vec<(&ProvenKey, KeyRole)> = match &unsigned.operation {
+            Operation::SecondKeyRegister(second) => vec![(&second.key, KeyRole::Second)],
+            Operation::KeyRotate(rotation) => {
+                vec![(&rotation.key, rotation.target.proof_role())]
+            }
+            Operation::ValidatorRegister(registration) => vec![
+                (&registration.consensus, KeyRole::Consensus),
+                (&registration.node, KeyRole::Node),
+            ],
+            Operation::ValidatorUpdate(update) => vec![(&update.key, update.role)],
+            _ => Vec::new(),
+        };
+        for (proven, role) in proofs {
+            proven
+                .verify(&policy, role, &sender, unsigned.nonce, &scope)
+                .map_err(|_| refused("a proof of possession does not verify"))?;
+        }
+        Ok(())
     }
 
     /// What the transaction is, in JSON: `{ id, kind, sender, nonce, fee, memo, length,

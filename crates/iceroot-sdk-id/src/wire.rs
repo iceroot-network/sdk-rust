@@ -11,5 +11,7 @@ pub use heartwood_crypto_id::transactions::serialiser::encode_unsigned;
 pub use heartwood_crypto_id::transactions::types::{
     AuthorizationEntry, Operation, ProvenKey, RotateTarget,
 };
+pub use heartwood_crypto_id::transactions::verifier::{Authentication, VerifyError};
 pub use heartwood_crypto_id::utils::fee_floor::addon_key;
-pub use heartwood_primitives_id::{AnyPublicKey, AnySignature, KeyRole, SchemeId};
+pub use heartwood_primitives_id::mldsa::{self, CrossCheckPolicy, Sampling};
+pub use heartwood_primitives_id::{AnyPublicKey, AnySignature, KeyRole, SchemeId, SigningScope};

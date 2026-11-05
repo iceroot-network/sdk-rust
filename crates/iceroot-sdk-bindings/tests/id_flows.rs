@@ -19,6 +19,10 @@ use iceroot_sdk_bindings::id::chain::{Ceremony, FeeScheduleHandle, IdChainHandle
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::{BindingError, profile};
+use iceroot_sdk_id::wire::{
+    Authentication, CrossCheckPolicy, Operation, Sampling, SigningScope, Transaction, TxRules,
+    mldsa,
+};
 use serde_json::{Value, json};
 
 const GENESIS: &str = "5c97bf2648551e10290801149f85a3fdd5c874d9dc2b1522e834152fb2e6b0f5";
@@ -78,6 +82,25 @@ fn builder(sender: &IdKey, nonce: &str, options: &str) -> Builder {
 
 fn summary(draft: &Draft) -> Value {
     serde_json::from_str(&draft.summary()).unwrap()
+}
+
+const POLICY: CrossCheckPolicy = CrossCheckPolicy {
+    transactions: Sampling { every: 1 },
+    consensus_objects: mldsa::AfterAccept,
+};
+
+/// Reads `signed` with Heartwood's decoder and verifies every witness entry against `record`
+/// (the keys on record, or the carried key) in `scope`: the signatures made through the bindings
+/// are valid ML-DSA signatures of the signing payload.
+fn assert_verifies(signed: &Signed, record: Option<&Authentication>, scope: &SigningScope) {
+    let read = Transaction::<Operation>::decode(&signed.bytes(), &TxRules::default()).unwrap();
+    let carried = Authentication::from_carried_key(&read);
+    let record = record.or(carried.as_ref()).expect("a key on record");
+    read.verify_witness(record, scope, &POLICY).unwrap();
+}
+
+fn on_record(key: &IdKey) -> Authentication {
+    Authentication::Key(key.key().unwrap().public_key().clone())
 }
 
 fn read(signed: &Signed) -> Value {
@@ -316,6 +339,215 @@ fn a_two_of_three_payment_is_signed_on_separate_devices() {
     let error = payment.attach(&format!("[{one}]")).err().unwrap();
     assert_eq!(error.code(), "BuildRefused");
     assert_eq!(error.details()["problem"], "witness-members");
+}
+
+#[test]
+fn every_signature_made_through_the_bindings_verifies_in_heartwood() {
+    mldsa::selftest::run().unwrap();
+    let scope = chain().chain().signing_scope().unwrap();
+    let outputs = |to: &IdKey| json!([{ "address": address(to), "amount": "3" }]).to_string();
+    let (alice, bob) = (key("verify alice"), key("verify bob"));
+
+    // A transfer carrying its key (checked against the carried key), then one without.
+    let first = builder(&alice, "1", "")
+        .transfer(&outputs(&bob))
+        .unwrap()
+        .sign(&[(0, &alice)])
+        .unwrap();
+    assert_verifies(&first, None, &scope);
+    let second = builder(&alice, "2", "")
+        .transfer(&outputs(&bob))
+        .unwrap()
+        .sign(&[(0, &alice)])
+        .unwrap();
+    assert_verifies(&second, Some(&on_record(&alice)), &scope);
+
+    // A burn and a vote of twenty validators.
+    let burn = builder(&alice, "3", "").burn("5").unwrap();
+    assert_verifies(
+        &burn.sign(&[(0, &alice)]).unwrap(),
+        Some(&on_record(&alice)),
+        &scope,
+    );
+    let entries: Vec<Value> = (0..20u8)
+        .map(|i| json!({ "validator": format!("v{}", char::from(b'a' + i)), "basisPoints": 500 }))
+        .collect();
+    let vote = builder(&alice, "4", "")
+        .vote(&Value::Array(entries).to_string())
+        .unwrap()
+        .sign(&[(0, &alice)])
+        .unwrap();
+    assert_verifies(&vote, Some(&on_record(&alice)), &scope);
+
+    // The witness entry of one member, made on its own and attached: the way a second device signs.
+    let draft = builder(&alice, "5", "");
+    let draft = draft.burn("1").unwrap();
+    let entry = draft.witness(0, &alice).unwrap();
+    let attached = draft.attach(&format!("[{entry}]")).unwrap();
+    assert_verifies(&attached, Some(&on_record(&alice)), &scope);
+
+    // A key from the platform's random generator signs a valid transaction too.
+    let generated = IdKey::generate().unwrap();
+    let signed = builder(&generated, "1", "")
+        .transfer(&outputs(&bob))
+        .unwrap()
+        .sign(&[(0, &generated)])
+        .unwrap();
+    assert_verifies(&signed, None, &scope);
+    assert_verifies(&signed, Some(&on_record(&generated)), &scope);
+
+    // The second key and the account key sign together.
+    let (account, extra, fresh) = (
+        key("verify account"),
+        key("verify extra"),
+        key("verify fresh"),
+    );
+    let keys = builder(&account, "1", "");
+    let registration = keys
+        .second_key_register(&keys.prove("second", &extra).unwrap())
+        .unwrap()
+        .sign(&[(0, &account)])
+        .unwrap();
+    assert_verifies(&registration, None, &scope);
+    let rotating = builder(&account, "2", r#"{"signers":[0,1]}"#);
+    let rotation = rotating
+        .key_rotate("account", &rotating.prove("account", &fresh).unwrap())
+        .unwrap()
+        .sign(&[(0, &account), (1, &extra)])
+        .unwrap();
+    let both = Authentication::KeyAndSecond {
+        account: account.key().unwrap().public_key().clone(),
+        second: extra.key().unwrap().public_key().clone(),
+    };
+    assert_verifies(&rotation, Some(&both), &scope);
+
+    // Two of three members of a multisignature account sign on separate devices.
+    let (owner, one, two, three) = (
+        key("verify owner"),
+        key("verify one"),
+        key("verify two"),
+        key("verify three"),
+    );
+    let members = json!([
+        hex_encode(&one.public_key().unwrap()),
+        hex_encode(&two.public_key().unwrap()),
+        hex_encode(&three.public_key().unwrap()),
+    ])
+    .to_string();
+    let registration = builder(&owner, "1", "")
+        .multisig_register(2, &members)
+        .unwrap()
+        .sign(&[(0, &owner)])
+        .unwrap();
+    assert_verifies(&registration, None, &scope);
+    let payment = builder(&owner, "2", r#"{"signers":[0,2]}"#)
+        .transfer(&outputs(&bob))
+        .unwrap();
+    let entries = Value::Array(vec![
+        serde_json::from_str(&payment.witness(2, &three).unwrap()).unwrap(),
+        serde_json::from_str(&payment.witness(0, &one).unwrap()).unwrap(),
+    ])
+    .to_string();
+    let multisig = Authentication::Multisig {
+        threshold: 2,
+        members: [&one, &two, &three]
+            .iter()
+            .map(|key| key.key().unwrap().public_key().clone())
+            .collect(),
+    };
+    assert_verifies(&payment.attach(&entries).unwrap(), Some(&multisig), &scope);
+
+    // Inside the genesis block the signatures are made in the ceremony's scope.
+    let (operator, consensus, node) = (key("verify op"), key("verify cons"), key("verify node"));
+    let ceremony = Ceremony::new(&chain(), &hex_encode(&[9u8; 32])).unwrap();
+    let genesis = Builder::for_ceremony(&ceremony, &address(&operator), "1", "").unwrap();
+    let registration = genesis
+        .validator_register(
+            Some("alpha"),
+            &genesis.prove("consensus", &consensus).unwrap(),
+            &genesis.prove("node", &node).unwrap(),
+        )
+        .unwrap()
+        .sign(&[(0, &operator)])
+        .unwrap();
+    assert_verifies(&registration, None, &ceremony.ceremony().signing_scope());
+}
+
+#[test]
+fn signed_verify_checks_signatures_and_proofs_of_possession() {
+    let chain = chain();
+    let (alice, bob) = (key("sv alice"), key("sv bob"));
+    let outputs = json!([{ "address": address(&bob), "amount": "3" }]).to_string();
+    // The key the transaction carries is the one on record at nonce 1.
+    let first = builder(&alice, "1", "")
+        .transfer(&outputs)
+        .unwrap()
+        .sign(&[(0, &alice)])
+        .unwrap();
+    first.verify(&chain, None, None).unwrap();
+    first.verify(&chain, None, Some(&alice)).unwrap();
+    // Later transactions carry none: the key on record is given.
+    let later = builder(&alice, "2", "")
+        .transfer(&outputs)
+        .unwrap()
+        .sign(&[(0, &alice)])
+        .unwrap();
+    later.verify(&chain, None, Some(&alice)).unwrap();
+    assert_eq!(
+        later.verify(&chain, None, None).err().unwrap().code(),
+        "InvalidSignature"
+    );
+    // A valid key that is not the signer's does not verify it.
+    assert_eq!(
+        later.verify(&chain, None, Some(&bob)).err().unwrap().code(),
+        "InvalidSignature"
+    );
+
+    // The proofs of possession of the keys an operation introduces, for each role.
+    let (proved, extra) = (key("sv proved"), key("sv extra"));
+    let one = builder(&proved, "1", "");
+    for draft in [
+        one.second_key_register(&one.prove("second", &extra).unwrap())
+            .unwrap(),
+        one.key_rotate("account", &one.prove("account", &extra).unwrap())
+            .unwrap(),
+        one.key_rotate("second", &one.prove("second", &extra).unwrap())
+            .unwrap(),
+        one.validator_update("consensus", &one.prove("consensus", &extra).unwrap())
+            .unwrap(),
+        one.validator_update("node", &one.prove("node", &extra).unwrap())
+            .unwrap(),
+    ] {
+        draft
+            .sign(&[(0, &proved)])
+            .unwrap()
+            .verify(&chain, None, None)
+            .unwrap();
+    }
+
+    // In the genesis block the signatures and proofs are made in the ceremony's scope, which is
+    // a different message from the chain's.
+    let ceremony = Ceremony::new(&chain, &hex_encode(&[4u8; 32])).unwrap();
+    let node = key("sv node");
+    let genesis = Builder::for_ceremony(&ceremony, &address(&proved), "1", "").unwrap();
+    let registration = genesis
+        .validator_register(
+            Some("alpha"),
+            &genesis.prove("consensus", &extra).unwrap(),
+            &genesis.prove("node", &node).unwrap(),
+        )
+        .unwrap()
+        .sign(&[(0, &proved)])
+        .unwrap();
+    registration.verify(&chain, Some(&ceremony), None).unwrap();
+    assert_eq!(
+        registration
+            .verify(&chain, None, None)
+            .err()
+            .unwrap()
+            .code(),
+        "InvalidSignature"
+    );
 }
 
 #[test]

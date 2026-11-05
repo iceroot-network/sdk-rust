@@ -569,6 +569,144 @@ impl VoteSnapshot {
     }
 }
 
+/// A validator's payout measurement as the indexer's snapshot reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IndexerPayouts {
+    /// The closed payout intervals in the window.
+    pub intervals: u64,
+    /// ROOT credited per unit of vote weight per day, in parts per billion; the indexer leaves
+    /// it out when the weight-days are 0 or the value is above 2^53 - 1.
+    pub per_weight_ppb: Option<u64>,
+}
+
+/// One validator as the indexer's snapshot route (`/validator/snapshot`) reports it. The values
+/// are those of the indexer, in its units.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IndexerValidator {
+    /// The validator's name.
+    pub name: String,
+    /// The validator's account address. Every registered validator is listed, resigned ones
+    /// included: [`VoteSnapshot::voter`] needs their accounts.
+    pub address: String,
+    /// The resignation, if any (`resigned_temporary` or `resigned_permanent`).
+    pub resignation: Option<Resignation>,
+    /// The height of the registration.
+    pub registration_height: u64,
+    /// The rank at the latest snapshot; `None` when not ranked.
+    pub rank: Option<u32>,
+    /// Whether the validator holds a seat.
+    pub seated: bool,
+    /// Seconds with a seat inside the 30-day window.
+    pub seated_seconds: u64,
+    /// Vote weight in base units, at the latest snapshot.
+    pub vote_weight: u128,
+    /// Number of accounts voting for the validator.
+    pub voters: u64,
+    /// Slots forged and assigned in the 30-day window.
+    pub production: Production,
+    /// The declaration that applies; `None` for a validator with none.
+    pub declarations: Option<Declarations>,
+    /// What its voters received; `None` when no interval closed in the window.
+    pub payouts: Option<IndexerPayouts>,
+    /// The share of the vote weight from accounts the validator funded directly, in basis
+    /// points.
+    pub self_funded_bp: u32,
+}
+
+/// An indexer's snapshot at one block.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IndexerSnapshot {
+    /// The height of the block the snapshot was read at.
+    pub height: u64,
+    /// The window of the windowed data, in days (30).
+    pub window_days: u32,
+    /// The number of seats.
+    pub seats: u32,
+    /// The target block time, in seconds.
+    pub block_time_seconds: u32,
+    /// Every registered validator.
+    pub validators: Vec<IndexerValidator>,
+}
+
+impl VoteSnapshot {
+    /// Build a snapshot from an indexer's data, marked [`SnapshotSource::Indexer`]: the window's
+    /// production, declarations, measured payouts and self-funded shares, which a relay does not
+    /// have. A validator that is not resigned is [`ValidatorStatus::Active`] when it holds a seat
+    /// and [`ValidatorStatus::Standby`] when it does not.
+    ///
+    /// The indexer's units become the library's: seated days are the whole days of the seated
+    /// seconds (the part of a day not completed does not count); a measured payout is the
+    /// payout per weight in parts per billion, and a validator whose payout per weight the
+    /// indexer leaves out (no weight-days, or a value above 2^53 - 1) has no measured payouts
+    /// here. The indexer keeps no penalty record before finality, so there are no penalties.
+    ///
+    /// The snapshot is checked ([`VoteSnapshot::validate`]) before it is returned; a count too
+    /// large for its field is [`SnapshotError::Inconsistent`].
+    pub fn from_indexer(indexer: IndexerSnapshot) -> Result<VoteSnapshot, SnapshotError> {
+        let IndexerSnapshot {
+            height,
+            window_days,
+            seats,
+            block_time_seconds,
+            validators,
+        } = indexer;
+        let mut records = Vec::with_capacity(validators.len());
+        for validator in validators {
+            let inconsistent = |field| SnapshotError::Inconsistent {
+                name: validator.name.clone(),
+                field,
+            };
+            let status = match validator.resignation {
+                Some(Resignation::Temporary) => ValidatorStatus::ResignedTemporary,
+                Some(Resignation::Permanent) => ValidatorStatus::ResignedPermanent,
+                None if validator.seated => ValidatorStatus::Active,
+                None => ValidatorStatus::Standby,
+            };
+            let voters = u32::try_from(validator.voters).map_err(|_| inconsistent("voters"))?;
+            let seated_days = u32::try_from(validator.seated_seconds / SECONDS_PER_DAY)
+                .map_err(|_| inconsistent("seated days"))?;
+            let self_funded = u16::try_from(validator.self_funded_bp)
+                .map_err(|_| inconsistent("self-funded share"))?;
+            let payouts = match validator.payouts {
+                Some(IndexerPayouts {
+                    intervals,
+                    per_weight_ppb: Some(per_weight),
+                }) => Some(Payouts {
+                    per_unit_weight: u128::from(per_weight),
+                    intervals: u32::try_from(intervals).map_err(|_| inconsistent("payouts"))?,
+                }),
+                _ => None,
+            };
+            records.push(ValidatorRecord {
+                name: validator.name.clone(),
+                address: validator.address.clone(),
+                rank: validator.rank,
+                seated: validator.seated,
+                status,
+                registered_height: Some(validator.registration_height),
+                seated_days_in_window: Some(seated_days),
+                vote_weight: validator.vote_weight,
+                voters,
+                production: Some(validator.production),
+                penalties: None,
+                declarations: validator.declarations.clone(),
+                payouts,
+                self_funded_weight_bp: Some(self_funded),
+            });
+        }
+        let snapshot = VoteSnapshot {
+            height,
+            window_days,
+            seats,
+            block_time_seconds,
+            source: SnapshotSource::Indexer,
+            records,
+        };
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
+}
+
 /// The first value of a sorted list that equals the next one.
 fn first_repeat<'a>(sorted: &[&'a str]) -> Option<&'a str> {
     sorted.windows(2).find_map(|pair| match pair {

@@ -33,6 +33,7 @@ pub mod api;
 pub mod chain;
 pub mod draft;
 pub mod error;
+pub mod id;
 pub mod json;
 pub mod keys;
 pub mod keystore;

@@ -535,7 +535,7 @@ fn filter_arg(args: &Map<String, Value>) -> Result<TxFilter> {
     })
 }
 
-fn request_json(request: &Request) -> Value {
+pub(crate) fn request_json(request: &Request) -> Value {
     let mut value = serde_json::to_value(request).unwrap_or_else(|_| json!({}));
     if let Some(object) = value.as_object_mut() {
         object.insert("target".into(), Value::String(request.path_and_query()));

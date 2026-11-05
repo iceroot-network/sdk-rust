@@ -27,6 +27,8 @@ wasm-bindgen = ["dep:js-sys", "dep:wasm-bindgen"]
 
 [dependencies]
 iceroot-sdk = { workspace = true, features = ["serde", "keystore"] }
+# The IceRoot chain's own formats: ML-DSA-65 keys, Bech32m addresses, ROOT amounts and the builders.
+iceroot-sdk-id.workspace = true
 # The keystore crate itself, only for the test seam above: the same crate the facade re-exports as
 # `iceroot_sdk::keystore`, with its test-only feature.
 iceroot-keystore = { workspace = true, optional = true, features = ["testing"] }

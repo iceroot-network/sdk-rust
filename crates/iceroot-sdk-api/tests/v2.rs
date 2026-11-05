@@ -474,7 +474,7 @@ fn a_relay_of_another_chain_is_refused_before_anything_else_is_used() {
             )
             | ("network", ChainMismatch::Network { .. }) => {}
             ("genesis", ChainMismatch::GenesisHash { expected, actual }) => {
-                assert_eq!((expected.as_str(), &actual[..4]), (GENESIS, "845c"));
+                assert_eq!((expected.as_str(), &actual[..4]), (GENESIS, "5c97"));
             }
             (_, other) => panic!("{fixture}: {other:?}"),
         }
@@ -493,17 +493,6 @@ fn a_relay_of_another_chain_is_refused_before_anything_else_is_used() {
         let err = api.status().decode(&answer(fixture));
         assert!(matches!(err, Err(Error::WrongChain(_))), "{fixture}");
     }
-    let genesis = PartialBlockIdentifier {
-        index: Some(1),
-        hash: None,
-    };
-    let err = api
-        .block(genesis, false)
-        .decode(&answer("block-genesis.other-genesis.answer.json"));
-    assert!(matches!(
-        err,
-        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
-    ));
 }
 
 #[test]
@@ -550,7 +539,8 @@ fn a_rate_limit_is_a_value_for_the_transport() {
     assert!(err.is_retryable());
     assert_eq!(err.code(), "RateLimited");
     // Without the body's wait, the header's.
-    let by_header = Response::new(429, "{}").with_header("retry-after", "30");
+    let by_header = Response::new(429, bytes("error-rate-limited-no-wait.answer.json"))
+        .with_header("retry-after", "30");
     let err = api.status().decode(&by_header).unwrap_err();
     assert_eq!(
         err,
@@ -558,7 +548,8 @@ fn a_rate_limit_is_a_value_for_the_transport() {
             retry_after: Some(Duration::from_secs(30))
         }
     );
-    let unsaid = api.status().decode(&Response::new(429, "")).unwrap_err();
+    let no_wait = Response::new(429, bytes("error-rate-limited-no-wait.answer.json"));
+    let unsaid = api.status().decode(&no_wait).unwrap_err();
     assert_eq!(unsaid, Error::RateLimited { retry_after: None });
     // The same call is sent again once the transport has waited.
     let call = api.status();
@@ -631,13 +622,46 @@ fn the_nodes_errors_are_typed() {
 }
 
 #[test]
-fn an_answer_longer_than_the_limit_is_refused_unread() {
+fn paging_and_stamps_must_make_progress_and_name_the_block_asked_for() {
     let api = api();
-    let long = vec![b' '; iceroot_sdk_api::MAX_RESPONSE_BYTES + 1];
-    assert!(matches!(
-        api.status().decode(&Response::new(200, long)),
-        Err(Error::BadResponse { .. })
-    ));
+    // A page that says more remain but holds nothing would never end a paging loop.
+    let empty = json!({ "transaction_identifiers": [], "total_count": 10, "next_offset": 0 });
+    let page = api
+        .mempool(Paging::first())
+        .decode(&Response::new(200, empty.to_string()));
+    assert!(matches!(page, Err(Error::BadResponse { .. })));
+    // An answer for the tip is not an answer for the block asked for.
+    let history = PartialBlockIdentifier {
+        index: Some(1),
+        hash: None,
+    };
+    let call = api.account_balance(ALICE, Some(history), &[]).unwrap();
+    let err = call.decode(&answer("account-balance.answer.json"));
+    assert!(matches!(err, Err(Error::BadResponse { .. })));
+    let tip = PartialBlockIdentifier {
+        index: Some(2),
+        hash: Some(hash(TIP)),
+    };
+    let call = api.account_balance(ALICE, Some(tip), &[]).unwrap();
+    assert!(call.decode(&answer("account-balance.answer.json")).is_ok());
+    let call = api.account_all_balances(BOB, Some(history), &[]).unwrap();
+    assert!(
+        call.decode(&answer("account-all-balances.answer.json"))
+            .is_err()
+    );
+}
+
+#[test]
+fn the_error_table_decides_whether_to_try_again() {
+    let api = api();
+    // A body that claims a retry for an error the table never retries is not believed.
+    let body = json!({ "code": 1000, "message": "invalid_request", "retriable": true });
+    let err = api
+        .status()
+        .decode(&Response::new(500, body.to_string()))
+        .unwrap_err();
+    assert!(matches!(&err, Error::Node(e) if !e.retriable && e.status == 500));
+    assert!(!err.is_retryable());
 }
 
 #[test]

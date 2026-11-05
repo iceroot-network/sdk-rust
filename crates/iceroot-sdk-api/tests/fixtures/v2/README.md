@@ -38,5 +38,5 @@ block 1 in a `transaction` field, as the specification states), `mempool.page.an
 `mempool.last-page.answer.json`, `account-details.new.answer.json`,
 `account-details.full.answer.json`, `network-configuration.full-milestone.answer.json` (the
 example with the fee values a real network lists), `network-configuration.other-*.answer.json`,
-`network-status.other-*.answer.json`, `block-genesis.other-genesis.answer.json`, and the
+`network-status.other-*.answer.json`, and the
 `error-*.answer.json` files (an error of the table with no example of its own).

@@ -18,6 +18,8 @@ use crate::v2::types::{BlockIdentifier, TransactionMetadata};
 const SECONDS_PER_DAY: u64 = 86_400;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MEMO_PREFIX: &str = "iceroot:decl:v1";
+/// A seat held for this long makes a reliability figure exist.
+const SEATED_FOR_FIGURE: u64 = 604_800;
 
 fn ensure(ok: bool, what: &str) -> Result<(), Error> {
     if ok {
@@ -42,6 +44,16 @@ fn block_ok(context: &Context, id: &BlockIdentifier) -> Result<(), Error> {
     Ok(())
 }
 
+/// A block an entry names: a valid identifier, not above the block the answer is stamped with
+/// (an answer is computed as if the stamped block were the tip).
+fn entry_ok(context: &Context, stamp: &BlockIdentifier, id: &BlockIdentifier) -> Result<(), Error> {
+    block_ok(context, id)?;
+    ensure(
+        id.index <= stamp.index,
+        "an entry names a block above the one the answer is stamped with",
+    )
+}
+
 /// The stamp of an answer: the block asked for, if one was named, and a valid identifier.
 fn stamp_ok(context: &Context, stamp: &BlockIdentifier) -> Result<(), Error> {
     check_stamp(context, stamp)?;
@@ -60,7 +72,11 @@ fn within(value: u64, low: Option<u64>, high: Option<u64>) -> bool {
 fn page_ok(context: &Context, count: usize, total: u64, next: Option<u64>) -> Result<(), Error> {
     let asked = context.paging.unwrap_or_else(Paging::first);
     let end = u64::from(asked.offset()).saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-    ensure(end <= total, "the page holds more than the total says")?;
+    // An offset past the end gives an empty page; a page with entries lies within the total.
+    ensure(
+        count == 0 || end <= total,
+        "the page holds more than the total says",
+    )?;
     check_page(asked, count, total, next)
 }
 
@@ -137,8 +153,7 @@ pub(super) fn status(response: &Response, context: &Context) -> Result<IndexerSt
         status.relay.is_none_or(|relay| relay.tip_index >= 1)
             && status
                 .events
-                .is_none_or(|events| events.oldest_id >= 1 && events.oldest_id <= events.newest_id)
-            && !status.software_version.is_empty(),
+                .is_none_or(|events| events.oldest_id >= 1 && events.oldest_id <= events.newest_id),
         "the status does not follow the specification",
     )?;
     Ok(status)
@@ -159,7 +174,7 @@ pub(super) fn transactions(
     let asked = &context.indexer;
     let mut places = Vec::with_capacity(answer.transactions.len());
     for found in &answer.transactions {
-        block_ok(context, &found.block_identifier)?;
+        entry_ok(context, &answer.block_identifier, &found.block_identifier)?;
         let (position, sender, memo, shown) = match &found.transaction.metadata {
             TransactionMetadata::Transaction(details) => (
                 details.position,
@@ -176,14 +191,19 @@ pub(super) fn transactions(
             ));
         };
         places.push((found.block_identifier.index, position));
-        // With `or` a transaction need not meet every condition: only the order is checked.
+        // `min_block` and `max_block` are filters common to searches, not conditions: they hold
+        // under `or` too. With `or` a transaction need not meet every other condition.
+        ensure(
+            within(
+                found.block_identifier.index,
+                asked.min_block,
+                asked.max_block,
+            ),
+            "a found transaction is outside the heights asked for",
+        )?;
         if !asked.or {
             ensure(
-                within(
-                    found.block_identifier.index,
-                    asked.min_block,
-                    asked.max_block,
-                ) && context
+                context
                     .transaction
                     .is_none_or(|hash| found.transaction.transaction_identifier.hash == hash)
                     && asked.sender.as_ref().is_none_or(|want| {
@@ -219,18 +239,26 @@ pub(super) fn event_log(response: &Response, context: &Context) -> Result<BlockE
         .windows(2)
         .all(|pair| matches!(pair, [a, b] if a.sequence.checked_add(1) == Some(b.sequence)));
     let first = log.events.first().map(|event| event.sequence);
-    let last = log.events.last().map(|event| event.sequence);
-    let placed = match (asked.event_offset, first, last) {
-        (Some(offset), Some(first), _) => first == offset,
-        (None, _, Some(last)) => last == log.max_sequence,
-        (Some(offset), None, _) => offset >= log.max_sequence,
-        (None, _, None) => true,
+    // The page starts at the offset asked for, or `limit` events before the end; it holds
+    // every event from there to the end, up to `limit`. (An empty log gives an empty page.)
+    let start = asked.event_offset.unwrap_or_else(|| {
+        log.max_sequence
+            .saturating_add(1)
+            .saturating_sub(u64::from(asked.event_limit))
+    });
+    let available = log.max_sequence.saturating_add(1).saturating_sub(start);
+    let expected = available.min(u64::from(asked.event_limit));
+    let held = u64::try_from(log.events.len()).ok();
+    let placed = if log.events.is_empty() {
+        log.max_sequence == 0
+            || asked
+                .event_offset
+                .is_some_and(|offset| offset > log.max_sequence)
+    } else {
+        first == Some(start) && held == Some(expected)
     };
     ensure(
-        consecutive
-            && placed
-            && last.is_none_or(|last| last <= log.max_sequence)
-            && log.events.len() <= asked.event_limit as usize,
+        consecutive && placed,
         "the event log does not follow the specification",
     )?;
     Ok(log)
@@ -250,7 +278,7 @@ pub(super) fn block_search(
     )?;
     let asked = &context.indexer;
     for block in &answer.blocks {
-        block_ok(context, &block.block_identifier)?;
+        entry_ok(context, &answer.block_identifier, &block.block_identifier)?;
         let by_address = match &context.asked.validator {
             Some(ValidatorId::Address(address)) => block.producer == *address,
             _ => true,
@@ -288,7 +316,11 @@ pub(super) fn missed_slots(
     )?;
     let asked = &context.indexer;
     for slot in &answer.missed_slots {
-        block_ok(context, &slot.next_block_identifier)?;
+        entry_ok(
+            context,
+            &answer.block_identifier,
+            &slot.next_block_identifier,
+        )?;
         let who = match &context.asked.validator {
             Some(ValidatorId::Name(name)) => slot.validator.name == *name,
             Some(ValidatorId::Address(address)) => slot.validator.address == *address,
@@ -326,7 +358,7 @@ pub(super) fn votes(response: &Response, context: &Context) -> Result<VoteSearch
     )?;
     let asked = &context.indexer;
     for vote in &answer.votes {
-        block_ok(context, &vote.block_identifier)?;
+        entry_ok(context, &answer.block_identifier, &vote.block_identifier)?;
         ensure(
             address_ok(context, &vote.voter)
                 && asked
@@ -370,7 +402,7 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
     )?;
     let asked = &context.indexer;
     for row in &answer.rows {
-        block_ok(context, &row.block_identifier)?;
+        entry_ok(context, &answer.block_identifier, &row.block_identifier)?;
         let kind_ok = if asked.kinds.is_empty() {
             row.kind.is_transaction_borne()
         } else {
@@ -385,6 +417,8 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
                 .is_some_and(|sender| address_ok(context, sender)),
             _ => row.sender.is_none(),
         };
+        // `issue` rows come from the genesis block alone; every other kind begins at height 2.
+        let height_ok = (row.kind == ReceivedKind::Issue) == (row.block_identifier.index == 1);
         let tx_ok = row.kind.is_transaction_borne()
             || row.transaction_identifier.hash == row.block_identifier.hash;
         let root_ok = row.kind.is_transaction_borne()
@@ -396,6 +430,7 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
         ensure(
             kind_ok
                 && sender_ok
+                && height_ok
                 && tx_ok
                 && root_ok
                 && currency_ok
@@ -409,12 +444,24 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
             "a row does not meet the conditions asked for",
         )?;
     }
+    // Newest block first; within a block the reverse of the table order: the reward, the
+    // donations, then the transactions' rows from the last position to the first.
+    let rank = |row: &super::models::ReceivedRow| match row.kind {
+        ReceivedKind::Reward => 0_u8,
+        ReceivedKind::Donation => 1,
+        _ => 2,
+    };
+    let in_order = answer.rows.windows(2).all(|pair| {
+        matches!(pair, [a, b] if {
+            let (a_block, b_block) = (a.block_identifier.index, b.block_identifier.index);
+            a_block > b_block
+                || (a_block == b_block
+                    && (rank(a) < rank(b) || (rank(a) == rank(b) && (rank(a) < 2 || a.index >= b.index))))
+        })
+    });
     ensure(
-        falling(
-            answer.rows.iter().map(|row| row.block_identifier.index),
-            false,
-        ),
-        "the rows are not newest block first",
+        in_order,
+        "the rows are not in the reverse of the table order",
     )?;
     Ok(answer)
 }
@@ -425,7 +472,7 @@ pub(super) fn keys(response: &Response, context: &Context) -> Result<AccountKeys
     let asked = &context.indexer;
     let with_keys = context.asked.include_keys;
     for event in &answer.events {
-        block_ok(context, &event.block_identifier)?;
+        entry_ok(context, &answer.block_identifier, &event.block_identifier)?;
         let multisig = event.event == KeyEventKind::MultisigRegistered;
         let known = !matches!(event.event, KeyEventKind::Other(_));
         let shape_ok = !known
@@ -479,7 +526,11 @@ pub(super) fn rounds(response: &Response, context: &Context) -> Result<RoundHist
     )?;
     let asked = &context.indexer;
     for round in &answer.rounds {
-        block_ok(context, &round.snapshot_block_identifier)?;
+        entry_ok(
+            context,
+            &answer.block_identifier,
+            &round.snapshot_block_identifier,
+        )?;
         ensure(
             round.round >= 1
                 && round.rank >= 1
@@ -508,8 +559,12 @@ fn effective_from(declared: u64, days: u32) -> Option<u64> {
         .checked_mul(length)
 }
 
-fn terms_entry_ok(context: &Context, entry: &TermsEntry) -> Result<u64, Error> {
-    block_ok(context, &entry.block_identifier)?;
+fn terms_entry_ok(
+    context: &Context,
+    stamp: &BlockIdentifier,
+    entry: &TermsEntry,
+) -> Result<u64, Error> {
+    entry_ok(context, stamp, &entry.block_identifier)?;
     let epoch = context.indexer.epoch_unix;
     let effective = seconds_of(epoch, entry.timestamp)
         .and_then(|declared| effective_from(declared, entry.interval_days));
@@ -537,7 +592,7 @@ pub(super) fn terms(response: &Response, context: &Context) -> Result<TermsTimel
         .ok_or_else(|| Error::bad(200, "the stamp is not a whole second"))?;
     let mut effective = Vec::with_capacity(answer.terms.len());
     for entry in &answer.terms {
-        effective.push(terms_entry_ok(context, entry)?);
+        effective.push(terms_entry_ok(context, &answer.block_identifier, entry)?);
     }
     ensure(
         rising(
@@ -549,7 +604,10 @@ pub(super) fn terms(response: &Response, context: &Context) -> Result<TermsTimel
         "the terms are not oldest first",
     )?;
     let in_force = match &answer.in_force {
-        Some(entry) => Some((entry, terms_entry_ok(context, entry)?)),
+        Some(entry) => Some((
+            entry,
+            terms_entry_ok(context, &answer.block_identifier, entry)?,
+        )),
         None => None,
     };
     ensure(
@@ -611,6 +669,7 @@ fn interval_ok(
             && interval.owed
                 == basis_points(interval.pool, u128::from(interval.terms.share_basis_points))
             && interval.expected <= interval.owed
+            && (interval.snapshots > 0 || interval.expected == 0)
             && interval.credited <= interval.expected
             && interval.expected - interval.credited == interval.shortfall
             && ppm(interval.credited, interval.expected) == Some(interval.ratio_ppm)
@@ -681,8 +740,72 @@ pub(super) fn sharing(response: &Response, context: &Context) -> Result<SharingA
                 && sum(|i| i.credited) == Some(summary.credited),
             "the summary is not the sum of the closed intervals",
         )?;
+        if let Some(line) = &summary.voter {
+            let voter_sum = |pick: fn(&VoterLine) -> u128| -> Option<u128> {
+                closed.iter().try_fold(0u128, |total, i| {
+                    total.checked_add(i.voter.as_ref().map(pick)?)
+                })
+            };
+            ensure(
+                voter_sum(|l| l.expected) == Some(line.expected)
+                    && voter_sum(|l| l.credited) == Some(line.credited),
+                "the summary's voter line is not the sum of the intervals' lines",
+            )?;
+        }
     }
     Ok(answer)
+}
+
+/// The fields of a memo that has the declaration grammar's shape (the version prefix, each
+/// field once, a name of the three, a value of unreserved characters and percent escapes),
+/// decoded, in the order operator, host, country; `None` for any other memo.
+fn memo_fields(memo: &str) -> Option<[Option<String>; 3]> {
+    let mut parts = memo.split(' ');
+    if parts.next()? != MEMO_PREFIX {
+        return None;
+    }
+    let mut fields: [Option<String>; 3] = [None, None, None];
+    for part in parts {
+        let (name, value) = part.split_once('=')?;
+        let slot = match name {
+            "operator" => 0,
+            "host" => 1,
+            "country" => 2,
+            _ => return None,
+        };
+        let cell = fields.get_mut(slot)?;
+        if cell.is_some() {
+            return None;
+        }
+        *cell = Some(percent_decoded(value)?);
+    }
+    Some(fields)
+}
+
+fn percent_decoded(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
+    let digit = |byte: u8| {
+        char::from(byte)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let mut bytes = value.bytes();
+    let mut decoded = Vec::new();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'%' => {
+                let high = digit(bytes.next()?)?;
+                let low = digit(bytes.next()?)?;
+                decoded.push((high << 4) | low);
+            }
+            b'-' | b'.' | b'_' | b'~' => decoded.push(byte),
+            other if other.is_ascii_alphanumeric() => decoded.push(other),
+            _ => return None,
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 /// A text a validator declared: 1 to 64 bytes. (The character rules are the declaration
@@ -695,11 +818,22 @@ fn country_ok(text: Option<&String>) -> bool {
     text.is_none_or(|text| text.len() == 2 && text.bytes().all(|b| b.is_ascii_uppercase()))
 }
 
-fn declaration_ok(context: &Context, record: &DeclarationRecord) -> Result<(), Error> {
-    block_ok(context, &record.block_identifier)?;
+fn declaration_ok(
+    context: &Context,
+    stamp: &BlockIdentifier,
+    record: &DeclarationRecord,
+) -> Result<(), Error> {
+    entry_ok(context, stamp, &record.block_identifier)?;
     let fields = [&record.operator, &record.host, &record.country];
     let shape_ok = if record.parsed {
-        record.memo.starts_with(MEMO_PREFIX)
+        // The fields are the memo's: the grammar's shape, decoded (its character rules, which
+        // need the Unicode category tables, are the memo reader's).
+        memo_fields(&record.memo)
+            == Some([
+                record.operator.clone(),
+                record.host.clone(),
+                record.country.clone(),
+            ])
             && record.complete == Some(fields.iter().all(|field| field.is_some()))
     } else {
         record.complete.is_none() && fields.iter().all(|field| field.is_none())
@@ -728,10 +862,10 @@ pub(super) fn declarations(
         answer.next_offset,
     )?;
     for record in &answer.declarations {
-        declaration_ok(context, record)?;
+        declaration_ok(context, &answer.block_identifier, record)?;
     }
     if let Some(current) = &answer.current {
-        declaration_ok(context, current)?;
+        declaration_ok(context, &answer.block_identifier, current)?;
         ensure(
             current.parsed,
             "the declaration that applies is a parsed one",
@@ -744,10 +878,13 @@ pub(super) fn declarations(
         ),
         "the declarations are not newest first",
     )?;
+    // `current` is the newest parsed declaration: on the first page it is the first parsed
+    // entry, and when that page holds the whole list and none is parsed there is no `current`.
     let first_page = context.paging.is_none_or(|paging| paging.offset() == 0);
-    if first_page && let Some(newest) = answer.declarations.iter().find(|d| d.parsed) {
+    let newest = answer.declarations.iter().find(|d| d.parsed);
+    if first_page && (newest.is_some() || answer.next_offset.is_none()) {
         ensure(
-            answer.current.as_ref() == Some(newest),
+            answer.current.as_ref() == newest,
             "the declaration that applies is not the newest parsed one",
         )?;
     }
@@ -790,16 +927,28 @@ pub(super) fn reliability(
     )?;
     for window in &answer.windows {
         let slots = u128::from(window.produced) + u128::from(window.missed);
-        let figure_ok = match (window.ppm, window.reason) {
-            (Some(figure), None) => {
-                slots > 0
-                    && scaled_ratio(1_000_000, u128::from(window.produced), slots)
-                        == Some(u128::from(figure))
-            }
-            (None, Some(super::models::NoFigure::NoSlots)) => slots == 0,
-            (None, Some(super::models::NoFigure::InsufficientHistory)) => true,
-            _ => false,
-        };
+        // The window is [max(0, T - L days), T]: a seat cannot have been held for longer.
+        let covered = answer
+            .as_of_seconds
+            .min(u64::from(window.days) * SECONDS_PER_DAY);
+        // The figure exists when the seat was held for 7 days and there is a slot; without a
+        // slot after 7 days the reason is `no_slots`, before 7 days `insufficient_history`.
+        let figure_ok = window.seated_seconds <= covered
+            && match (window.ppm, window.reason) {
+                (Some(figure), None) => {
+                    window.seated_seconds >= SEATED_FOR_FIGURE
+                        && slots > 0
+                        && scaled_ratio(1_000_000, u128::from(window.produced), slots)
+                            == Some(u128::from(figure))
+                }
+                (None, Some(super::models::NoFigure::NoSlots)) => {
+                    window.seated_seconds >= SEATED_FOR_FIGURE && slots == 0
+                }
+                (None, Some(super::models::NoFigure::InsufficientHistory)) => {
+                    window.seated_seconds < SEATED_FOR_FIGURE
+                }
+                _ => false,
+            };
         ensure(
             figure_ok,
             "a reliability figure does not follow the specification",
@@ -836,7 +985,9 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
             && answer.block_time_seconds >= 1,
         "the snapshot's window, source, seats or block time do not follow the specification",
     )?;
-    let window_seconds = u64::from(answer.window_days) * SECONDS_PER_DAY;
+    let now = seconds_of(context.indexer.epoch_unix, answer.timestamp)
+        .ok_or_else(|| Error::bad(200, "the stamp is not a whole second"))?;
+    let window_seconds = now.min(u64::from(answer.window_days) * SECONDS_PER_DAY);
     for validator in &answer.validators {
         let payouts_ok = validator.payouts.as_ref().is_none_or(|payouts| {
             let per_weight = if payouts.weight_days == 0 {

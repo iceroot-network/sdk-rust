@@ -995,17 +995,9 @@ fn validator_sharing_checks_the_formulas_of_the_measurement() {
     assert_eq!(settling.summary.closed_intervals, 1);
 
     // Plain-number edits that break a stated formula or rule.
-    for (field, number) in [("ratio_ppm", json!(318_985)), ("snapshots", json!(4))] {
-        let edited = plain_value_edit("indexer-validator-sharing.answer.json", |d| {
-            d["intervals"][0][field] = number.clone();
-        });
-        assert_eq!(
-            call.decode(&edited).is_ok(),
-            field == "snapshots",
-            "{field}"
-        );
-    }
     for edit in [
+        |d: &mut Value| d["intervals"][0]["ratio_ppm"] = json!(318_985),
+        |d: &mut Value| d["intervals"][0]["snapshots"] = json!(0),
         |d: &mut Value| d["intervals"][0]["owed"] = json!("1064000000000000001"),
         |d: &mut Value| d["intervals"][0]["shortfall"] = json!("724600000000000001"),
         |d: &mut Value| d["intervals"][0]["state"] = json!("settling"),
@@ -1318,4 +1310,196 @@ fn the_indexers_network_status_keeps_the_lag_it_adds_hand_written_from_the_spec(
         call.decode(&answer("network-status.other-genesis.answer.json")),
         Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
     ));
+}
+
+#[test]
+fn an_offset_past_the_end_is_an_empty_page_not_a_contradiction() {
+    let indexer = indexer();
+    let call = indexer
+        .search_blocks(&BlockSearch::default(), page(500, 10))
+        .unwrap();
+    let empty = plain_value_edit("indexer-search-blocks.answer.json", |d| {
+        d["blocks"] = json!([]);
+        d["total_count"] = json!(3);
+    });
+    assert!(call.decode(&empty).unwrap().blocks.is_empty());
+    // A page with entries that reach past the total is a contradiction.
+    bad(call.decode(&answer("indexer-search-blocks.answer.json")));
+}
+
+#[test]
+fn the_height_filters_hold_under_or_and_entries_lie_at_or_below_the_stamp() {
+    let indexer = indexer();
+    let or = TransactionSearch {
+        operator: Some(Operator::Or),
+        sender: Some(BOB.to_owned()),
+        min_block: Some(2),
+        ..TransactionSearch::default()
+    };
+    // The match is in block 1: a height filter is not a condition `or` can drop.
+    bad(indexer
+        .search_transactions(&or, Paging::first())
+        .unwrap()
+        .decode(&answer("indexer-search-transactions.answer.json")));
+    // A plain height edit puts the found transaction above the stamp (block 2).
+    let any = indexer
+        .search_transactions(&TransactionSearch::default(), Paging::first())
+        .unwrap();
+    bad(any.decode(&plain_value_edit(
+        "indexer-search-transactions.answer.json",
+        |d| {
+            d["transactions"][0]["block_identifier"]["index"] = json!(3);
+        },
+    )));
+}
+
+#[test]
+fn the_event_log_is_not_accepted_short_or_wrongly_empty() {
+    let indexer = indexer();
+    let last = indexer.events_blocks(None, None).unwrap();
+    // The log has more events than the page holds (a plain number edit of max_sequence).
+    bad(last.decode(&plain_value_edit(
+        "indexer-events-blocks.answer.json",
+        |d| {
+            d["max_sequence"] = json!(5);
+        },
+    )));
+    // Asked from the offset of the last event, an empty list is wrong; past the end it is right.
+    let at_end = indexer.events_blocks(Some(1), None).unwrap();
+    let empty = |d: &mut Value| d["events"] = json!([]);
+    bad(at_end.decode(&plain_value_edit(
+        "indexer-events-blocks.answer.json",
+        empty,
+    )));
+    let beyond = indexer.events_blocks(Some(2), None).unwrap();
+    assert!(
+        beyond
+            .decode(&plain_value_edit(
+                "indexer-events-blocks.answer.json",
+                empty
+            ))
+            .is_ok()
+    );
+    // Asked for the first event only, two events are more than the page.
+    let one = indexer.events_blocks(Some(0), Some(1)).unwrap();
+    bad(one.decode(&answer("indexer-events-blocks.answer.json")));
+}
+
+#[test]
+fn a_declaration_must_be_what_its_memo_says() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_declarations(&exampleval(), None, Paging::first())
+        .unwrap();
+    for edit in [
+        |d: &mut Value| d["declarations"][2]["country"] = json!("FR"),
+        |d: &mut Value| {
+            d["declarations"][0]["memo"] = json!("iceroot:decl:v10 country=DE");
+            d["current"]["memo"] = json!("iceroot:decl:v10 country=DE");
+        },
+        |d: &mut Value| {
+            d["declarations"][2]["memo"] = json!("iceroot:decl:v1 country=DE country=DE");
+        },
+        |d: &mut Value| d["declarations"][2]["memo"] = json!("iceroot:decl:v1 country=DE,"),
+        // The newest parsed memo is not `current`: the first entry is made the unparsed one.
+        |d: &mut Value| {
+            d["declarations"][0]["parsed"] = json!(false);
+            for field in ["operator", "host", "country", "complete"] {
+                d["declarations"][0].as_object_mut().unwrap().remove(field);
+            }
+        },
+        // A stamp below the declaring block.
+        |d: &mut Value| d["block_identifier"]["index"] = json!(50),
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-declarations.full.answer.json",
+            edit,
+        )));
+    }
+}
+
+#[test]
+fn reliability_figures_follow_the_seven_day_rule_of_the_specification() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_reliability(&exampleval(), None, &[])
+        .unwrap();
+    assert!(
+        call.decode(&answer("indexer-validator-reliability.history.answer.json"))
+            .is_ok()
+    );
+    for edit in [
+        // A figure after 100,000 seat seconds: below the 7 days the figure needs.
+        |d: &mut Value| d["windows"][2]["seated_seconds"] = json!(100_000),
+        // More seat time than the as-of time (and than the 30-day window) can hold.
+        |d: &mut Value| d["windows"][0]["seated_seconds"] = json!(2_000_000),
+        // `no_slots` needs 7 days of seat.
+        |d: &mut Value| d["windows"][0]["seated_seconds"] = json!(405_000),
+        // `insufficient_history` must be below 7 days.
+        |d: &mut Value| d["windows"][1]["seated_seconds"] = json!(700_000),
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-reliability.history.answer.json",
+            edit,
+        )));
+    }
+}
+
+#[test]
+fn the_received_table_keeps_its_structure_by_height_and_order() {
+    let indexer = indexer();
+    let call = indexer
+        .account_received(ALICE, &ReceivedQuery::default(), Paging::first())
+        .unwrap();
+    // An issue row belongs to the genesis block alone.
+    bad(call.decode(&plain_value_edit(
+        "indexer-account-received.answer.json",
+        |d| {
+            d["rows"][0]["block_identifier"]["index"] = json!(2);
+        },
+    )));
+    let query = ReceivedQuery {
+        kinds: vec![
+            ReceivedKind::Reward,
+            ReceivedKind::Donation,
+            ReceivedKind::Transfer,
+            ReceivedKind::Issue,
+        ],
+        ..ReceivedQuery::default()
+    };
+    let all = indexer
+        .account_received(ALICE, &query, Paging::first())
+        .unwrap();
+    // The reward is the last row of its block, so the newest-first list shows it first; a
+    // donation before the reward breaks the reverse of the table order.
+    bad(all.decode(&plain_value_edit(
+        "indexer-account-received.kinds.answer.json",
+        |d| {
+            d["rows"][0]["kind"] = json!("donation");
+            d["rows"][1]["kind"] = json!("reward");
+        },
+    )));
+}
+
+#[test]
+fn the_summarys_voter_line_is_the_sum_of_the_intervals_lines() {
+    let indexer = indexer();
+    let with_voter = SharingQuery {
+        voter: Some(VOTER.to_owned()),
+        ..SharingQuery::default()
+    };
+    let call = indexer
+        .validator_sharing(&exampleval(), &with_voter, Paging::first())
+        .unwrap();
+    assert!(
+        call.decode(&answer("indexer-validator-sharing.voter.answer.json"))
+            .is_ok()
+    );
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-sharing.voter.answer.json",
+        |d| {
+            d["summary"]["voter"]["expected"] = json!("239400000000000001");
+            d["summary"]["voter"]["shortfall"] = json!("1");
+        },
+    )));
 }

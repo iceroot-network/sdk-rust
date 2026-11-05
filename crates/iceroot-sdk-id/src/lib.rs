@@ -20,6 +20,9 @@
 //! - [`ceremony`]: [`IdCeremony`], the context of the signatures inside the genesis block.
 //! - [`chain`]: [`IdChain`], the network description bound to an ID profile: chain id, genesis
 //!   hash, address prefix, and the signing scope.
+//! - [`wire`]: the types of Heartwood Core that appear in this crate's signatures (keys,
+//!   signatures, witness entries, operation kinds, the transaction rules), re-exported so that a
+//!   binding needs no dependency of its own on them.
 //! - [`relay`]: the chain pin the node API client holds a relay to, the check of a relay's
 //!   configuration against an [`IdChain`], and the fee floor read from that configuration.
 //!
@@ -56,6 +59,7 @@ pub mod fee;
 pub mod key;
 pub mod names;
 pub mod relay;
+pub mod wire;
 
 pub use crate::account::IdAccount;
 pub use crate::address::IdAddress;

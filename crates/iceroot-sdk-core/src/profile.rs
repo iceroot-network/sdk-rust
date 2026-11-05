@@ -10,9 +10,11 @@
 //! - [`Profile::devnet`]: a devnet in today's formats, served by the backend of the reference
 //!   implementation's formats and relay API.
 //!   This is the profile the SDK fully supports now.
-//! - [`Profile::devnet_pq`] and [`Profile::id_devnet`]: the IceRoot stages to come, declared so
-//!   that applications can list and select them. Every capability is off until the SDK release
-//!   that supports the stage, so any use fails with [`Error::UnsupportedOnNetwork`].
+//! - [`Profile::devnet_pq`]: the post-quantum stage of today's backend, declared so that
+//!   applications can list and select it. Every capability is off until the SDK release that
+//!   supports the stage, so any use fails with [`Error::UnsupportedOnNetwork`].
+//! - [`Profile::id_devnet`]: the IceRoot chain's own formats, with the capabilities of the
+//!   builders this release has for them.
 //!
 //! The public testnet and mainnet have no profile yet: each gets its compiled-in chain identity in
 //! the release made when its genesis is fixed, so no application can point at a guessed identity.
@@ -443,8 +445,13 @@ impl Profile {
     }
 
     /// A fresh-genesis devnet in the IceRoot formats, with the `tice` prefix that every network but
-    /// mainnet uses. Declared only: every capability is off until the SDK release that supports
-    /// the IceRoot formats.
+    /// mainnet uses. The capabilities are those of the builders this release has for the IceRoot
+    /// formats: connecting, phrase accounts, transfers, burns, votes, validator registration, the
+    /// second key, key rotation, multisignature accounts, names, declared reward sharing and the
+    /// transaction id before signing. The rest stay off: validator resignation (no builder),
+    /// validator names (names are for any account here), native assets, swaps, hashed time-locks
+    /// and time-locks (not in these formats), finality, history search and live events (the
+    /// indexer's), message signing, the legacy passphrase import and migration exits.
     ///
     /// The options are checked here, and the first bad one is refused with
     /// [`Error::InvalidProfile`]: each relay and the indexer must be an `http` or `https` URL with
@@ -505,7 +512,20 @@ impl Profile {
             },
             key_scheme: KeyScheme::Slip10MlDsa65,
             coin_type: TEST_COIN_TYPE,
-            capabilities: Capabilities::NONE,
+            capabilities: Capabilities::of(&[
+                Capability::Connect,
+                Capability::PhraseAccounts,
+                Capability::Transfer,
+                Capability::Burn,
+                Capability::Vote,
+                Capability::ValidatorRegistration,
+                Capability::SecondKey,
+                Capability::KeyRotation,
+                Capability::Multisig,
+                Capability::Names,
+                Capability::ShareDeclare,
+                Capability::TransactionIdBeforeSigning,
+            ]),
         })
     }
 
@@ -719,11 +739,41 @@ mod tests {
     }
 
     #[test]
-    fn declared_profiles_have_no_capability() {
+    fn the_post_quantum_profile_has_no_capability_and_the_id_profile_has_its_builders() {
         let pq = Profile::devnet_pq(DevnetOptions::default());
         let id = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
         assert_eq!(pq.capabilities().iter().count(), 0);
-        assert_eq!(id.capabilities().iter().count(), 0);
+        let on: Vec<&str> = id.capabilities().iter().map(Capability::as_str).collect();
+        assert_eq!(
+            on,
+            [
+                "connect",
+                "phrase-accounts",
+                "transfer",
+                "burn",
+                "vote",
+                "validator-registration",
+                "second-key",
+                "key-rotation",
+                "multisig",
+                "names",
+                "share-declare",
+                "transaction-id-before-signing",
+            ]
+        );
+        for off in [
+            Capability::ValidatorResignation,
+            Capability::ValidatorNames,
+            Capability::Assets,
+            Capability::Finality,
+            Capability::HistorySearch,
+            Capability::LiveEvents,
+            Capability::MessageSigning,
+            Capability::LegacyPassphraseImport,
+            Capability::MigrationExit,
+        ] {
+            assert!(!id.capabilities().has(off), "{off}");
+        }
         assert_eq!(pq.backend(), Backend::SolarCompatible);
         assert_eq!(pq.chain().network_byte, Some(DEVNET_NETWORK_BYTE));
         assert_eq!(id.backend(), Backend::IceRoot);

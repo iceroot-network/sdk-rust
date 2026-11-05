@@ -13,8 +13,9 @@ use crate::json;
 /// genesisHash? }, keyScheme }`.
 ///
 /// A `solar-compat` profile with the `bip32-secp256k1` scheme is a devnet in today's formats
-/// (network byte 90 unless given); the other combinations are the declared later stages, whose
-/// capabilities are all off in this release.
+/// (network byte 90 unless given); the `iceroot` backend with ML-DSA-65 keys is the IceRoot
+/// chain's own formats (the capabilities of its builders are on); the other combination is a
+/// declared later stage, whose capabilities are all off in this release.
 pub fn from_json(json: &str) -> Result<Profile> {
     let object = json::parse_object(json, "the profile")?;
     read(&object)

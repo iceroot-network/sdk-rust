@@ -36,7 +36,7 @@ fn w0_phrase() -> Mnemonic {
 }
 
 fn id_profile() -> Profile {
-    Profile::id_devnet(IdDevnetOptions::default())
+    Profile::id_devnet(IdDevnetOptions::default()).unwrap()
 }
 
 fn at(seed: &iceroot_sdk_core::phrase::Seed, path: &str) -> String {

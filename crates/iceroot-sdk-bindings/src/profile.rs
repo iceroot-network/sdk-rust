@@ -94,12 +94,14 @@ fn read(object: &Map<String, Value>) -> Result<Profile> {
             }
         }
         ("solar-compat", "slip10-mldsa65") => Profile::devnet_pq(DevnetOptions { relays, nethash }),
+        // The core refuses a bad relay, indexer, chain id or genesis hash with its own
+        // InvalidProfile.
         ("iceroot", "slip10-mldsa65") => Profile::id_devnet(IdDevnetOptions {
             relays,
             indexer,
             chain_id: json::optional_string(chain, "chainId")?.map(str::to_owned),
             genesis_hash: json::optional_string(chain, "genesisHash")?.map(str::to_owned),
-        }),
+        })?,
         _ => {
             return Err(BindingError::profile(format!(
                 "no profile has the backend {backend:?} with the key scheme {key_scheme:?}"
@@ -197,5 +199,36 @@ mod tests {
             message_network(&later).unwrap_err().code(),
             "UnsupportedOnNetwork"
         );
+    }
+
+    fn id_devnet(api_extra: &str, chain: &str) -> String {
+        format!(
+            r#"{{"id":"id-devnet","backend":"iceroot","api":{{"relays":["http://127.0.0.1:4003/api"]{api_extra}}},"chain":{{{chain}}},"keyScheme":"slip10-mldsa65","coinType":1}}"#
+        )
+    }
+
+    #[test]
+    fn an_id_profile_is_checked_when_it_is_read() {
+        let hash = "AB".repeat(32);
+        let profile = from_json(&id_devnet(
+            r#","indexer":"https://indexer.example""#,
+            &format!(r#""chainId":"27668","genesisHash":"{hash}""#),
+        ))
+        .unwrap();
+        assert_eq!(profile.chain().pinned_chain_id(), Ok(Some(27668)));
+        assert_eq!(
+            profile.chain().genesis_hash.as_deref(),
+            Some("ab".repeat(32).as_str())
+        );
+        // Each bad option is refused on its own, with the core's code.
+        for json in [
+            id_devnet("", "").replace("http://127.0.0.1:4003/api", "ftp://node.example/api"),
+            id_devnet(r#","indexer":"indexer.example""#, ""),
+            id_devnet("", r#""chainId":"0""#),
+            id_devnet("", &format!(r#""genesisHash":"{}""#, "ab".repeat(33))),
+        ] {
+            let error = from_json(&json).unwrap_err();
+            assert_eq!(error.code(), "InvalidProfile", "{json}: {error:?}");
+        }
     }
 }

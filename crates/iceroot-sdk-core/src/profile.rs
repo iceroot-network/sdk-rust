@@ -19,6 +19,8 @@
 
 use std::fmt;
 
+use iceroot_sdk_api::Relay;
+
 use crate::error::Error;
 use crate::utils::is_lower_hex;
 
@@ -306,6 +308,10 @@ impl ChainIdentity {
 
 const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1";
 const GENESIS_HASH_REASON: &str = "a genesis hash is 64 hex digits";
+const RELAY_REASON: &str =
+    "a relay URL is http or https with a host, and no credentials, query or fragment";
+const INDEXER_REASON: &str =
+    "the indexer URL is http or https with a host, and no credentials, query or fragment";
 
 /// The chain id in `text`: ASCII digits without a leading zero, from 1 to 2^64 - 1.
 pub fn parse_chain_id(text: &str) -> Option<u64> {
@@ -439,8 +445,51 @@ impl Profile {
     /// A fresh-genesis devnet in the IceRoot formats, with the `tice` prefix that every network but
     /// mainnet uses. Declared only: every capability is off until the SDK release that supports
     /// the IceRoot formats.
-    pub fn id_devnet(options: IdDevnetOptions) -> Profile {
-        Profile {
+    ///
+    /// The options are checked here, and the first bad one is refused with
+    /// [`Error::InvalidProfile`]: each relay and the indexer must be an `http` or `https` URL with
+    /// a host and no credentials, query or fragment (the form [`iceroot_sdk_api::Relay`]
+    /// accepts), the chain id a decimal number from 1 to 2^64 - 1 (see [`parse_chain_id`]), and
+    /// the genesis hash 64 hex digits in either case (see [`parse_genesis_hash`]; it is kept in
+    /// lower case). Options are checked in the order relays, indexer, chain id, genesis hash.
+    pub fn id_devnet(options: IdDevnetOptions) -> Result<Profile, Error> {
+        if options
+            .relays
+            .iter()
+            .any(|relay| Relay::parse(relay).is_err())
+        {
+            return Err(Error::InvalidProfile {
+                reason: RELAY_REASON,
+            });
+        }
+        if let Some(indexer) = &options.indexer
+            && Relay::parse(indexer).is_err()
+        {
+            return Err(Error::InvalidProfile {
+                reason: INDEXER_REASON,
+            });
+        }
+        let chain_id = options
+            .chain_id
+            .map(|text| {
+                parse_chain_id(&text)
+                    .map(|number| number.to_string())
+                    .ok_or(Error::InvalidProfile {
+                        reason: CHAIN_ID_REASON,
+                    })
+            })
+            .transpose()?;
+        let genesis_hash = options
+            .genesis_hash
+            .map(|text| {
+                parse_genesis_hash(&text)
+                    .map(|hash| hash.iter().map(|byte| format!("{byte:02x}")).collect())
+                    .ok_or(Error::InvalidProfile {
+                        reason: GENESIS_HASH_REASON,
+                    })
+            })
+            .transpose()?;
+        Ok(Profile {
             id: "id-devnet".to_owned(),
             backend: Backend::IceRoot,
             stage: Stage::Id,
@@ -450,14 +499,14 @@ impl Profile {
             },
             chain: ChainIdentity {
                 hrp: Some(Hrp::Tice),
-                chain_id: options.chain_id,
-                genesis_hash: options.genesis_hash,
+                chain_id,
+                genesis_hash,
                 ..ChainIdentity::default()
             },
             key_scheme: KeyScheme::Slip10MlDsa65,
             coin_type: TEST_COIN_TYPE,
             capabilities: Capabilities::NONE,
-        }
+        })
     }
 
     /// The same profile under another id, for custom development profiles. The id is carried in
@@ -672,7 +721,7 @@ mod tests {
     #[test]
     fn declared_profiles_have_no_capability() {
         let pq = Profile::devnet_pq(DevnetOptions::default());
-        let id = Profile::id_devnet(IdDevnetOptions::default());
+        let id = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
         assert_eq!(pq.capabilities().iter().count(), 0);
         assert_eq!(id.capabilities().iter().count(), 0);
         assert_eq!(pq.backend(), Backend::SolarCompatible);
@@ -726,7 +775,7 @@ mod tests {
 
     #[test]
     fn chain_identity_is_pinned_and_read_back() {
-        let profile = Profile::id_devnet(IdDevnetOptions::default());
+        let profile = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
         assert_eq!(profile.chain().pinned_chain_id(), Ok(None));
         assert_eq!(profile.chain().pinned_genesis_hash(), Ok(None));
         let hash = "aB".repeat(32);
@@ -743,6 +792,7 @@ mod tests {
         );
         assert_eq!(pinned.chain().pinned_genesis_hash(), Ok(Some([0xab; 32])));
         let largest = Profile::id_devnet(IdDevnetOptions::default())
+            .unwrap()
             .with_chain_id("18446744073709551615")
             .unwrap();
         assert_eq!(largest.chain().pinned_chain_id(), Ok(Some(u64::MAX)));
@@ -750,7 +800,7 @@ mod tests {
 
     #[test]
     fn chain_identity_refusals() {
-        let id = || Profile::id_devnet(IdDevnetOptions::default());
+        let id = || Profile::id_devnet(IdDevnetOptions::default()).unwrap();
         for text in [
             "",
             "0",
@@ -789,14 +839,123 @@ mod tests {
         let devnet = Profile::devnet(DevnetOptions::default());
         assert!(devnet.clone().with_chain_id("27668").is_err());
         assert!(devnet.with_genesis_hash(&"ab".repeat(32)).is_err());
-        // Values given through the options are read back with the same rules.
-        let loose = Profile::id_devnet(IdDevnetOptions {
-            chain_id: Some("007".to_owned()),
-            genesis_hash: Some("ab".to_owned()),
+    }
+
+    fn refused(options: IdDevnetOptions, reason: &'static str) {
+        assert_eq!(
+            Profile::id_devnet(options),
+            Err(Error::InvalidProfile { reason })
+        );
+    }
+
+    #[test]
+    fn a_bad_relay_is_refused_at_construction() {
+        // Well formed text, but not a relay: no host, a scheme the API is not served on, a query.
+        for relay in [
+            "http:///api",
+            "ftp://node.example/api",
+            "http://node.example/api?x=1",
+        ] {
+            refused(
+                IdDevnetOptions {
+                    relays: vec!["http://127.0.0.1:4003/api".to_owned(), relay.to_owned()],
+                    ..IdDevnetOptions::default()
+                },
+                RELAY_REASON,
+            );
+        }
+        let good = Profile::id_devnet(IdDevnetOptions {
+            relays: vec!["http://127.0.0.1:4003/api/".to_owned()],
             ..IdDevnetOptions::default()
-        });
-        assert!(loose.chain().pinned_chain_id().is_err());
-        assert!(loose.chain().pinned_genesis_hash().is_err());
+        })
+        .unwrap();
+        assert_eq!(good.endpoints().relays, ["http://127.0.0.1:4003/api/"]);
+    }
+
+    #[test]
+    fn a_bad_indexer_is_refused_at_construction() {
+        for indexer in [
+            "indexer.example",
+            "http://user:pass@indexer.example",
+            "https://",
+        ] {
+            refused(
+                IdDevnetOptions {
+                    indexer: Some(indexer.to_owned()),
+                    ..IdDevnetOptions::default()
+                },
+                INDEXER_REASON,
+            );
+        }
+        let good = Profile::id_devnet(IdDevnetOptions {
+            indexer: Some("https://indexer.example".to_owned()),
+            ..IdDevnetOptions::default()
+        })
+        .unwrap();
+        assert_eq!(
+            good.endpoints().indexer.as_deref(),
+            Some("https://indexer.example")
+        );
+    }
+
+    #[test]
+    fn a_bad_chain_id_is_refused_at_construction() {
+        // A number, but not a chain id: zero, a leading zero, one past 2^64 - 1.
+        for chain_id in ["0", "007", "18446744073709551616"] {
+            refused(
+                IdDevnetOptions {
+                    chain_id: Some(chain_id.to_owned()),
+                    ..IdDevnetOptions::default()
+                },
+                CHAIN_ID_REASON,
+            );
+        }
+        let good = Profile::id_devnet(IdDevnetOptions {
+            chain_id: Some("27668".to_owned()),
+            ..IdDevnetOptions::default()
+        })
+        .unwrap();
+        assert_eq!(good.chain().pinned_chain_id(), Ok(Some(27668)));
+    }
+
+    #[test]
+    fn a_bad_genesis_hash_is_refused_at_construction() {
+        // Hex, but not 64 digits: one short, one over.
+        for genesis_hash in [
+            &"ab".repeat(31),
+            &"ab".repeat(33),
+            &format!("{}a", "ab".repeat(31)),
+        ] {
+            refused(
+                IdDevnetOptions {
+                    genesis_hash: Some(genesis_hash.clone()),
+                    ..IdDevnetOptions::default()
+                },
+                GENESIS_HASH_REASON,
+            );
+        }
+        let good = Profile::id_devnet(IdDevnetOptions {
+            genesis_hash: Some("AB".repeat(32)),
+            ..IdDevnetOptions::default()
+        })
+        .unwrap();
+        assert_eq!(
+            good.chain().genesis_hash.as_deref(),
+            Some("ab".repeat(32).as_str())
+        );
+    }
+
+    #[test]
+    fn the_first_bad_option_is_the_one_named() {
+        refused(
+            IdDevnetOptions {
+                relays: vec!["ftp://node.example/api".to_owned()],
+                indexer: Some("indexer.example".to_owned()),
+                chain_id: Some("0".to_owned()),
+                genesis_hash: Some("ab".to_owned()),
+            },
+            RELAY_REASON,
+        );
     }
 
     #[test]

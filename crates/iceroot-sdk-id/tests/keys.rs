@@ -173,7 +173,7 @@ fn nothing_prints_a_seed() {
 
     // An account made from a seed of that value, its path, and every error text.
     let phrase = iceroot_sdk_core::Mnemonic::from_entropy(&seed).unwrap();
-    let profile = iceroot_sdk_core::Profile::id_devnet(Default::default());
+    let profile = iceroot_sdk_core::Profile::id_devnet(Default::default()).unwrap();
     let options = iceroot_sdk_core::AccountOptions {
         account: 0,
         index: 0,

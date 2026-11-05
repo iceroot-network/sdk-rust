@@ -184,7 +184,7 @@ fn an_address_is_written_for_one_network_and_read_back_only_there() {
 
 #[test]
 fn addresses_follow_the_profile() {
-    let id = Profile::id_devnet(IdDevnetOptions::default());
+    let id = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
     let address = IdAddress::from_bytes([3; 32]);
     let text = address.to_text_for(&id).unwrap();
     assert!(text.starts_with("tice1"));
@@ -340,7 +340,7 @@ fn network_json(chain_id: u64, hrp: &str, genesis: Option<&str>, slip44: u32) ->
 }
 
 fn profile() -> Profile {
-    Profile::id_devnet(IdDevnetOptions::default())
+    Profile::id_devnet(IdDevnetOptions::default()).unwrap()
 }
 
 fn problem(result: Result<IdChain, Error>) -> ChainProblem {

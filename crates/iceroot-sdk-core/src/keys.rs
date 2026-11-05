@@ -232,7 +232,7 @@ mod tests {
             Account::from_phrase(&devnet(), &phrase, &options(1 << 31, "")),
             Err(Error::InvalidPath { .. })
         ));
-        let id = Profile::id_devnet(IdDevnetOptions::default());
+        let id = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
         assert!(matches!(
             Account::from_phrase(&id, &phrase, &options(0, "")),
             Err(Error::UnsupportedOnNetwork { .. })

@@ -107,7 +107,9 @@ fn profile(name: &str) -> Result<Profile, Failure> {
     match name {
         "devnet" => Ok(Profile::devnet(DevnetOptions::default())),
         "devnet-pq" => Ok(Profile::devnet_pq(DevnetOptions::default())),
-        "id-devnet" => Ok(Profile::id_devnet(IdDevnetOptions::default())),
+        // The default options pin and point at nothing, so no option can be refused here.
+        "id-devnet" => Profile::id_devnet(IdDevnetOptions::default())
+            .map_err(|error| refused(error.to_string())),
         _ => Err(Failure::Usage(
             "--network names no profile of this SDK: use devnet, devnet-pq or id-devnet".to_owned(),
         )),

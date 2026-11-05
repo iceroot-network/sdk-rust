@@ -399,18 +399,24 @@ fn accounts_balances_and_nonces() {
         .decode(&answer("mempool-transaction.answer.json"))
         .unwrap()
         .transaction;
-    let mut ahead = pooled.clone();
-    if let TransactionMetadata::Transaction(sent) = &mut ahead.metadata {
-        sent.nonce = 5;
-    }
-    assert_eq!(
-        details.next_nonce_with(&[pooled.clone(), ahead.clone()]),
-        Some(6)
+    // Hand-written from the specification: the pooled transaction at nonce 5, and one sent by
+    // the other account of the examples.
+    let pooled_at = |fixture: &str, id: &str| {
+        api.mempool_transaction(hash(id), false)
+            .decode(&answer(fixture))
+            .unwrap()
+            .transaction
+    };
+    let ahead = pooled_at(
+        "mempool-transaction.nonce-five.answer.json",
+        "d3da6f976d3a2ada5523315079f9c02c07b178e1b88ba80e04617e1a4f6e1a5e",
     );
-    if let TransactionMetadata::Transaction(sent) = &mut ahead.metadata {
-        sent.sender = BOB.to_owned();
-    }
-    assert_eq!(details.next_nonce_with(&[ahead]), Some(2));
+    let other = pooled_at(
+        "mempool-transaction.other-sender.answer.json",
+        "b41166361c16daa917703f61e3817539b6515d0e4d92a686b20f8681794b25aa",
+    );
+    assert_eq!(details.next_nonce_with(&[pooled.clone(), ahead]), Some(6));
+    assert_eq!(details.next_nonce_with(&[other]), Some(2));
     let mut used_up = details.clone();
     used_up.mempool_nonce = u64::MAX;
     assert_eq!(used_up.next_nonce(), None);
@@ -498,6 +504,48 @@ fn a_relay_of_another_chain_is_refused_before_anything_else_is_used() {
         let err = api.status().decode(&answer(fixture));
         assert!(matches!(err, Err(Error::WrongChain(_))), "{fixture}");
     }
+}
+
+#[test]
+fn every_stamped_route_holds_the_relay_to_the_pinned_chain() {
+    // Hand-written from the specification: the example answer of each route, stamped with the
+    // genesis block of another chain, a well-formed answer that breaks one stated rule.
+    let api = api();
+    let asked = [FeeQuery {
+        operation: "TRANSFER".into(),
+        size: 5426,
+        signatures: 1,
+    }];
+    let refused = |result: Result<(), Error>| match result {
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { expected, actual })) => {
+            assert_eq!((expected.as_str(), &actual[..4]), (GENESIS, "5c97"));
+        }
+        other => panic!("{other:?}"),
+    };
+    refused(
+        api.fees(&asked)
+            .unwrap()
+            .decode(&answer("network-fees.other-genesis.answer.json"))
+            .map(drop),
+    );
+    refused(
+        api.account_balance(ALICE, None, &[])
+            .unwrap()
+            .decode(&answer("account-balance.other-genesis.answer.json"))
+            .map(drop),
+    );
+    refused(
+        api.account_all_balances(BOB, None, &[])
+            .unwrap()
+            .decode(&answer("account-all-balances.other-genesis.answer.json"))
+            .map(drop),
+    );
+    refused(
+        api.account_details(ALICE, false)
+            .unwrap()
+            .decode(&answer("account-details.other-genesis.answer.json"))
+            .map(drop),
+    );
 }
 
 #[test]
@@ -598,6 +646,7 @@ fn the_nodes_errors_are_typed() {
         panic!()
     };
     assert_eq!(elsewhere.code, ErrorCode::NotSupported);
+    assert_eq!(elsewhere.served_by.as_deref(), Some("indexer"));
     let history = api
         .account_balance(
             ALICE,

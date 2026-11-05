@@ -1,0 +1,10 @@
+{
+  "block_identifier": { "index": 1, "hash": "5c97bf2648551e10290801149f85a3fdd5c874d9dc2b1522e834152fb2e6b0f5" },
+  "timestamp": 1767225608000,
+  "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry",
+  "exists": true,
+  "nonce": "0",
+  "mempool_nonce": "1",
+  "authentication": { "state": "none" },
+  "ever_validator": false
+}

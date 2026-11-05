@@ -244,8 +244,8 @@ fn the_nonce_and_the_fee_floor_come_from_the_account_and_the_pool() {
         "network-configuration.full-milestone.answer.json",
     ))
     .unwrap();
-    // The account has confirmed nonce 0 and one transaction in the pool (nonce 1): next is 2,
-    // and it has no key on record, so the transaction carries one.
+    // The account has confirmed nonce 0 and its nonce-1 transaction in the pool: next is 2, and
+    // only a nonce-1 transaction carries the key.
     let facts = signing_facts(
         &details,
         std::slice::from_ref(&pooled.transaction),

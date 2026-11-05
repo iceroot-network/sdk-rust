@@ -42,9 +42,14 @@ another chain (a valid answer with another chain id, genesis hash or network nam
 `account-details.full.request.json`, `block-transaction.answer.json` (the first transaction of
 block 1 in a `transaction` field, as the specification states), `mempool.page.answer.json`,
 `mempool.last-page.answer.json`, `account-details.new.answer.json`,
-`account-details.full.answer.json`, `network-configuration.full-milestone.answer.json` (the
+`account-details.full.answer.json`, `mempool-transaction.nonce-five.answer.json` (the example pooled
+transaction at nonce 5 with an identifier of its own), `mempool-transaction.other-sender.answer.json`
+(the same, sent by the other account of the examples), `network-configuration.full-milestone.answer.json` (the
 example with the fee values a real network lists), `network-configuration.other-*.answer.json`,
-`network-status.other-*.answer.json`, and the
+`network-status.other-*.answer.json`, `network-fees.other-genesis.answer.json`,
+`account-balance.other-genesis.answer.json`, `account-all-balances.other-genesis.answer.json`,
+`account-details.other-genesis.answer.json` (each the example answer of its route, stamped with the
+genesis block of another chain), and the
 `error-*.answer.json` files (an error of the table with no example of its own).
 
 Hand written for the second half of the routes: `validator.answer.json` (the validator of the list

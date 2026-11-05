@@ -904,7 +904,9 @@ fn the_next_page_follows_next_offset_and_ends_with_it() {
             "{answer}"
         );
     }
-    for not_paged in [r#"{"next_offset":1}"#, r#"{"events":[]}"#, "[]", "null"] {
+    // Answers that are objects but not a page; a bare array or null in the answer position is
+    // in the security test list, not here.
+    for not_paged in [r#"{"next_offset":1}"#, r#"{"events":[]}"#] {
         assert_eq!(
             code(&fails(next_page(not_paged, &asked))),
             "InvalidArgument",

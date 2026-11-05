@@ -18,9 +18,9 @@
 //! | `NameListUnavailable` | a name list version this release lacks | |
 //! | `DecodeRefused` | transaction bytes the decoder refuses | `reason` |
 //! | `InvalidPublicKey`, `InvalidSignature` | key or signature text | |
-//! | `Indexer` | an indexer that cannot be used | `problem`: `relay-of-other-chain`, `halted` or `behind` (with `needed` and `indexed`, decimal strings) |
+//! | `Indexer` | an indexer that cannot be used | `problem`: `relay-of-other-chain`, `halted` or `behind` (with `needed` and `indexed`, decimal strings), or `other` for a problem of a later release |
 //! | `InvalidDeclaration` | a memo that is no declaration, or a declaration that cannot be written | `problem`, and `field`, `reason` (and `character`) for a value |
-//! | `SnapshotPages` | pages that are not the pages of one read of the snapshot route | `problem`: `no-pages`, `mixed-pages`, `out-of-order` or `incomplete` (with `held` and `total`) |
+//! | `SnapshotPages` | pages that are not the pages of one read of the snapshot route | `problem`: `no-pages`, `mixed-pages`, `out-of-order` or `incomplete` (with `held` and `total`), or `other` for a problem of a later release |
 //! | `EventStream` | the event stream cannot be used any further (a value of `push`, not thrown) | `problem`, see [`super::stream`] |
 //!
 //! The errors of the core (a recovery phrase, a profile) keep the core's codes, and the node API's

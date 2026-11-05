@@ -20,7 +20,7 @@
 //! `empty`, `too-long`, `not-utf8`, `character` with the code point in `character`, `edge-space`,
 //! `not-country-code`). Pages that do not make one read of the snapshot are `SnapshotPages` with
 //! `details.problem`: `no-pages`, `mixed-pages`, `out-of-order` or `incomplete` (with `held` and
-//! `total`); a snapshot the vote library refuses is its own `InvalidSnapshot`.
+//! `total`), and `other` for a problem a later release adds that this one cannot name; a snapshot the vote library refuses is its own `InvalidSnapshot`.
 
 use iceroot_sdk::api::v2::{
     Declaration, DeclarationField, DeclarationProblem, NameAnswer, SnapshotAnswer, Transaction,

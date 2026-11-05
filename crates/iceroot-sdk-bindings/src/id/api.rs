@@ -107,6 +107,9 @@ impl From<Error> for BindingError {
     }
 }
 
+/// The details of a chain mismatch: `problem` is `chain-id`, `genesis-hash`, `network`,
+/// `address-prefix` or `ceremony-id` (with `expected` and, except for the prefix, `actual`), or
+/// `other` for a mismatch a later release adds that this one cannot name.
 pub(super) fn mismatch_details(mismatch: &ChainMismatch) -> Value {
     match mismatch {
         ChainMismatch::ChainId { expected, actual } => json!({
@@ -131,7 +134,8 @@ pub(super) fn mismatch_details(mismatch: &ChainMismatch) -> Value {
 }
 
 /// The details of an indexer that cannot be used: `problem` is `relay-of-other-chain`, `halted`
-/// or `behind` (with `needed` and `indexed`, the heights as decimal strings).
+/// or `behind` (with `needed` and `indexed`, the heights as decimal strings), or `other` for a
+/// problem a later release adds that this one cannot name.
 fn indexer_details(problem: &IndexerProblem) -> Value {
     match problem {
         IndexerProblem::RelayOfOtherChain => json!({ "problem": "relay-of-other-chain" }),

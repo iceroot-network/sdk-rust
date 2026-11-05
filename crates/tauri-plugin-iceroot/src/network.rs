@@ -238,6 +238,15 @@ impl Session {
     /// now), then that relay's node configuration, refusing a node of another chain, and the
     /// node's status.
     pub(crate) async fn connect(profile: &Profile, options: ConnectOptions) -> Result<Connected> {
+        // The first contact below is a request of the Solar-compatible node API; a profile of the
+        // IceRoot backend is read through the v2 client and is never sent one.
+        if profile.backend() != iceroot_sdk::profile::Backend::SolarCompatible {
+            return Err(iceroot_sdk::Error::UnsupportedOnNetwork {
+                capability: iceroot_sdk::profile::Capability::Connect,
+                profile: profile.id().to_owned(),
+            }
+            .into());
+        }
         profile.require(iceroot_sdk::profile::Capability::Connect)?;
         let options = http_options(options);
         let relays = relays(profile)?
@@ -846,6 +855,21 @@ mod tests {
             r#"{{"id":"devnet","backend":"solar-compat","api":{{"relays":["{relay}"]}},"chain":{{"networkByte":90}},"keyScheme":"bip32-secp256k1"}}"#
         ))
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_of_the_iceroot_backend_is_refused_before_any_request_is_sent() {
+        let (relay, seen) = recorded_relay().await;
+        let profile = iceroot_sdk_bindings::profile::from_json(&format!(
+            r#"{{"id":"id-devnet","backend":"iceroot","api":{{"relays":["{relay}"]}},"chain":{{}},"keyScheme":"slip10-mldsa65","coinType":1}}"#
+        ))
+        .unwrap();
+        let options: ConnectOptions = serde_json::from_str(r#"{"rateLimit":false}"#).unwrap();
+        let Err(error) = Session::connect(&profile, options).await else {
+            panic!("an ID profile was connected");
+        };
+        assert_eq!(error.code(), "UnsupportedOnNetwork");
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

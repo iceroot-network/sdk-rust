@@ -32,7 +32,8 @@
 //!   wallet sees it) and the signing account first. [`sign`] and [`sign_bytes`] refuse, with
 //!   [`Error::InvalidArgument`], any text that [`crate::signin::parse`] accepts for some network,
 //!   origin, account and time: a challenge that has lapsed, or names another network, is refused
-//!   too.
+//!   too. So is a sign-in message of version 2 ([`crate::signin::v2`]), whichever chain it names;
+//!   [`plain_text`] is the one check, which the signers of the chain's own formats call as well.
 //! - An account link or its revocation ([`crate::link`]) joins a GitHub account to the account,
 //!   or ends that link. [`sign`] and [`sign_bytes`] refuse, with [`Error::InvalidArgument`], text
 //!   whose first line is a link's or a revocation's ([`crate::link::TITLE`],
@@ -130,6 +131,19 @@ pub fn sign_bytes_with(
     aux: Aux,
 ) -> Result<MessageSignature, Error> {
     check_signer(profile, account)?;
+    let text = plain_text(message)?;
+    signature_of(profile, account, text, aux)
+}
+
+/// `message` as the text a plain message signature may cover, in any profile: UTF-8 text that is
+/// not an ownership proof's, an account link's or a sign-in message's of either version (see
+/// [`crate::signin::is_sign_in_text`]). The signers of the other formats call this before they
+/// sign, so every profile refuses the same text.
+///
+/// # Errors
+///
+/// [`Error::InvalidArgument`] with the reason of the refusal.
+pub fn plain_text(message: &[u8]) -> Result<&str, Error> {
     let Ok(text) = std::str::from_utf8(message) else {
         return Err(Error::InvalidArgument { reason: NOT_TEXT });
     };
@@ -139,12 +153,12 @@ pub fn sign_bytes_with(
     if crate::link::is_link_text(text) {
         return Err(Error::InvalidArgument { reason: LINK_TEXT });
     }
-    if crate::signin::parse_challenge(text).is_ok() {
+    if crate::signin::is_sign_in_text(text) {
         return Err(Error::InvalidArgument {
             reason: SIGN_IN_TEXT,
         });
     }
-    signature_of(profile, account, text, aux)
+    Ok(text)
 }
 
 /// `Ok` when `profile` signs messages and `account` is of that profile.
@@ -377,6 +391,78 @@ mod tests {
             ..bytes
         };
         assert!(!verify_bytes(&[0xff, 0x00], &over_digest));
+    }
+
+    #[test]
+    fn plain_signing_refuses_sign_in_text_of_version_two() {
+        use crate::signin::v2::{self, Fields};
+
+        let profile = Profile::devnet(DevnetOptions::default());
+        let account = Account::from_legacy_passphrase(&profile, "example").unwrap();
+        let issued = 1_790_426_096;
+        let key = "ab".repeat(v2::PUBLIC_KEY_HEX_LENGTH / 2);
+        let address = format!("tice1{}", "q".repeat(58));
+        let fields = Fields {
+            origin: "https://validators.example",
+            network: "iceroot-devnet",
+            public_key: &key,
+            address: &address,
+            nonce: &"ab".repeat(32),
+            issued_at: issued,
+            expires_at: issued + 300,
+        };
+        let text = v2::compose(&fields).unwrap();
+        let lapsed = v2::compose(&Fields {
+            issued_at: 1_577_836_800,
+            expires_at: 1_577_837_100,
+            ..fields.clone()
+        })
+        .unwrap();
+        let other_origin = v2::compose(&Fields {
+            origin: "https://other.example",
+            ..fields
+        })
+        .unwrap();
+        let refused = Error::InvalidArgument {
+            reason: SIGN_IN_TEXT,
+        };
+        for text in [text, lapsed, other_origin] {
+            assert_eq!(sign(&profile, &account, &text).unwrap_err(), refused);
+            assert_eq!(
+                sign_bytes(&profile, &account, text.as_bytes()).unwrap_err(),
+                refused
+            );
+            assert_eq!(plain_text(text.as_bytes()).unwrap_err(), refused);
+            // Version 1's checked path does not sign it either: it is not a version 1 message.
+            assert!(
+                crate::signin::sign(
+                    &profile,
+                    &account,
+                    &text,
+                    "https://validators.example",
+                    issued * 1000
+                )
+                .is_err()
+            );
+        }
+        // Text that only looks like one (a line missing) is a plain message.
+        let short = text_without_last_line(
+            &v2::compose(&Fields {
+                origin: "https://validators.example",
+                network: "iceroot-devnet",
+                public_key: &key,
+                address: &address,
+                nonce: &"ab".repeat(32),
+                issued_at: issued,
+                expires_at: issued + 300,
+            })
+            .unwrap(),
+        );
+        assert!(sign(&profile, &account, &short).is_ok());
+    }
+
+    fn text_without_last_line(text: &str) -> String {
+        text.rsplit_once('\n').unwrap().0.to_owned()
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! The sign-in message, version 1: the challenge a website asks a wallet to sign.
+//! The sign-in message, version 1: the challenge a website asks a wallet to sign. Version 2, for
+//! the IceRoot network's own chain, is [`v2`]; [`is_sign_in_text`] reads either.
 //!
 //! The message has exactly twelve lines, separated by `\n` with no newline at the end:
 //!
@@ -32,6 +33,8 @@
 //! that a page of another origin fetched for the holder's key and relayed would give that page a
 //! valid sign-in. So [`crate::message::sign`] and [`crate::message::sign_bytes`] refuse any text
 //! that [`parse`] accepts for some network, origin, account and time, a lapsed challenge included.
+
+pub mod v2;
 
 use crate::address::Address;
 use crate::error::{Error, SignInProblem};
@@ -110,7 +113,7 @@ pub struct SignInChallenge {
     pub expires_at_ms: i64,
 }
 
-fn problem(problem: SignInProblem) -> Error {
+pub(crate) fn problem(problem: SignInProblem) -> Error {
     Error::InvalidSignIn { problem }
 }
 
@@ -262,13 +265,28 @@ fn parse_inner(
         return Err(problem(SignInProblem::Mismatch));
     }
 
-    let (Some(issued), Some(expires)) =
-        (parse_rfc3339_ms(&issued_at), parse_rfc3339_ms(&expires_at))
+    let (issued, expires) = check_times(&issued_at, &expires_at, now_ms)?;
+    Ok(SignInChallenge {
+        issued_at_ms: issued,
+        expires_at_ms: expires,
+        ..challenge
+    })
+}
+
+/// The issue and expiry times of a message in milliseconds, once they are real dates and pass the
+/// rules at the reader's time `now_ms`. Version 2 reads its times the same way.
+///
+/// Without the reader's clock, the times are read at the issue time: a challenge whose times pass
+/// at some time also pass then, so a lapsed challenge is sign-in text too.
+pub(crate) fn check_times(
+    issued_at: &str,
+    expires_at: &str,
+    now_ms: Option<i64>,
+) -> Result<(i64, i64), Error> {
+    let (Some(issued), Some(expires)) = (parse_rfc3339_ms(issued_at), parse_rfc3339_ms(expires_at))
     else {
         return Err(problem(SignInProblem::Expired));
     };
-    // Without the reader's clock, the times are read at the issue time: a challenge whose times
-    // pass at some time also pass then, so a lapsed challenge is sign-in text too.
     let now_ms = now_ms.unwrap_or(issued);
     let valid_times = expires > now_ms
         && issued <= now_ms.saturating_add(MAX_CLOCK_AHEAD_MS)
@@ -278,11 +296,14 @@ fn parse_inner(
     if !valid_times {
         return Err(problem(SignInProblem::Expired));
     }
-    Ok(SignInChallenge {
-        issued_at_ms: issued,
-        expires_at_ms: expires,
-        ..challenge
-    })
+    Ok((issued, expires))
+}
+
+/// Whether `text` is a sign-in message of any version: version 1 for some network, or version 2
+/// (see [`v2`]) in its structure. Both are read for any origin, account, network and time, a
+/// lapsed challenge included. Plain message signing refuses such text, in every profile.
+pub fn is_sign_in_text(text: &str) -> bool {
+    parse_challenge(text).is_ok() || v2::parse_text(text, None).is_ok()
 }
 
 /// Sign the sign-in `message` with `account`, for the website of `origin` (the origin of the page

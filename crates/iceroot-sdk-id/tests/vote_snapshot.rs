@@ -88,7 +88,7 @@ fn the_specifications_snapshot_becomes_a_vote_snapshot() {
 }
 
 #[test]
-fn a_resigned_validator_is_kept_with_its_account() {
+fn a_resigned_validator_is_kept_with_its_account_hand_written_from_the_spec() {
     let snapshot = vote_snapshot(&[page("indexer-validator-snapshot.two.answer.json")]).unwrap();
     assert_eq!(snapshot.records.len(), 2);
     let gone = snapshot.record("zzval").unwrap();
@@ -99,7 +99,7 @@ fn a_resigned_validator_is_kept_with_its_account() {
 }
 
 #[test]
-fn the_pages_of_one_read_join_and_a_missing_page_is_named() {
+fn the_pages_of_one_read_join_and_a_missing_page_is_named_hand_written_from_the_spec() {
     let both = page("indexer-validator-snapshot.two.answer.json");
     let mut first = both.clone();
     first.validators.truncate(1);
@@ -118,7 +118,7 @@ fn the_pages_of_one_read_join_and_a_missing_page_is_named() {
 }
 
 #[test]
-fn pages_that_are_not_the_successive_pages_of_one_read_are_named() {
+fn pages_that_are_not_the_successive_pages_of_one_read_are_named_hand_written_from_the_spec() {
     let both = page("indexer-validator-snapshot.two.answer.json");
     let mut first = both.clone();
     first.validators.truncate(1);
@@ -141,11 +141,19 @@ fn pages_that_are_not_the_successive_pages_of_one_read_are_named() {
         vote_snapshot(&[swapped]),
         Err(SnapshotProblem::PagesOutOfOrder)
     );
+    // A first page whose content is right but whose `next_offset` points elsewhere than where
+    // it ends (a plain-number edit of the offset).
+    let mut misdirected = first.clone();
+    misdirected.next_offset = Some(5);
+    assert_eq!(
+        vote_snapshot(&[misdirected, second.clone()]),
+        Err(SnapshotProblem::PagesOutOfOrder)
+    );
     assert!(vote_snapshot(&[first, second]).is_ok());
 }
 
 #[test]
-fn pages_of_two_blocks_are_not_joined_plain_number_edit_of_the_height() {
+fn pages_of_two_blocks_are_not_joined_plain_number_edit_of_the_height_hand_written_from_the_spec() {
     let both = page("indexer-validator-snapshot.two.answer.json");
     let mut first = both.clone();
     first.validators.truncate(1);
@@ -159,7 +167,8 @@ fn pages_of_two_blocks_are_not_joined_plain_number_edit_of_the_height() {
 }
 
 #[test]
-fn the_indexers_snapshot_and_a_relay_list_of_the_same_validators_agree_on_what_both_know() {
+fn the_indexers_snapshot_and_a_relay_list_of_the_same_validators_agree_on_what_both_know_hand_written_from_the_spec()
+ {
     let answer = page("indexer-validator-snapshot.two.answer.json");
     let from_indexer = vote_snapshot(std::slice::from_ref(&answer)).unwrap();
     // The relay lists the same validators with the same names, accounts, ranks, weights and

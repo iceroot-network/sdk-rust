@@ -199,6 +199,14 @@ fn the_rules_of_the_values_and_of_the_grammar() {
 #[test]
 fn the_length_of_a_value_and_of_a_memo_are_counted_in_bytes() {
     use DeclarationField::{Host, Operator};
+    // The two bounds as the specification states them, not as the constants happen to be.
+    assert_eq!(VALUE_MAX_BYTES, 64);
+    assert_eq!(MEMO_MAX_BYTES, 255);
+    assert!(declared(Some(&"a".repeat(64)), None, None).build().is_ok());
+    assert_eq!(
+        declared(Some(&"a".repeat(65)), None, None).build(),
+        Err(value_problem(Operator, ValueProblem::TooLong))
+    );
     let longest = "a".repeat(VALUE_MAX_BYTES);
     assert!(declared(Some(&longest), None, None).build().is_ok());
     let over = "a".repeat(VALUE_MAX_BYTES + 1);

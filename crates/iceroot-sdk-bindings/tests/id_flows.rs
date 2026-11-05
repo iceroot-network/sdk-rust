@@ -422,8 +422,8 @@ fn every_signature_made_through_the_bindings_verifies_in_heartwood() {
     assert_verifies(&rotation, Some(&both), &scope);
 
     // Two of three members of a multisignature account sign on separate devices.
-    let (owner, one, two, three) = (
-        key("verify owner"),
+    let (multisig_account, one, two, three) = (
+        key("verify multisig account"),
         key("verify one"),
         key("verify two"),
         key("verify three"),
@@ -434,13 +434,13 @@ fn every_signature_made_through_the_bindings_verifies_in_heartwood() {
         hex_encode(&three.public_key().unwrap()),
     ])
     .to_string();
-    let registration = builder(&owner, "1", "")
+    let registration = builder(&multisig_account, "1", "")
         .multisig_register(2, &members)
         .unwrap()
-        .sign(&[(0, &owner)])
+        .sign(&[(0, &multisig_account)])
         .unwrap();
     assert_verifies(&registration, None, &scope);
-    let payment = builder(&owner, "2", r#"{"signers":[0,2]}"#)
+    let payment = builder(&multisig_account, "2", r#"{"signers":[0,2]}"#)
         .transfer(&outputs(&bob))
         .unwrap();
     let entries = Value::Array(vec![

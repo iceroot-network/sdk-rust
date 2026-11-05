@@ -73,9 +73,11 @@ and the answers `indexer-status`, `indexer-search-transactions`, `indexer-events
 `indexer-account-received`, `indexer-account-keys`, `indexer-validator-rounds`,
 `indexer-validator-terms`, `indexer-validator-sharing`, `indexer-validator-declarations`,
 `indexer-validator-funding`, `indexer-validator-reliability` and `indexer-validator-snapshot`
-(each `*.answer.json`). The specification marks several of them illustrative; two disagree with
-their own text (the sharing example names a voter and shows no voter line; the declarations example
-says one entry remains and holds none), and the tests say what the reader does with them.
+(each `*.answer.json`). The specification marks several of them illustrative. The sharing example
+names a voter in its request and prints the voter line in its answer, and the declarations example
+is stamped at block 100 and lists the current entry again as the newest entry, with `total_count` 1
+(the corrected examples of the specification, copied byte for byte); the tests read both as
+consistent answers.
 
 Hand written from the specification's field tables, in the same field names: the variants of the
 status (`other-chain-id`, `other-genesis`, `other-ceremony`, `chain-mismatch`, `halted`,

@@ -20,12 +20,12 @@ use std::path::PathBuf;
 
 use iceroot_sdk_api::v2::{
     AccountKeys, Api, BlockEventKind, BlockEventLog, BlockSearch, BlockSearchAnswer, ChainMismatch,
-    ChainPin, Configuration, DeclarationsAnswer, Error, ErrorCode, FundingAnswer, Hash32, Indexer,
-    IndexerProblem, IndexerState, IndexerStatus, IndexerUnchecked, IntervalState, KeyEventKind,
-    MissedSlotAnswer, MissedSlotSearch, OperationStatusFilter, Operator, Paging,
-    PartialBlockIdentifier, ReceivedAnswer, ReceivedKind, ReceivedQuery, ReliabilityAnswer,
-    RoundHistory, SharingAnswer, SharingQuery, SnapshotAnswer, TermsTimeline, TransactionSearch,
-    TransactionSearchAnswer, ValidatorId, ValidatorStatus, VoteSearch, VoteSearchAnswer,
+    ChainPin, Configuration, Error, ErrorCode, FundingAnswer, Hash32, Indexer, IndexerProblem,
+    IndexerState, IndexerStatus, IndexerUnchecked, IntervalState, KeyEventKind, MissedSlotAnswer,
+    MissedSlotSearch, OperationStatusFilter, Operator, Paging, PartialBlockIdentifier,
+    ReceivedAnswer, ReceivedKind, ReceivedQuery, ReliabilityAnswer, RoundHistory, SharingAnswer,
+    SharingQuery, SnapshotAnswer, TermsTimeline, TransactionSearch, TransactionSearchAnswer,
+    ValidatorId, ValidatorStatus, VoteSearch, VoteSearchAnswer,
 };
 use iceroot_sdk_api::{Method, Response};
 use serde::Serialize;
@@ -948,24 +948,23 @@ fn validator_terms_compute_when_the_terms_take_effect_hand_written_from_the_spec
 #[test]
 fn validator_sharing_checks_the_formulas_of_the_measurement_hand_written_from_the_spec() {
     let indexer = indexer();
+    // The specification's example request names a voter, and its example answer prints the voter
+    // line the request asks for (in the interval and in the summary): the pair is consistent.
+    let with_voter = SharingQuery {
+        voter: Some(VOTER.to_owned()),
+        window_days: Some(30),
+        ..SharingQuery::default()
+    };
     let call = indexer
-        .validator_sharing(
-            &exampleval(),
-            &SharingQuery {
-                window_days: Some(30),
-                ..SharingQuery::default()
-            },
-            page(0, 10),
-        )
+        .validator_sharing(&exampleval(), &with_voter, page(0, 10))
         .unwrap();
-    sends(
-        &call,
-        "/validator/sharing",
-        json!({
-            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
-            "window_days": 30, "offset": 0, "limit": 10
-        }),
-    );
+    let mut sent = body_of(&call, "/validator/sharing");
+    sent.as_object_mut().unwrap().remove("offset");
+    let mut expected = value("indexer-validator-sharing.example.request.json");
+    expected.as_object_mut().unwrap().remove("limit");
+    sent.as_object_mut().unwrap().remove("limit");
+    assert_eq!(sent, expected);
+    assert_eq!(body_of(&call, "/validator/sharing")["limit"], json!(10));
     let sharing: SharingAnswer = call
         .decode(&answer("indexer-validator-sharing.answer.json"))
         .unwrap();
@@ -976,34 +975,57 @@ fn validator_sharing_checks_the_formulas_of_the_measurement_hand_written_from_th
     assert_eq!(interval.ratio_ppm, 318_984);
     assert_eq!(interval.shows_shortfall, Some(true));
     assert_eq!(sharing.summary.ratio_ppm, 318_984);
+    let line = interval.voter.as_ref().unwrap();
+    assert_eq!(
+        (line.expected, line.credited, line.shortfall),
+        (
+            119_700_000_000_000_000,
+            100_000_000_000_000_000,
+            19_700_000_000_000_000
+        )
+    );
+    assert_eq!(sharing.summary.voter.as_ref(), Some(line));
 
-    // The specification's example request names a voter and its example answer holds no
-    // voter line: the pair contradicts the text ("present when the request names a voter"),
-    // and the reader refuses the answer to that request.
-    let with_voter = SharingQuery {
-        voter: Some(VOTER.to_owned()),
-        window_days: Some(30),
-        ..SharingQuery::default()
-    };
-    let example = indexer
-        .validator_sharing(&exampleval(), &with_voter, page(0, 10))
+    // The same request without a voter asks for no voter line: the example answer, which has
+    // one, is not an answer to it, and the example with the line left out is.
+    let without = indexer
+        .validator_sharing(
+            &exampleval(),
+            &SharingQuery {
+                window_days: Some(30),
+                ..SharingQuery::default()
+            },
+            page(0, 10),
+        )
         .unwrap();
-    let mut sent = body_of(&example, "/validator/sharing");
-    sent.as_object_mut().unwrap().remove("offset");
-    sent["validator_identifier"] = json!({ "name": "exampleval" });
-    let mut expected = value("indexer-validator-sharing.example.request.json");
-    expected.as_object_mut().unwrap().remove("limit");
-    sent.as_object_mut().unwrap().remove("limit");
-    assert_eq!(sent, expected);
-    bad(example.decode(&answer("indexer-validator-sharing.answer.json")));
-    let line = example
+    sends(
+        &without,
+        "/validator/sharing",
+        json!({
+            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+            "window_days": 30, "offset": 0, "limit": 10
+        }),
+    );
+    bad(without.decode(&answer("indexer-validator-sharing.answer.json")));
+    let plain = without
+        .decode(&plain_value_edit(
+            "indexer-validator-sharing.answer.json",
+            |d| {
+                d["intervals"][0].as_object_mut().unwrap().remove("voter");
+                d["summary"].as_object_mut().unwrap().remove("voter");
+            },
+        ))
+        .unwrap();
+    assert!(plain.intervals[0].voter.is_none() && plain.summary.voter.is_none());
+
+    let line = call
         .decode(&answer("indexer-validator-sharing.voter.answer.json"))
         .unwrap();
     assert_eq!(line.intervals[0].voter.as_ref().unwrap().shortfall, 0);
     loses_nothing("indexer-validator-sharing.voter.answer.json", &line);
 
     // A settling interval next to the closed one.
-    let settling = call
+    let settling = without
         .decode(&answer("indexer-validator-sharing.settling.answer.json"))
         .unwrap();
     assert_eq!(settling.intervals[0].state, IntervalState::Settling);
@@ -1056,13 +1078,18 @@ fn validator_declarations_hold_the_memo_fields_to_the_grammars_shape_hand_writte
             "offset": 0, "limit": 100
         }),
     );
-    // The specification's example holds `total_count` 1 and an empty list ("empty only to keep
-    // the example short"): it reads into the type and loses nothing, and the page reader
-    // refuses it, since a page that says one entry remains holds none.
-    let example: DeclarationsAnswer =
-        serde_json::from_slice(&bytes("indexer-validator-declarations.answer.json")).unwrap();
+    // The specification's example is stamped at block 100, the block that carries the memo, and
+    // lists the current declaration again as the newest entry, with `total_count` 1: it reads
+    // into the type, loses nothing, and is a consistent answer.
+    let example = call
+        .decode(&answer("indexer-validator-declarations.answer.json"))
+        .unwrap();
     loses_nothing("indexer-validator-declarations.answer.json", &example);
-    bad(call.decode(&answer("indexer-validator-declarations.answer.json")));
+    assert_eq!(example.block_identifier.index, 100);
+    assert_eq!(example.total_count, 1);
+    assert_eq!(example.declarations.len(), 1);
+    assert_eq!(example.current.as_ref(), Some(&example.declarations[0]));
+    assert_eq!(example.declarations[0].complete, Some(true));
 
     let full = call
         .decode(&answer("indexer-validator-declarations.full.answer.json"))

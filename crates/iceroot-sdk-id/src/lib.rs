@@ -11,6 +11,10 @@
 //! - [`address`]: [`IdAddress`], an account address and its Bech32m text (`tice` or `ice`).
 //! - [`amount`]: ROOT amounts, 128 bits at 18 decimals, in display text and in the base-unit
 //!   text of the wire.
+//! - [`fee`]: [`FeeSchedule`], the fee floor of the milestone in force.
+//! - [`build`]: [`IdBuilder`], which builds transactions with their fee worked out, and
+//!   [`IdDraft`], which gives the message to sign, takes the witness entries and returns the
+//!   transaction ([`IdTransaction`]).
 //! - [`chain`]: [`IdChain`], the network description bound to an ID profile: chain id, genesis
 //!   hash, address prefix, and the signing scope.
 //!
@@ -38,13 +42,17 @@
 pub mod account;
 pub mod address;
 pub mod amount;
+pub mod build;
 pub mod chain;
 pub mod derive;
 pub mod error;
+pub mod fee;
 pub mod key;
 
 pub use crate::account::IdAccount;
 pub use crate::address::IdAddress;
+pub use crate::build::{Fee, IdBuilder, IdDraft, IdTransaction};
 pub use crate::chain::IdChain;
-pub use crate::error::{ChainProblem, Error};
+pub use crate::error::{BuildProblem, ChainProblem, Error, FeeProblem};
+pub use crate::fee::FeeSchedule;
 pub use crate::key::MlDsaKey;

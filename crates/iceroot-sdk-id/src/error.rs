@@ -1,6 +1,9 @@
 //! The errors of this crate.
 
 use heartwood_crypto_id::errors::ConfigError;
+use heartwood_crypto_id::transactions::builders::BuildError;
+use heartwood_crypto_id::transactions::codec::DecodeError;
+use heartwood_crypto_id::transactions::types::BodyError;
 use heartwood_primitives_id::errors::{AddressError, AmountError, AssetError};
 
 /// Why a path was refused.
@@ -81,6 +84,56 @@ impl ChainProblem {
     }
 }
 
+/// Why a fee could not be worked out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FeeProblem {
+    /// The base rate is 0; the specification requires an integer above 0.
+    #[error("the base rate of the fee is 0")]
+    MinFeeZero,
+    /// A value the milestone should set is not set.
+    #[error("the milestone does not set {0}")]
+    Unset(&'static str),
+    /// The operation has no surcharge to set (a ROOT burn, a resignation, the genesis issuance).
+    #[error("the operation has no surcharge")]
+    NoSurcharge,
+    /// A surcharge is above 2^40 bytes, the most the configuration allows.
+    #[error("a surcharge is above 2^40 bytes")]
+    AddonRange,
+    /// The floor does not fit 128 bits.
+    #[error("the fee floor does not fit 128 bits")]
+    Overflow,
+    /// The fee asked for is below the floor.
+    #[error("the fee {fee} is below the floor {floor}")]
+    BelowFloor {
+        /// The floor, in base units.
+        floor: u128,
+        /// The fee asked for, in base units.
+        fee: u128,
+    },
+}
+
+/// Why a transaction could not be put together, apart from Heartwood Core's own refusals.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BuildProblem {
+    /// A transaction of an account has a nonce from 1; 0 belongs to the genesis issuance.
+    #[error("a nonce starts at 1")]
+    NonceZero,
+    /// The signing members must be one or more, each below the most a milestone allows, and no
+    /// member twice.
+    #[error("the signing members are none, too many, out of range or repeated")]
+    Signers,
+    /// The witness entries are not those of the members the builder planned the fee for.
+    #[error("the witness is for members {given:?}, the fee was worked out for {planned:?}")]
+    WitnessMembers {
+        /// The members the builder planned for.
+        planned: Vec<u8>,
+        /// The members of the entries given.
+        given: Vec<u8>,
+    },
+}
+
 /// The errors of keys and accounts.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -122,4 +175,18 @@ pub enum Error {
     /// The network is not the one the profile is bound to, or has no genesis yet.
     #[error("the network is not the profile's: {0}")]
     Chain(#[from] ChainProblem),
+    /// The fee could not be worked out or is below the floor.
+    #[error("fee: {0}")]
+    Fee(#[from] FeeProblem),
+    /// A transaction could not be put together.
+    #[error("transaction: {0}")]
+    Problem(#[from] BuildProblem),
+    /// Heartwood Core's builder refused the transaction; the code of the refusal is
+    /// [`heartwood_crypto_id::transactions::builders::BuildError::code`].
+    #[error("the transaction was refused: {0}")]
+    Build(#[from] BuildError),
+    /// Heartwood Core's decoder refused transaction bytes; the code of the refusal is
+    /// [`DecodeError::code`].
+    #[error("the transaction bytes were refused: {0}")]
+    Decode(#[from] DecodeError<BodyError>),
 }

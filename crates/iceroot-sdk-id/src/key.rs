@@ -92,7 +92,7 @@ impl MlDsaKey {
 
     /// A short-lived secret key for one signature, given its public key so that signing does not
     /// derive it again. The copy of the seed is wiped when it is dropped.
-    fn secret(&self) -> AnySecretKey {
+    pub(crate) fn secret(&self) -> AnySecretKey {
         AnySecretKey::MlDsa65(signing_seed(&self.seed, Some(self.public_key.clone())))
     }
 }

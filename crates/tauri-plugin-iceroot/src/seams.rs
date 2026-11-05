@@ -1,64 +1,24 @@
 //! Test seams of the plugin's test build (feature `test-seams`), which no build that ships has:
 //! the same seams as the WebAssembly module's test build, so the SDK's TypeScript tests compare
-//! the plugin with native Rust byte for byte. Signatures and ownership proofs take fixed
-//! auxiliary randomness, keystores the vectors' salts and nonces under the vectors' lowered
-//! bounds, and the vote library and the keystore give their constants.
+//! the plugin with native Rust byte for byte. Ownership proofs take fixed auxiliary randomness,
+//! keystores the vectors' salts and nonces under the vectors' lowered bounds, and the vote library
+//! and the keystore give their constants.
 
-use iceroot_sdk_bindings::draft::fixed_aux;
 use iceroot_sdk_bindings::keystore::testing as keystore;
+use iceroot_sdk_bindings::legacy::fixed_aux;
 use iceroot_sdk_bindings::vote::testing as vote;
 use tauri::{Runtime, State, Webview, command};
 
 use crate::codec::{from_hex, to_hex};
-use crate::commands::{SignedInfo, sign_draft};
 use crate::error::Result;
 use crate::state::Iceroot;
 
 /// The SHA-256 of bytes (hex), as hex.
 #[command]
 pub(crate) async fn seam_sha256(data: String) -> Result<String> {
-    Ok(to_hex(&iceroot_sdk_bindings::messages::sha256(&from_hex(
+    Ok(to_hex(&iceroot_sdk_bindings::digest::sha256(&from_hex(
         &data, "the data",
     )?)))
-}
-
-/// A message signature with fixed auxiliary bytes (hex).
-#[command]
-pub(crate) async fn seam_key_sign_message_with_aux<R: Runtime>(
-    webview: Webview<R>,
-    state: State<'_, Iceroot>,
-    key: u64,
-    message: String,
-    aux: String,
-) -> Result<String> {
-    let message = from_hex(&message, "the message")?;
-    let aux = fixed_aux(&from_hex(&aux, "the auxiliary bytes")?)?;
-    state.with_key(webview.label(), key, |key| {
-        Ok(key.sign_message_with(&message, aux)?)
-    })
-}
-
-/// A serialized draft signed with fixed auxiliary bytes (hex) for every signature.
-#[command]
-pub(crate) async fn seam_draft_sign_with_aux<R: Runtime>(
-    webview: Webview<R>,
-    state: State<'_, Iceroot>,
-    bytes: String,
-    profile: String,
-    key: u64,
-    second_key: Option<u64>,
-    aux: String,
-) -> Result<SignedInfo> {
-    let aux = fixed_aux(&from_hex(&aux, "the auxiliary bytes")?)?;
-    sign_draft(
-        &state,
-        webview.label(),
-        &bytes,
-        &profile,
-        key,
-        second_key,
-        aux,
-    )
 }
 
 /// An ownership proof signed with fixed auxiliary bytes (hex).

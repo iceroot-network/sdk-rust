@@ -1,8 +1,9 @@
 //! A sans-IO client for the IceRoot indexer: history search, the received table, the key
 //! history, the validator measurements, the validator snapshot a wallet reads to fill a vote, and
 //! the indexer's status. The indexer speaks the same JSON over `POST` as the relay (same
-//! conventions, errors and paging), under its own base path; the event stream is a separate
-//! `GET` and not part of this module.
+//! conventions, errors and paging), under its own base path. The event stream is a `GET`: it has
+//! its own sans-IO state machine ([`Indexer::event_stream`], [`EventStream`]) next to the `POST`
+//! routes.
 //!
 //! # Holding an indexer to the chain
 //!
@@ -31,10 +32,15 @@
 //! # What the readers check
 //!
 //! Each reader holds an answer to what was asked: the block stamp, the paging rules, the order
-//! of a list, every filter that was sent, the genesis block's hash wherever a block of height 1
-//! appears, and the formulas the specification states for a figure (owed, shortfall, ratios, the
-//! self-funded share, the effective time of a declaration). An answer that contradicts one is
-//! [`Error::BadResponse`]. Text a validator chose is returned as received and is untrusted: a
+//! of a list, the filters that can be tested on the answer (the heights, a validator, a voter,
+//! the kinds; for a transaction search under `and`, the transaction conditions and one single
+//! operation that meets every operation condition), the genesis block's hash wherever a block of
+//! height 1 appears, and the formulas the specification states for a figure (owed, shortfall,
+//! ratios, the self-funded share, the effective time of a declaration). An answer that
+//! contradicts one is [`Error::BadResponse`], except that an answer of another chain is
+//! [`Error::WrongChain`] before any other fact of it is read. The `recipient` condition of a
+//! transaction search is the indexer's to hold: the received table it rests on is not part of
+//! the answer. Text a validator chose is returned as received and is untrusted: a
 //! display escapes it.
 
 mod check;

@@ -14,7 +14,7 @@ use crate::v2::error::{ChainMismatch, Error};
 use crate::v2::records::{ValidatorId, lower_hex, name_ok};
 use crate::v2::routes::{Context, Paging, address_shape, check_page, check_stamp, read};
 use crate::v2::scalar::Hash32;
-use crate::v2::types::{BlockIdentifier, TransactionMetadata};
+use crate::v2::types::{BlockIdentifier, Operation, TransactionMetadata};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -42,6 +42,17 @@ fn block_ok(context: &Context, id: &BlockIdentifier) -> Result<(), Error> {
         }));
     }
     Ok(())
+}
+
+/// The block identifiers the entries of a page name, read before the paging facts so that an
+/// answer of another chain comes out as [`Error::WrongChain`] whatever else it gets wrong.
+fn chain_ok<'a>(
+    context: &Context,
+    blocks: impl IntoIterator<Item = &'a BlockIdentifier>,
+) -> Result<(), Error> {
+    blocks
+        .into_iter()
+        .try_for_each(|block| block_ok(context, block))
 }
 
 /// A block an entry names: a valid identifier, not above the block the answer is stamped with
@@ -168,12 +179,39 @@ pub(super) fn status(response: &Response, context: &Context) -> Result<IndexerSt
     Ok(status)
 }
 
+/// Whether one operation satisfies every operation condition of a search.
+fn operation_meets(operation: &Operation, asked: &super::routes::Asked) -> bool {
+    let account = operation.account.address.as_str();
+    [&asked.account, &asked.address]
+        .into_iter()
+        .flatten()
+        .all(|want| account.eq_ignore_ascii_case(want))
+        && asked.asset.is_none_or(|want| {
+            operation
+                .amount
+                .as_ref()
+                .is_some_and(|amount| amount.currency.metadata.asset_id == want)
+        })
+        && (!asked.status_success || operation.status.as_deref() == Some("SUCCESS"))
+        && asked
+            .operation_type
+            .as_ref()
+            .is_none_or(|want| String::from(operation.kind.clone()) == *want)
+}
+
 pub(super) fn transactions(
     response: &Response,
     context: &Context,
 ) -> Result<TransactionSearchAnswer, Error> {
     let answer: TransactionSearchAnswer = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer
+            .transactions
+            .iter()
+            .map(|found| &found.block_identifier),
+    )?;
     page_ok(
         context,
         answer.transactions.len(),
@@ -223,6 +261,22 @@ pub(super) fn transactions(
                         .as_ref()
                         .is_none_or(|want| memo == Some(want.as_str())),
                 "a found transaction does not meet the conditions asked for",
+            )?;
+            // One single operation satisfies every operation condition given.
+            let operation_asked = asked.account.is_some()
+                || asked.address.is_some()
+                || asked.asset.is_some()
+                || asked.status_success
+                || asked.operation_type.is_some();
+            ensure(
+                !operation_asked
+                    || found
+                        .transaction
+                        .operations
+                        .iter()
+                        .any(|operation| operation_meets(operation, asked)),
+                "no single operation of a found transaction meets the operation conditions asked \
+                 for",
             )?;
         }
     }
@@ -279,6 +333,10 @@ pub(super) fn block_search(
 ) -> Result<BlockSearchAnswer, Error> {
     let answer: BlockSearchAnswer = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer.blocks.iter().map(|block| &block.block_identifier),
+    )?;
     page_ok(
         context,
         answer.blocks.len(),
@@ -317,6 +375,13 @@ pub(super) fn missed_slots(
 ) -> Result<MissedSlotAnswer, Error> {
     let answer: MissedSlotAnswer = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer
+            .missed_slots
+            .iter()
+            .map(|slot| &slot.next_block_identifier),
+    )?;
     page_ok(
         context,
         answer.missed_slots.len(),
@@ -359,6 +424,10 @@ pub(super) fn missed_slots(
 pub(super) fn votes(response: &Response, context: &Context) -> Result<VoteSearchAnswer, Error> {
     let answer: VoteSearchAnswer = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer.votes.iter().map(|vote| &vote.block_identifier),
+    )?;
     page_ok(
         context,
         answer.votes.len(),
@@ -403,6 +472,7 @@ pub(super) fn votes(response: &Response, context: &Context) -> Result<VoteSearch
 pub(super) fn received(response: &Response, context: &Context) -> Result<ReceivedAnswer, Error> {
     let answer: ReceivedAnswer = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(context, answer.rows.iter().map(|row| &row.block_identifier))?;
     page_ok(
         context,
         answer.rows.len(),
@@ -527,6 +597,13 @@ pub(super) fn keys(response: &Response, context: &Context) -> Result<AccountKeys
 pub(super) fn rounds(response: &Response, context: &Context) -> Result<RoundHistory, Error> {
     let answer: RoundHistory = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer
+            .rounds
+            .iter()
+            .map(|round| &round.snapshot_block_identifier),
+    )?;
     page_ok(
         context,
         answer.rounds.len(),
@@ -592,6 +669,14 @@ fn terms_entry_ok(
 pub(super) fn terms(response: &Response, context: &Context) -> Result<TermsTimeline, Error> {
     let answer: TermsTimeline = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer
+            .terms
+            .iter()
+            .chain(answer.in_force.iter())
+            .map(|entry| &entry.block_identifier),
+    )?;
     page_ok(
         context,
         answer.terms.len(),
@@ -824,6 +909,14 @@ pub(super) fn declarations(
 ) -> Result<DeclarationsAnswer, Error> {
     let answer: DeclarationsAnswer = read(response)?;
     stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer
+            .declarations
+            .iter()
+            .chain(answer.current.iter())
+            .map(|record| &record.block_identifier),
+    )?;
     page_ok(
         context,
         answer.declarations.len(),

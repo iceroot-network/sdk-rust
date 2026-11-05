@@ -81,7 +81,7 @@ Hand written from the specification's field tables, in the same field names: the
 status (`other-chain-id`, `other-genesis`, `other-ceremony`, `chain-mismatch`, `halted`,
 `catching-up`), `indexer-network-status.answer.json` (the relay's status with the lag the indexer
 adds), `indexer-events-blocks.removed`, `indexer-search-blocks.two` and `.page`,
-`indexer-search-missed-slots.one`, `indexer-account-received.kinds` (the four row kinds),
+`indexer-search-missed-slots.one`, `indexer-account-received.kinds` (the four row kinds), `indexer-account-received.other-genesis` (the example answer with the first block's hash of another chain),
 `indexer-account-keys.events` and `.public`, `indexer-validator-rounds.two`,
 `indexer-validator-terms.two` (a weekly declaration after a daily one, with the times computed by
 the specification's formula), `indexer-validator-sharing.voter` and `.settling`,
@@ -98,3 +98,9 @@ events and the keepalive comment and the `retry` block between them are hand wri
 specification's tables (blocks and transactions applied and reverted, a finality event and an event
 the client does not know). The `hello` and `reset` events are written by the tests from the table of
 section 4. The tests cut and join these bytes and read them at different positions; none is edited.
+
+`indexer-events.invalid-epoch.answer.json` and `indexer-events.unavailable.answer.json` are
+hand written from the error table of the API specification: the answers the stream route gives
+instead of a stream (a refusal of `epoch` with the refusal `bad_hex`, and a node that is starting
+or overloaded). The tests read them, with `error-rate-limited-no-wait.answer.json` and
+`rate-limited.answer.json`, through the head of the response.

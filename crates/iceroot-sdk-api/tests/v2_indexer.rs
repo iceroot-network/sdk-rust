@@ -184,7 +184,8 @@ fn the_indexer_serves_the_configuration_and_is_held_to_the_pin() {
 }
 
 #[test]
-fn an_indexer_bound_to_another_chain_is_refused_before_anything_else_of_it_is_used() {
+fn an_indexer_bound_to_another_chain_is_refused_before_anything_else_of_it_is_used_hand_written_from_the_spec()
+ {
     let call = unchecked().status();
     match call.decode(&answer("indexer-status.other-chain-id.answer.json")) {
         Err(Error::WrongChain(ChainMismatch::ChainId { expected, actual })) => {
@@ -208,7 +209,7 @@ fn an_indexer_bound_to_another_chain_is_refused_before_anything_else_of_it_is_us
 }
 
 #[test]
-fn accept_refuses_a_status_of_another_ceremony_than_the_configuration() {
+fn accept_refuses_a_status_of_another_ceremony_than_the_configuration_hand_written_from_the_spec() {
     // The ceremony id is read by an unpinned status read (the pin holds the chain id and the
     // genesis hash only); `accept` compares it with the configuration's.
     let status = status_of("indexer-status.other-ceremony.answer.json");
@@ -222,7 +223,8 @@ fn accept_refuses_a_status_of_another_ceremony_than_the_configuration() {
 }
 
 #[test]
-fn accept_refuses_an_indexer_whose_relay_is_of_another_chain_and_one_that_halted() {
+fn accept_refuses_an_indexer_whose_relay_is_of_another_chain_and_one_that_halted_hand_written_from_the_spec()
+ {
     let mismatch = status_of("indexer-status.chain-mismatch.answer.json");
     assert_eq!(mismatch.state, IndexerState::ChainMismatch);
     assert_eq!(
@@ -248,7 +250,7 @@ fn accept_refuses_an_indexer_whose_relay_is_of_another_chain_and_one_that_halted
 }
 
 #[test]
-fn an_indexer_that_has_not_indexed_up_to_a_height_is_typed() {
+fn an_indexer_that_has_not_indexed_up_to_a_height_is_typed_hand_written_from_the_spec() {
     let catching = status_of("indexer-status.catching-up.answer.json");
     assert_eq!(catching.state, IndexerState::CatchingUp);
     assert_eq!(catching.lag(), Some(4));
@@ -268,7 +270,8 @@ fn an_indexer_that_has_not_indexed_up_to_a_height_is_typed() {
 }
 
 #[test]
-fn a_first_contact_learns_the_chain_from_the_indexer_and_holds_it_afterwards() {
+fn a_first_contact_learns_the_chain_from_the_indexer_and_holds_it_afterwards_hand_written_from_the_spec()
+ {
     let first = IndexerUnchecked::new(ChainPin::unpinned(), "iceroot-devnet").unwrap();
     let status = first
         .status()
@@ -291,7 +294,8 @@ fn a_first_contact_learns_the_chain_from_the_indexer_and_holds_it_afterwards() {
 }
 
 #[test]
-fn a_status_and_a_configuration_that_name_different_chains_are_refused_on_accept() {
+fn a_status_and_a_configuration_that_name_different_chains_are_refused_on_accept_hand_written_from_the_spec()
+ {
     let other = status_of_unpinned("indexer-status.other-chain-id.answer.json");
     match unchecked().accept(&other, &configuration()) {
         Err(Error::WrongChain(ChainMismatch::ChainId {
@@ -311,7 +315,8 @@ fn status_of_unpinned(fixture: &str) -> IndexerStatus {
 }
 
 #[test]
-fn the_shared_routes_come_from_the_relay_client_and_a_pool_route_is_answered_not_supported() {
+fn the_shared_routes_come_from_the_relay_client_and_a_pool_route_is_answered_not_supported_hand_written_from_the_spec()
+ {
     let indexer = indexer();
     let call = indexer
         .api()
@@ -332,7 +337,7 @@ fn the_shared_routes_come_from_the_relay_client_and_a_pool_route_is_answered_not
 }
 
 #[test]
-fn indexer_behind_is_a_retriable_node_error() {
+fn indexer_behind_is_a_retriable_node_error_hand_written_from_the_spec() {
     let call = indexer()
         .validator_funding(&ValidatorId::Name("exampleval".into()), None)
         .unwrap();
@@ -499,7 +504,7 @@ fn a_search_answer_must_meet_the_conditions_asked_for() {
 }
 
 #[test]
-fn the_block_event_log_is_read_by_offset_and_checked_for_gaps() {
+fn the_block_event_log_is_read_by_offset_and_checked_for_gaps_hand_written_from_the_spec() {
     let indexer = indexer();
     let last = indexer.events_blocks(None, None).unwrap();
     sends(
@@ -546,7 +551,7 @@ fn the_block_event_log_is_read_by_offset_and_checked_for_gaps() {
 }
 
 #[test]
-fn search_blocks_by_producer_height_and_time() {
+fn search_blocks_by_producer_height_and_time_hand_written_from_the_spec() {
     let indexer = indexer();
     let search = BlockSearch {
         validator: Some(ValidatorId::Address(EXAMPLEVAL.to_owned())),
@@ -706,7 +711,7 @@ fn search_votes_by_voter_and_validator() {
 // ---- the received table and the key history ----
 
 #[test]
-fn account_received_lists_credits_and_holds_them_to_the_table() {
+fn account_received_lists_credits_and_holds_them_to_the_table_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .account_received(ALICE, &ReceivedQuery::default(), page(0, 10))
@@ -797,7 +802,7 @@ fn account_received_refuses_an_issue_row_with_a_sender_plain_word_edit() {
 }
 
 #[test]
-fn account_keys_reads_the_key_history_in_order() {
+fn account_keys_reads_the_key_history_in_order_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer.account_keys(ALICE, false, Some(1), None).unwrap();
     sends(
@@ -848,7 +853,7 @@ fn exampleval() -> ValidatorId {
 }
 
 #[test]
-fn validator_rounds_are_newest_first() {
+fn validator_rounds_are_newest_first_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .validator_rounds(&exampleval(), Some(1), Some(2), page(0, 10))
@@ -889,7 +894,7 @@ fn validator_rounds_are_newest_first() {
 }
 
 #[test]
-fn validator_terms_compute_when_the_terms_take_effect() {
+fn validator_terms_compute_when_the_terms_take_effect_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .validator_terms(&exampleval(), None, Paging::first())
@@ -941,7 +946,7 @@ fn validator_terms_compute_when_the_terms_take_effect() {
 }
 
 #[test]
-fn validator_sharing_checks_the_formulas_of_the_measurement() {
+fn validator_sharing_checks_the_formulas_of_the_measurement_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .validator_sharing(
@@ -1038,7 +1043,7 @@ fn validator_sharing_checks_the_formulas_of_the_measurement() {
 }
 
 #[test]
-fn validator_declarations_hold_the_memo_fields_to_the_grammars_shape() {
+fn validator_declarations_hold_the_memo_fields_to_the_grammars_shape_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .validator_declarations(&exampleval(), None, Paging::first())
@@ -1087,7 +1092,7 @@ fn validator_declarations_hold_the_memo_fields_to_the_grammars_shape() {
 }
 
 #[test]
-fn validator_funding_follows_the_formula() {
+fn validator_funding_follows_the_formula_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer.validator_funding(&exampleval(), None).unwrap();
     sends(
@@ -1119,7 +1124,7 @@ fn validator_funding_follows_the_formula() {
 }
 
 #[test]
-fn validator_reliability_asks_for_windows_and_checks_the_figures() {
+fn validator_reliability_asks_for_windows_and_checks_the_figures_hand_written_from_the_spec() {
     let indexer = indexer();
     let named = PartialBlockIdentifier::default();
     let call = indexer
@@ -1204,7 +1209,7 @@ fn validator_reliability_asks_for_windows_and_checks_the_figures() {
 // ---- the snapshot ----
 
 #[test]
-fn validator_snapshot_is_read_for_a_vote() {
+fn validator_snapshot_is_read_for_a_vote_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer.validator_snapshot(None, page(0, 100));
     sends(
@@ -1404,7 +1409,7 @@ fn the_event_log_is_not_accepted_short_or_wrongly_empty() {
 }
 
 #[test]
-fn a_declaration_must_be_what_its_memo_says() {
+fn a_declaration_must_be_what_its_memo_says_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .validator_declarations(&exampleval(), None, Paging::first())
@@ -1437,7 +1442,7 @@ fn a_declaration_must_be_what_its_memo_says() {
 }
 
 #[test]
-fn reliability_figures_follow_the_seven_day_rule_of_the_specification() {
+fn reliability_figures_follow_the_seven_day_rule_of_the_specification_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .validator_reliability(&exampleval(), None, &[])
@@ -1506,7 +1511,7 @@ fn reliability_figures_follow_the_seven_day_rule_of_the_specification() {
 }
 
 #[test]
-fn the_received_table_keeps_its_structure_by_height_and_order() {
+fn the_received_table_keeps_its_structure_by_height_and_order_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer
         .account_received(ALICE, &ReceivedQuery::default(), Paging::first())
@@ -1542,7 +1547,7 @@ fn the_received_table_keeps_its_structure_by_height_and_order() {
 }
 
 #[test]
-fn the_summarys_voter_line_is_the_sum_of_the_intervals_lines() {
+fn the_summarys_voter_line_is_the_sum_of_the_intervals_lines_hand_written_from_the_spec() {
     let indexer = indexer();
     let with_voter = SharingQuery {
         voter: Some(VOTER.to_owned()),
@@ -1565,7 +1570,8 @@ fn the_summarys_voter_line_is_the_sum_of_the_intervals_lines() {
 }
 
 #[test]
-fn the_memos_of_the_specifications_table_are_read_with_the_parsed_flag_it_gives() {
+fn the_memos_of_the_specifications_table_are_read_with_the_parsed_flag_it_gives_hand_written_from_the_spec()
+ {
     let indexer = indexer();
     let call = indexer
         .validator_declarations(&exampleval(), None, Paging::first())
@@ -1669,7 +1675,7 @@ fn an_entry_at_the_stamps_height_is_the_stamps_block() {
 }
 
 #[test]
-fn a_status_read_again_is_held_to_the_ceremony_it_was_accepted_with() {
+fn a_status_read_again_is_held_to_the_ceremony_it_was_accepted_with_hand_written_from_the_spec() {
     let call = indexer().status();
     assert!(call.decode(&answer("indexer-status.answer.json")).is_ok());
     match call.decode(&answer("indexer-status.other-ceremony.answer.json")) {
@@ -1689,7 +1695,7 @@ fn a_status_read_again_is_held_to_the_ceremony_it_was_accepted_with() {
 }
 
 #[test]
-fn a_next_page_beyond_the_nodes_paging_is_an_error_not_the_end() {
+fn a_next_page_beyond_the_nodes_paging_is_an_error_not_the_end_hand_written_from_the_spec() {
     let call = indexer()
         .search_blocks(&BlockSearch::default(), page(0, 1))
         .unwrap();
@@ -1706,7 +1712,7 @@ fn a_next_page_beyond_the_nodes_paging_is_an_error_not_the_end() {
 }
 
 #[test]
-fn records_keep_the_invariants_the_specification_states() {
+fn records_keep_the_invariants_the_specification_states_hand_written_from_the_spec() {
     let indexer = indexer();
     let keys = indexer.account_keys(ALICE, false, None, None).unwrap();
     // A threshold above the member count (a plain number edit).
@@ -1753,4 +1759,121 @@ fn records_keep_the_invariants_the_specification_states() {
         )),
         "event log",
     );
+}
+
+// ---- an answer of another chain is refused by every route's reader ----
+
+#[test]
+fn a_route_answer_that_names_another_genesis_block_is_refused_hand_written_from_the_spec() {
+    let call = indexer()
+        .account_received(ALICE, &ReceivedQuery::default(), page(0, 10))
+        .unwrap();
+    // The same answer with the first block's hash of the other chain: well-formed, and refused as
+    // the other chain it is.
+    let other = answer("indexer-account-received.other-genesis.answer.json");
+    match call.decode(&other) {
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { expected, actual })) => {
+            assert_eq!(expected, GENESIS);
+            assert_ne!(actual, GENESIS);
+            let status: Value = value("indexer-status.other-genesis.answer.json");
+            assert_eq!(actual, status["genesis_hash"].as_str().unwrap());
+        }
+        other => panic!("{other:?}"),
+    }
+    // The recorded answer of the pinned chain is read.
+    assert!(
+        call.decode(&answer("indexer-account-received.answer.json"))
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_answer_of_another_chain_is_the_chain_error_whatever_else_it_gets_wrong_plain_number_edit() {
+    let call = indexer()
+        .account_received(ALICE, &ReceivedQuery::default(), page(0, 10))
+        .unwrap();
+    // The total says there is no row and one is listed: the paging rule is broken too. The other
+    // chain is what the client reports.
+    let both_wrong = plain_value_edit("indexer-account-received.other-genesis.answer.json", |d| {
+        d["total_count"] = json!(0);
+    });
+    assert!(matches!(
+        call.decode(&both_wrong),
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
+    ));
+    // On the pinned chain the same edit is a bad answer.
+    let only_paging = plain_value_edit("indexer-account-received.answer.json", |d| {
+        d["total_count"] = json!(0);
+    });
+    assert!(matches!(
+        call.decode(&only_paging),
+        Err(Error::BadResponse { .. })
+    ));
+}
+
+// ---- one single operation meets the operation conditions ----
+
+#[test]
+fn a_search_under_and_is_answered_by_one_operation_that_meets_every_operation_condition_hand_written_from_the_spec()
+ {
+    let indexer = indexer();
+    let search = |account: &str, kind: &str, operator: Option<Operator>| TransactionSearch {
+        operator,
+        account: Some(account.to_owned()),
+        operation_type: Some(kind.to_owned()),
+        ..TransactionSearch::default()
+    };
+    let sent = |account: &str, kind: &str, operator: Option<Operator>| {
+        indexer
+            .search_transactions(&search(account, kind, operator), page(0, 10))
+            .unwrap()
+    };
+    // The recorded answer: both operations are of the type GENESIS_ISSUE, one on each account.
+    let recorded = answer("indexer-search-transactions.answer.json");
+    assert!(sent(BOB, "GENESIS_ISSUE", None).decode(&recorded).is_ok());
+    // An account that no operation has, and a type that none has.
+    assert!(matches!(
+        sent(EXAMPLEVAL, "GENESIS_ISSUE", None).decode(&recorded),
+        Err(Error::BadResponse { detail, .. }) if detail.contains("operation conditions")
+    ));
+    assert!(matches!(
+        sent(BOB, "TRANSFER", None).decode(&recorded),
+        Err(Error::BadResponse { detail, .. }) if detail.contains("operation conditions")
+    ));
+    // Under `or` the conditions need not all hold.
+    assert!(
+        sent(EXAMPLEVAL, "GENESIS_ISSUE", Some(Operator::Or))
+            .decode(&recorded)
+            .is_ok()
+    );
+    // The second operation made a transfer (a plain-word edit): each condition is met by some
+    // operation, but by no single one.
+    let split = plain_value_edit("indexer-search-transactions.answer.json", |d| {
+        d["transactions"][0]["transaction"]["operations"][1]["type"] = json!("TRANSFER");
+    });
+    assert!(matches!(
+        sent(BOB, "GENESIS_ISSUE", None).decode(&split),
+        Err(Error::BadResponse { detail, .. }) if detail.contains("operation conditions")
+    ));
+    assert!(sent(BOB, "TRANSFER", None).decode(&split).is_ok());
+    assert!(sent(ALICE, "GENESIS_ISSUE", None).decode(&split).is_ok());
+    // The currency and the status are conditions on the same operation.
+    let root = TransactionSearch {
+        currency: Some(iceroot_sdk_api::v2::Currency::root()),
+        status: Some(OperationStatusFilter::Success),
+        success: Some(true),
+        address: Some(ALICE.to_owned()),
+        ..TransactionSearch::default()
+    };
+    let call = indexer.search_transactions(&root, page(0, 10)).unwrap();
+    assert!(call.decode(&recorded).is_ok());
+    let unsuccessful = plain_value_edit("indexer-search-transactions.answer.json", |d| {
+        for index in 0..2 {
+            d["transactions"][0]["transaction"]["operations"][index]["status"] = json!("FAILED");
+        }
+    });
+    assert!(matches!(
+        call.decode(&unsuccessful),
+        Err(Error::BadResponse { detail, .. }) if detail.contains("operation conditions")
+    ));
 }

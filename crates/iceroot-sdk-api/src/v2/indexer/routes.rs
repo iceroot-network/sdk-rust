@@ -37,6 +37,11 @@ pub(in crate::v2) struct Asked {
     pub(in crate::v2) sender: Option<String>,
     pub(in crate::v2) memo: Option<String>,
     pub(in crate::v2) success_false: bool,
+    pub(in crate::v2) account: Option<String>,
+    pub(in crate::v2) address: Option<String>,
+    pub(in crate::v2) asset: Option<crate::v2::Hash32>,
+    pub(in crate::v2) status_success: bool,
+    pub(in crate::v2) operation_type: Option<String>,
     pub(in crate::v2) kinds: Vec<ReceivedKind>,
     pub(in crate::v2) voter: Option<String>,
     pub(in crate::v2) voted_for: Option<String>,
@@ -268,7 +273,7 @@ impl Indexer {
                 .as_ref()
                 .map(|address| json!({ "address": address })),
         );
-        put(&mut body, "address", address);
+        put(&mut body, "address", address.as_ref());
         put(&mut body, "currency", search.currency.as_ref());
         put(&mut body, "status", search.status);
         put(&mut body, "type", search.operation_type.as_ref());
@@ -283,6 +288,14 @@ impl Indexer {
             sender,
             memo: search.memo.clone(),
             success_false: search.success == Some(false),
+            account,
+            address,
+            asset: search
+                .currency
+                .as_ref()
+                .map(|currency| currency.metadata.asset_id),
+            status_success: search.status.is_some() || search.success == Some(true),
+            operation_type: search.operation_type.clone(),
             ..Asked::default()
         });
         context.transaction = search.transaction;

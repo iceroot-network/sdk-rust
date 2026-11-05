@@ -14,8 +14,9 @@
 //! - [`Relay`], [`Request`], [`Response`]: the values exchanged with the host's transport.
 //! - [`RateLimit`], [`RequestBudget`], [`Backoff`]: keeping to the node's request allowance.
 //! - `HttpClient` (feature `http`, native targets only): an async reqwest transport that sends
-//!   calls to a list of relays, and the calls of [`v2`] to the one relay each belongs to
-//!   (`send_v2`, `connect_v2`), waiting once after a rate limit.
+//!   calls to a list of relays, and the calls of [`v2`] to the one checked relay each belongs to
+//!   (`connect_v2` gives a `CheckedRelay`, `send_v2` sends through it), waiting once after a
+//!   rate limit.
 //!
 //! # Feature `serde`
 //!
@@ -107,4 +108,4 @@ pub use solar_compat::{MAX_PAGE_LIMIT, PageRequest, SolarCompat, SubmitPlan, Sub
 pub use types::*;
 
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
-pub use http::{HttpClient, HttpOptions, V2SendError};
+pub use http::{CheckedRelay, HttpClient, HttpOptions, V2SendError};

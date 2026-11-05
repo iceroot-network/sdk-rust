@@ -2,10 +2,13 @@
 //!
 //! A v2 call belongs to one relay: the client that builds it ([`Api`]) was made from that relay's
 //! checked configuration, and every answer is held to the pinned chain again. So the transport
-//! does not fail over between relays as it does for the Solar-compatible backend; the caller names
-//! the relay, which must be one of the client's, and keeps one [`Unchecked`] and one [`Api`] per
-//! relay. An [`Unchecked`] relay can only be asked for its configuration
-//! ([`HttpClient::connect_v2`]).
+//! does not fail over between relays as it does for the Solar-compatible backend, and the types
+//! tie the two together: [`HttpClient::connect_v2`] asks a relay for its configuration and gives
+//! a [`CheckedRelay`], the relay and the [`Api`] made from its answer in one value, and every
+//! other call is sent through it, to that relay and no other. A relay that was not checked can
+//! only be asked for its configuration ([`HttpClient::configuration_v2`]) and for the name of its
+//! network ([`HttpClient::network_list_v2`]); a host that keeps its calls in another form has
+//! [`HttpClient::exchange_v2_unchecked`], which refuses any other route.
 //!
 //! The rate limit is one wait: HTTP 429 with a wait of at most [`Backoff::MAX_RETRY_AFTER`] is
 //! waited for once (the wait the node named, else [`Backoff::initial`](crate::Backoff)), and the
@@ -18,7 +21,7 @@ use std::fmt;
 use crate::error::ApiError;
 use crate::limits::Backoff;
 use crate::request::{Relay, Request, Response};
-use crate::v2::{Api, Call, Configuration, Error, Unchecked};
+use crate::v2::{Api, Call, Configuration, Error, NetworkList, Unchecked, network_list};
 
 use super::HttpClient;
 
@@ -62,8 +65,31 @@ impl From<Error> for V2SendError {
     }
 }
 
+/// A relay of the client whose configuration was read and held to the pinned chain, with the
+/// [`Api`] made from that answer: the only value the other routes are sent through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedRelay {
+    relay: Relay,
+    api: Api,
+}
+
+impl CheckedRelay {
+    /// The relay the calls of this value go to.
+    pub fn relay(&self) -> &Relay {
+        &self.relay
+    }
+
+    /// The client of this relay: it builds the calls, [`HttpClient::send_v2`] sends them here.
+    pub fn api(&self) -> &Api {
+        &self.api
+    }
+}
+
+/// The two routes a relay answers before its configuration is checked.
+const UNCHECKED_ROUTES: [&str; 2] = ["/network/configuration", "/network/list"];
+
 impl HttpClient {
-    /// Sends a v2 call to `relay`, which must be one of [`HttpClient::relays`], and reads the
+    /// Builds a call with the [`Api`] of `checked` and sends it to that relay, then reads the
     /// answer with the call's reader.
     ///
     /// The request is a `POST` of the call's JSON body to its route under the relay's base path.
@@ -75,20 +101,105 @@ impl HttpClient {
     /// [`V2SendError::Transport`] when the relay gave no answer, [`V2SendError::Answer`] for the
     /// reader's errors, and [`Error::InvalidRequest`] (as an answer error) for a relay that is not
     /// one of the client's.
-    pub async fn send_v2<T>(&self, relay: &Relay, call: &Call<T>) -> Result<T, V2SendError> {
-        self.exchange_v2(relay, call.request(), |response| call.decode(response))
+    pub async fn send_v2<T>(
+        &self,
+        checked: &CheckedRelay,
+        build: impl FnOnce(&Api) -> Call<T>,
+    ) -> Result<T, V2SendError> {
+        let call = build(&checked.api);
+        self.exchange_v2(checked, call.request(), |response| call.decode(response))
             .await
     }
 
-    /// Sends `request` to `relay` and reads the answer with `decode`, exactly as
+    /// Sends `request` to the checked relay and reads the answer with `decode`, exactly as
     /// [`HttpClient::send_v2`] sends a call: for a host that keeps its calls in another form, such
     /// as the SDK's bindings, which hold each call with a reader that writes its answer as JSON.
     /// `decode` is called once per answer received, so it may be called again after a rate limit.
+    /// The request is the host's own: it should come from the [`Api`] of this relay.
     ///
     /// # Errors
     ///
     /// As [`HttpClient::send_v2`].
     pub async fn exchange_v2<T>(
+        &self,
+        checked: &CheckedRelay,
+        request: &Request,
+        decode: impl Fn(&Response) -> Result<T, Error>,
+    ) -> Result<T, V2SendError> {
+        self.exchange_to(&checked.relay, request, decode).await
+    }
+
+    /// Like [`HttpClient::exchange_v2`] for a relay that was not checked: only the requests for
+    /// its configuration and for the name of its network are sent.
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpClient::send_v2`], and [`Error::InvalidRequest`] (as an answer error) for any
+    /// other route, which is refused before anything is sent.
+    pub async fn exchange_v2_unchecked<T>(
+        &self,
+        relay: &Relay,
+        request: &Request,
+        decode: impl Fn(&Response) -> Result<T, Error>,
+    ) -> Result<T, V2SendError> {
+        if !UNCHECKED_ROUTES.contains(&request.path()) {
+            return Err(Error::InvalidRequest {
+                reason: "a relay that was not checked is only asked for its configuration"
+                    .to_owned(),
+            }
+            .into());
+        }
+        self.exchange_to(relay, request, decode).await
+    }
+
+    /// Asks `relay`, which was not checked, for its configuration: the request of `unchecked`,
+    /// whose reader refuses a relay of another chain id, genesis hash or network name.
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpClient::send_v2`], and [`Error::WrongChain`] (as an answer error).
+    pub async fn configuration_v2(
+        &self,
+        relay: &Relay,
+        unchecked: &Unchecked,
+    ) -> Result<Configuration, V2SendError> {
+        let call = unchecked.configuration();
+        self.exchange_v2_unchecked(relay, call.request(), |response| call.decode(response))
+            .await
+    }
+
+    /// Asks `relay`, which was not checked, for the name of the network it serves. The answer
+    /// carries no fact of the chain; the configuration request needs the name.
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpClient::send_v2`].
+    pub async fn network_list_v2(&self, relay: &Relay) -> Result<NetworkList, V2SendError> {
+        let call = network_list();
+        self.exchange_v2_unchecked(relay, call.request(), |response| call.decode(response))
+            .await
+    }
+
+    /// Asks `relay` for its configuration and, if it is the pinned chain's, makes the client of
+    /// the relay: the one way from an [`Unchecked`] relay to the routes that need a checked one.
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpClient::configuration_v2`].
+    pub async fn connect_v2(
+        &self,
+        relay: &Relay,
+        unchecked: &Unchecked,
+    ) -> Result<CheckedRelay, V2SendError> {
+        let configuration = self.configuration_v2(relay, unchecked).await?;
+        let api = unchecked.accept(&configuration)?;
+        Ok(CheckedRelay {
+            relay: relay.clone(),
+            api,
+        })
+    }
+
+    async fn exchange_to<T>(
         &self,
         relay: &Relay,
         request: &Request,
@@ -121,21 +232,5 @@ impl HttpClient {
                 other => return other.map_err(V2SendError::Answer),
             }
         }
-    }
-
-    /// Asks `relay` for its configuration and, if it is the pinned chain's, makes the client of
-    /// the relay: the one way from an [`Unchecked`] relay to the routes that need a checked one.
-    ///
-    /// # Errors
-    ///
-    /// As [`HttpClient::send_v2`], and [`Error::WrongChain`] (as an answer error) when the relay
-    /// serves another chain id, genesis hash or network name than `unchecked` is held to.
-    pub async fn connect_v2(
-        &self,
-        relay: &Relay,
-        unchecked: &Unchecked,
-    ) -> Result<Api, V2SendError> {
-        let configuration: Configuration = self.send_v2(relay, &unchecked.configuration()).await?;
-        Ok(unchecked.accept(&configuration)?)
     }
 }

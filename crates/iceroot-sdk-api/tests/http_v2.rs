@@ -132,9 +132,9 @@ async fn a_checked_relay_is_asked_and_then_read_as_a_post_of_the_json_body() {
     ])
     .await;
     let (client, relay) = client(&url, 0);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    assert_eq!(api.hrp(), "tice");
-    let status = client.send_v2(&relay, &api.status()).await.unwrap();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    assert_eq!(checked.api().hrp(), "tice");
+    let status = client.send_v2(&checked, |api| api.status()).await.unwrap();
     assert_eq!(status.metadata.chain_id, 27668);
 
     let seen = seen.lock().unwrap();
@@ -199,8 +199,11 @@ async fn a_checked_client_holds_every_answer_to_the_pinned_chain_again() {
     ])
     .await;
     let (client, relay) = client(&url, 0);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let error = client
+        .send_v2(&checked, |api| api.status())
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "WrongChain");
 }
 
@@ -213,18 +216,22 @@ async fn a_submission_goes_out_as_the_fixture_request_and_its_verdict_is_typed()
     ])
     .await;
     let (client, relay) = client(&url, 0);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    let call = api
-        .submit(&[
-            Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
-            Submission::signed(&[6, 7, 8, 9]).unwrap(),
-        ])
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let submissions = [
+        Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
+        Submission::signed(&[6, 7, 8, 9]).unwrap(),
+    ];
+    let verdict = client
+        .send_v2(&checked, |api| api.submit(&submissions).unwrap())
+        .await
         .unwrap();
-    let verdict = client.send_v2(&relay, &call).await.unwrap();
     assert_eq!(verdict.accepted.len(), 1);
     assert_eq!(verdict.invalid.len(), 1);
     // The same call again: this time the node accepts none, with the status 422 that goes with it.
-    let none = client.send_v2(&relay, &call).await.unwrap();
+    let none = client
+        .send_v2(&checked, |api| api.submit(&submissions).unwrap())
+        .await
+        .unwrap();
     assert!(none.accepted.is_empty());
 
     let seen = seen.lock().unwrap();
@@ -244,9 +251,11 @@ async fn a_node_error_is_returned_as_the_typed_value() {
     ])
     .await;
     let (client, relay) = client(&url, 0);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    let call = api.mempool(Paging::first());
-    let V2SendError::Answer(Error::Node(error)) = client.send_v2(&relay, &call).await.unwrap_err()
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let V2SendError::Answer(Error::Node(error)) = client
+        .send_v2(&checked, |api| api.mempool(Paging::first()))
+        .await
+        .unwrap_err()
     else {
         panic!("not a node error");
     };
@@ -264,8 +273,8 @@ async fn a_rate_limit_is_waited_for_once_and_the_call_sent_again() {
     ])
     .await;
     let (client, relay) = client(&url, 3);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    let status = client.send_v2(&relay, &api.status()).await.unwrap();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let status = client.send_v2(&checked, |api| api.status()).await.unwrap();
     assert_eq!(status.metadata.round, 2);
     // The status route was asked twice, with the same body.
     let seen = seen.lock().unwrap();
@@ -275,6 +284,8 @@ async fn a_rate_limit_is_waited_for_once_and_the_call_sent_again() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_wait_the_node_names_is_kept() {
+    // The stored rate-limit answer with one plain number edited in memory (the wait, 60 to 1
+    // second): it carries no key, signature, proof, hash or encoded bytes.
     let one_second = fixture("rate-limited.answer.json")
         .replace("\"retry_after_seconds\": 60", "\"retry_after_seconds\": 1");
     assert!(one_second.contains("\"retry_after_seconds\": 1"));
@@ -285,9 +296,9 @@ async fn the_wait_the_node_names_is_kept() {
     ])
     .await;
     let (client, relay) = client(&url, 3);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
     let started = Instant::now();
-    client.send_v2(&relay, &api.status()).await.unwrap();
+    client.send_v2(&checked, |api| api.status()).await.unwrap();
     assert!(started.elapsed() >= Duration::from_secs(1));
 }
 
@@ -300,8 +311,11 @@ async fn a_second_rate_limit_is_the_error_with_the_wait_asked_for() {
     ])
     .await;
     let (client, relay) = client(&url, 3);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let error = client
+        .send_v2(&checked, |api| api.status())
+        .await
+        .unwrap_err();
     assert_eq!(
         error,
         V2SendError::Answer(Error::RateLimited { retry_after: None })
@@ -311,7 +325,9 @@ async fn a_second_rate_limit_is_the_error_with_the_wait_asked_for() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_wait_over_a_minute_is_not_waited_for() {
-    // The wait in this plain rate-limit answer is 61 seconds, one over the longest the client keeps.
+    // The stored rate-limit answer with one plain number edited in memory (the wait, 60 to 61
+    // seconds, one over the longest the client keeps): it carries no key, signature, proof, hash
+    // or encoded bytes.
     let long = fixture("rate-limited.answer.json")
         .replace("\"retry_after_seconds\": 60", "\"retry_after_seconds\": 61");
     assert!(long.contains("\"retry_after_seconds\": 61"));
@@ -321,9 +337,12 @@ async fn a_wait_over_a_minute_is_not_waited_for() {
     ])
     .await;
     let (client, relay) = client(&url, 3);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
     let started = Instant::now();
-    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    let error = client
+        .send_v2(&checked, |api| api.status())
+        .await
+        .unwrap_err();
     assert_eq!(
         error,
         V2SendError::Answer(Error::RateLimited {
@@ -342,8 +361,11 @@ async fn a_client_that_allows_no_retry_does_not_wait() {
     ])
     .await;
     let (client, relay) = client(&url, 0);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    let error = client.send_v2(&relay, &api.status()).await.unwrap_err();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let error = client
+        .send_v2(&checked, |api| api.status())
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "RateLimited");
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
@@ -366,10 +388,50 @@ async fn only_a_relay_of_the_client_is_sent_to() {
     let (client, _) = client(&url, 0);
     let other = Relay::parse("http://127.0.0.1:1/api").unwrap();
     let error = client
-        .send_v2(&other, &unchecked().configuration())
+        .configuration_v2(&other, &unchecked())
         .await
         .unwrap_err();
     assert_eq!(error.code(), "InvalidRequest");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_goes_to_the_relay_that_was_checked_and_to_no_other() {
+    // Two relays of one client; only A is checked. A call built from A's client is sent to A and
+    // B's log stays empty; B, which was not checked, can only be asked for its network and its
+    // configuration.
+    let (url_a, seen_a) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (200, fixture("network-status.answer.json")),
+    ])
+    .await;
+    let (url_b, seen_b) = server(vec![(200, fixture("network-list.answer.json"))]).await;
+    let relay_a = Relay::parse(&url_a).unwrap();
+    let relay_b = Relay::parse(&url_b).unwrap();
+    let client =
+        HttpClient::with_options(vec![relay_a.clone(), relay_b.clone()], options(0)).unwrap();
+    let checked_a = client.connect_v2(&relay_a, &unchecked()).await.unwrap();
+    assert_eq!(checked_a.relay(), &relay_a);
+    client
+        .send_v2(&checked_a, |api| api.status())
+        .await
+        .unwrap();
+    assert_eq!(seen_a.lock().unwrap().len(), 2);
+    assert!(seen_b.lock().unwrap().is_empty());
+
+    // The one request B may be sent without a check: the name of its network.
+    let list = client.network_list_v2(&relay_b).await.unwrap();
+    assert_eq!(list.network_identifiers.len(), 1);
+    assert_eq!(seen_b.lock().unwrap().len(), 1);
+
+    // Any other route to B is refused before anything leaves the client.
+    let call = checked_a.api().mempool(Paging::first());
+    let error = client
+        .exchange_v2_unchecked(&relay_b, call.request(), |response| call.decode(response))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "InvalidRequest");
+    assert_eq!(seen_b.lock().unwrap().len(), 1);
+    assert_eq!(seen_a.lock().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -381,11 +443,11 @@ async fn a_host_that_keeps_calls_in_another_form_gets_the_same_wait_and_sees_eve
     ])
     .await;
     let (client, relay) = client(&url, 3);
-    let api = client.connect_v2(&relay, &unchecked()).await.unwrap();
-    let call = api.status();
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let call = checked.api().status();
     let answers = Mutex::new(Vec::new());
     let tip = client
-        .exchange_v2(&relay, call.request(), |response| {
+        .exchange_v2(&checked, call.request(), |response| {
             answers.lock().unwrap().push(response.status());
             call.decode(response)
                 .map(|status| status.current_block_identifier.index)

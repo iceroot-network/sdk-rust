@@ -52,7 +52,7 @@ use crate::types::{RelayIdentity, SubmitReport, TxRecord};
 
 mod v2;
 
-pub use self::v2::V2SendError;
+pub use self::v2::{CheckedRelay, V2SendError};
 
 /// Settings of an [`HttpClient`]. Its `Debug` output names the extra headers but never shows
 /// their values, which may be tokens.

@@ -87,5 +87,5 @@ adds), `indexer-events-blocks.removed`, `indexer-search-blocks.two` and `.page`,
 the specification's formula), `indexer-validator-sharing.voter` and `.settling`,
 `indexer-validator-declarations.full` (the current declaration listed again as the newest entry, with
 an unparsed and an incomplete memo), `indexer-validator-funding.zero`,
-`indexer-validator-reliability.history` (both reasons a figure can be missing),
+`indexer-validator-reliability.history` (a window without a figure for lack of seat time next to two with figures, as-of second 8,000,000 so that the three windows are different ranges) and `.no-slots`,
 `indexer-validator-snapshot.two` and `.page`, and the three `indexer-error-*` files.

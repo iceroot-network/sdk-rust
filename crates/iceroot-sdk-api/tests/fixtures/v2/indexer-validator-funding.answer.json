@@ -1,0 +1,5 @@
+{
+  "block_identifier": { "index": 238126, "hash": "1111111111111111111111111111111111111111111111111111111111111111" },
+  "timestamp": 1769130600000,
+  "funding": { "snapshot_round": 4402, "vote_weight": "250000000000000000000", "self_funded_weight": "50000000000000000000", "self_funded_bp": 2000, "funded_voters": 1 }
+}

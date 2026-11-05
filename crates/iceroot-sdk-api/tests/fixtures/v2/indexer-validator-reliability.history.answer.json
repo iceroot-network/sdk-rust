@@ -1,0 +1,31 @@
+{
+  "block_identifier": {
+    "index": 238126,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "timestamp": 1775225600000,
+  "as_of_seconds": 8000000,
+  "windows": [
+    {
+      "days": 30,
+      "produced": 100,
+      "missed": 1,
+      "seated_seconds": 400000,
+      "reason": "insufficient_history"
+    },
+    {
+      "days": 90,
+      "produced": 6000,
+      "missed": 3,
+      "seated_seconds": 3000000,
+      "ppm": 999500
+    },
+    {
+      "days": 365,
+      "produced": 6000,
+      "missed": 3,
+      "seated_seconds": 3000000,
+      "ppm": 999500
+    }
+  ]
+}

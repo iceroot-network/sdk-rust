@@ -326,11 +326,11 @@ pub struct AssetAnswer {
     pub asset: Asset,
 }
 
-fn name_ok(text: &str) -> bool {
+pub(super) fn name_ok(text: &str) -> bool {
     (1..=MAX_NAME).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_lowercase())
 }
 
-fn lower_hex(text: &str) -> bool {
+pub(super) fn lower_hex(text: &str) -> bool {
     text.len().is_multiple_of(2)
         && text
             .bytes()
@@ -492,7 +492,7 @@ impl Api {
         )
     }
 
-    fn validator_identifier(&self, id: &ValidatorId) -> Result<Value, Error> {
+    pub(super) fn validator_identifier(&self, id: &ValidatorId) -> Result<Value, Error> {
         match id {
             ValidatorId::Name(name) if name_ok(name) => Ok(json!({ "name": name })),
             ValidatorId::Name(_) => Err(Error::invalid("a name is 1 to 20 lowercase letters")),
@@ -500,7 +500,7 @@ impl Api {
         }
     }
 
-    fn validator_context(&self, id: &ValidatorId) -> Result<Context, Error> {
+    pub(super) fn validator_context(&self, id: &ValidatorId) -> Result<Context, Error> {
         let id = match id {
             ValidatorId::Name(name) => ValidatorId::Name(name.clone()),
             ValidatorId::Address(text) => ValidatorId::Address(self.address(text)?),

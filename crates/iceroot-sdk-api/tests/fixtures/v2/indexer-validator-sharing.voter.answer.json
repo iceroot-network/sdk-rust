@@ -1,0 +1,49 @@
+{
+  "block_identifier": {
+    "index": 238126,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "timestamp": 1769130600000,
+  "intervals": [
+    {
+      "start_seconds": 1728000,
+      "end_seconds": 1814400,
+      "start_ms": 1768953600000,
+      "end_ms": 1769040000000,
+      "state": "closed",
+      "terms": {
+        "share_basis_points": 2000,
+        "interval_days": 1,
+        "payout_address": "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6"
+      },
+      "pool": "5320000000000000000",
+      "owed": "1064000000000000000",
+      "expected": "1064000000000000000",
+      "credited": "339400000000000000",
+      "shortfall": "724600000000000000",
+      "paid_total": "339400000000000000",
+      "ratio_ppm": 318984,
+      "shows_shortfall": true,
+      "snapshots": 4,
+      "voter": {
+        "expected": "239400000000000000",
+        "credited": "239400000000000000",
+        "shortfall": "0"
+      }
+    }
+  ],
+  "summary": {
+    "closed_intervals": 1,
+    "intervals_with_shortfall": 1,
+    "expected": "1064000000000000000",
+    "credited": "339400000000000000",
+    "shortfall": "724600000000000000",
+    "ratio_ppm": 318984,
+    "voter": {
+      "expected": "239400000000000000",
+      "credited": "239400000000000000",
+      "shortfall": "0"
+    }
+  },
+  "total_count": 1
+}

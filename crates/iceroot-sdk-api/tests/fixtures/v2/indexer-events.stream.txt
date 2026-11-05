@@ -1,0 +1,44 @@
+id: 1
+event: block.applied
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":1,"hash":"745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb"},"timestamp":1767225600000,"number_of_transactions":1}
+
+id: 2
+event: transaction.applied
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":1,"hash":"745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb"},"transaction_identifier":{"hash":"11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c"},"position":0,"type_name":"GENESIS_ISSUE","sender":"tice1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6mcvt"}
+
+id: 3
+event: block.applied
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":2,"hash":"a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe"},"timestamp":1767225608000,"number_of_transactions":0}
+
+id: 4
+event: block.applied
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":3,"hash":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"},"timestamp":1767225616000,"number_of_transactions":1}
+
+id: 5
+event: transaction.applied
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":3,"hash":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"},"transaction_identifier":{"hash":"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"},"position":0,"type_name":"TRANSFER","sender":"tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye"}
+
+: keepalive
+
+id: 6
+event: transaction.reverted
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":3,"hash":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"},"transaction_identifier":{"hash":"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"},"position":0,"type_name":"TRANSFER","sender":"tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye"}
+
+id: 7
+event: block.reverted
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":3,"hash":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"},"timestamp":1767225616000,"number_of_transactions":1}
+
+retry: 5000
+
+id: 8
+event: block.applied
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":3,"hash":"a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"},"timestamp":1767225616000,"number_of_transactions":0}
+
+id: 9
+event: block.finalized
+data: {"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"block_identifier":{"index":2,"hash":"a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe"}}
+
+id: 10
+event: peer.seen
+data: {"count":1}
+

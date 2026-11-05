@@ -1,0 +1,103 @@
+{
+  "block_identifier": {
+    "index": 3,
+    "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "timestamp": 1767225608000,
+  "rows": [
+    {
+      "block_identifier": {
+        "index": 3,
+        "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "timestamp": 1767225616000,
+      "transaction_identifier": {
+        "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "index": 1,
+      "kind": "reward",
+      "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry",
+      "amount": {
+        "value": "1710000000000000000",
+        "currency": {
+          "symbol": "ROOT",
+          "decimals": 18,
+          "metadata": {
+            "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    },
+    {
+      "block_identifier": {
+        "index": 3,
+        "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "timestamp": 1767225616000,
+      "transaction_identifier": {
+        "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "index": 1,
+      "kind": "donation",
+      "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry",
+      "amount": {
+        "value": "90000000000000000",
+        "currency": {
+          "symbol": "ROOT",
+          "decimals": 18,
+          "metadata": {
+            "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    },
+    {
+      "block_identifier": {
+        "index": 3,
+        "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "timestamp": 1767225616000,
+      "transaction_identifier": {
+        "hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "index": 0,
+      "kind": "transfer",
+      "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry",
+      "sender": "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye",
+      "amount": {
+        "value": "5",
+        "currency": {
+          "symbol": "ROOT",
+          "decimals": 18,
+          "metadata": {
+            "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    },
+    {
+      "block_identifier": {
+        "index": 1,
+        "hash": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb"
+      },
+      "timestamp": 1767225600000,
+      "transaction_identifier": {
+        "hash": "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c"
+      },
+      "index": 0,
+      "kind": "issue",
+      "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry",
+      "amount": {
+        "value": "60000000000000000000000000",
+        "currency": {
+          "symbol": "ROOT",
+          "decimals": 18,
+          "metadata": {
+            "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  ],
+  "total_count": 4
+}

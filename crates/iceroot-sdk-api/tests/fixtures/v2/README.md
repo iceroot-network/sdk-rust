@@ -63,3 +63,44 @@ signed transactions, opaque bytes the client never reads), `transaction-submit.r
 reasons of `excess`), `transaction-submit.none-accepted.answer.json` (the answer sent with HTTP
 422) and the `error-*` files for the validator, name, asset and round routes and the refusal
 `bad_name`.
+
+## The indexer client (`indexer-*` files)
+
+Copied byte for byte from the examples of the indexer specification (section 2): the request
+`indexer-search-transactions.example.request.json` and `indexer-validator-sharing.example.request.json`,
+and the answers `indexer-status`, `indexer-search-transactions`, `indexer-events-blocks`,
+`indexer-search-blocks`, `indexer-search-missed-slots`, `indexer-search-votes`,
+`indexer-account-received`, `indexer-account-keys`, `indexer-validator-rounds`,
+`indexer-validator-terms`, `indexer-validator-sharing`, `indexer-validator-declarations`,
+`indexer-validator-funding`, `indexer-validator-reliability` and `indexer-validator-snapshot`
+(each `*.answer.json`). The specification marks several of them illustrative; two disagree with
+their own text (the sharing example names a voter and shows no voter line; the declarations example
+says one entry remains and holds none), and the tests say what the reader does with them.
+
+Hand written from the specification's field tables, in the same field names: the variants of the
+status (`other-chain-id`, `other-genesis`, `other-ceremony`, `chain-mismatch`, `halted`,
+`catching-up`), `indexer-network-status.answer.json` (the relay's status with the lag the indexer
+adds), `indexer-events-blocks.removed`, `indexer-search-blocks.two` and `.page`,
+`indexer-search-missed-slots.one`, `indexer-account-received.kinds` (the four row kinds), `indexer-account-received.other-genesis` (the example answer with the first block's hash of another chain),
+`indexer-account-keys.events` and `.public`, `indexer-validator-rounds.two`,
+`indexer-validator-terms.two` (a weekly declaration after a daily one, with the times computed by
+the specification's formula), `indexer-validator-sharing.voter` and `.settling`,
+`indexer-validator-declarations.full` (the current declaration listed again as the newest entry, with
+an unparsed and an incomplete memo), `indexer-validator-funding.zero`,
+`indexer-validator-reliability.history` (a window without a figure for lack of seat time next to two with figures, as-of second 8,000,000 so that the three windows are different ranges) and `.no-slots`,
+`indexer-validator-snapshot.two` and `.page`, and the three `indexer-error-*` files.
+
+## The event stream (`indexer-events.*`)
+
+`indexer-events.spec.frame.txt` is the specification's example frame (event 3), byte for byte.
+`indexer-events.stream.txt` holds ten events in the stream's format: event 3 is that frame, the other
+events and the keepalive comment and the `retry` block between them are hand written from the
+specification's tables (blocks and transactions applied and reverted, a finality event and an event
+the client does not know). The `hello` and `reset` events are written by the tests from the table of
+section 4. The tests cut and join these bytes and read them at different positions; none is edited.
+
+`indexer-events.invalid-epoch.answer.json` and `indexer-events.unavailable.answer.json` are
+hand written from the error table of the API specification: the answers the stream route gives
+instead of a stream (a refusal of `epoch` with the refusal `bad_hex`, and a node that is starting
+or overloaded). The tests read them, with `error-rate-limited-no-wait.answer.json` and
+`rate-limited.answer.json`, through the head of the response.

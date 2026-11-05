@@ -26,6 +26,7 @@
 //! - [`wire`]: the types of Heartwood Core that appear in this crate's signatures (keys,
 //!   signatures, witness entries, operation kinds, the transaction rules), re-exported so that a
 //!   binding needs no dependency of its own on them.
+//! - [`vote`]: the vote library's snapshot read from the indexer's snapshot route.
 //! - [`relay`]: the chain pin the node API client holds a relay to, the check of a relay's
 //!   configuration against an [`IdChain`], and the fee floor read from that configuration.
 //!
@@ -64,6 +65,7 @@ pub mod message;
 pub mod names;
 pub mod relay;
 pub mod signin;
+pub mod vote;
 pub mod wire;
 
 pub use crate::account::IdAccount;

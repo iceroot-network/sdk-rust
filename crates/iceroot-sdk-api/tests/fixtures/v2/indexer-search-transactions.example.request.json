@@ -1,0 +1,6 @@
+{
+  "network_identifier": { "blockchain": "iceroot", "network": "iceroot-devnet" },
+  "account_identifier": { "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry" },
+  "type": "GENESIS_ISSUE",
+  "limit": 10
+}

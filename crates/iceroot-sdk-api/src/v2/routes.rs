@@ -58,7 +58,7 @@ impl ChainPin {
         self.genesis_hash.map(|hash| *hash.as_bytes())
     }
 
-    fn check(&self, chain_id: u64, genesis_hash: &Hash32) -> Result<(), Error> {
+    pub(super) fn check(&self, chain_id: u64, genesis_hash: &Hash32) -> Result<(), Error> {
         if let Some(expected) = self.chain_id
             && expected != chain_id
         {
@@ -188,6 +188,7 @@ pub(super) struct Context {
     pub(super) estimates: Vec<FeeQuery>,
     pub(super) asked: Asked,
     pub(super) submissions: usize,
+    pub(super) indexer: super::indexer::Asked,
 }
 
 type Reader<T> = fn(&Response, &Context) -> Result<T, Error>;
@@ -340,6 +341,11 @@ impl Unchecked {
     /// The pin the relay is held to.
     pub fn pin(&self) -> &ChainPin {
         &self.pin
+    }
+
+    /// The network's name.
+    pub fn network(&self) -> &str {
+        &self.network
     }
 
     /// `/network/configuration`. Its answer is returned only when its chain id, genesis hash and

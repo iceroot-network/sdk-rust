@@ -59,9 +59,9 @@ impl IdAddress {
 
     /// The address in `text`, which must carry the prefix `hrp`.
     ///
-    /// The first failing check names the refusal: mixed case, format (including a prefix that is
-    /// neither `ice` nor `tice`), checksum, the other network's prefix, the number of symbols,
-    /// the padding bits.
+    /// The first failing check names the refusal: mixed case, format, checksum, then the prefix
+    /// (the other network's is `wrong_network`, any other is `bad_format`), the number of
+    /// symbols, the padding bits.
     pub fn parse(text: &str, hrp: Hrp) -> Result<IdAddress, Error> {
         Ok(IdAddress(Address::parse(text, wire_hrp(hrp))?))
     }

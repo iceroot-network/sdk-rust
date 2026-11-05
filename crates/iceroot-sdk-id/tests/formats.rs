@@ -138,7 +138,7 @@ fn i01_bip350_strings_are_judged_the_same_by_the_address_parser() {
                 // with any other prefix it is not in the address format.
                 let hrp = text(output, "hrp");
                 match (hrp, result) {
-                    ("tice", _) => {}
+                    ("tice", Ok(_)) => {}
                     ("ice", Err(Error::Address(error))) => {
                         assert_eq!(error.code(), "wrong_network", "{input}");
                     }

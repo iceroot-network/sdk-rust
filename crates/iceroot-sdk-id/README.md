@@ -9,7 +9,7 @@ Keys, signing and the formats of the IceRoot network's own chain, whose accounts
 - `amount`: ROOT amounts, 128 bits at 18 decimals. The display text (`1.5`) and the base-unit text of the wire (`1500000000000000000`) are separate functions and are not interchangeable.
 - `IdChain`: the network description (`network.json`) read with Heartwood Core's strict loader and bound to an ID profile. The first load pins the chain id and genesis hash in the profile; a later load of another chain is refused, and `check_identity` holds a node's reported chain id and genesis hash to the pinned ones. `signing_scope` gives the chain and context that signatures are made under.
 
-A validator's consensus and node keys are never derived from a phrase: they are made from 32-byte seeds (`MlDsaKey::from_seed`).
+The account API never derives a validator's consensus or node key from a phrase: they are made from 32-byte seeds (`MlDsaKey::from_seed`). The development fixture derives its validator seeds at the generator's test-only paths.
 
 The profile's chain identity can also be set by hand: `Profile::with_chain_id` (a decimal number from 1 to 2^64 - 1) and `Profile::with_genesis_hash` (64 hex digits).
 

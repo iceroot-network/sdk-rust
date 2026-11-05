@@ -15,9 +15,10 @@
 //!   hash, address prefix, and the signing scope.
 //!
 //! Heartwood Core makes every public key, address, key id and signature; this crate adds the
-//! derivation, which Heartwood does not have, and the wiping of secrets. A validator's consensus
-//! and node keys are never derived from a phrase: they come from 32-byte seeds
-//! ([`MlDsaKey::from_seed`]).
+//! derivation, which Heartwood does not have, and the wiping of secrets. The account API never
+//! derives a validator's consensus or node key from a phrase: they are made from 32-byte seeds
+//! ([`MlDsaKey::from_seed`]). The development fixture derives its validator seeds at the
+//! generator's test-only paths.
 //!
 //! Rules for the whole crate: no unsafe code, no panics on untrusted input, no I/O and no clock,
 //! and no secret in any `Debug` output or error.

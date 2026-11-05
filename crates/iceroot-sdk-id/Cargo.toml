@@ -16,6 +16,7 @@ heartwood-crypto-id.workspace = true
 heartwood-primitives-id.workspace = true
 iceroot-sdk-api.workspace = true
 iceroot-sdk-core.workspace = true
+iceroot-vote.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 serde_json.workspace = true
@@ -29,4 +30,3 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
 hex.workspace = true
-iceroot-vote.workspace = true

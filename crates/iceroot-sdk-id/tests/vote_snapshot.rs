@@ -118,6 +118,26 @@ fn the_pages_of_one_read_join_and_a_missing_page_is_named() {
 }
 
 #[test]
+fn pages_that_are_not_the_successive_pages_of_one_read_are_named() {
+    let both = page("indexer-validator-snapshot.two.answer.json");
+    let mut first = both.clone();
+    first.validators.truncate(1);
+    first.next_offset = Some(1);
+    let mut second = both.clone();
+    second.validators.remove(0);
+    // The same page twice, and the pages the wrong way round.
+    assert_eq!(
+        vote_snapshot(&[first.clone(), first.clone()]),
+        Err(SnapshotProblem::PagesOutOfOrder)
+    );
+    assert_eq!(
+        vote_snapshot(&[second.clone(), first.clone()]),
+        Err(SnapshotProblem::PagesOutOfOrder)
+    );
+    assert!(vote_snapshot(&[first, second]).is_ok());
+}
+
+#[test]
 fn pages_of_two_blocks_are_not_joined_plain_number_edit_of_the_height() {
     let both = page("indexer-validator-snapshot.two.answer.json");
     let mut first = both.clone();

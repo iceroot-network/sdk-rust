@@ -23,6 +23,11 @@ pub enum SnapshotProblem {
     /// The pages are not of one read: another block, window, seat count, block time or source.
     #[error("the pages of the snapshot are not of one block")]
     MixedPages,
+    /// The pages are not the successive pages of one read: a page whose `next_offset` is not the
+    /// number of validators before it, a last page that says more remain, or names that do not
+    /// rise from one page to the next.
+    #[error("the pages of the snapshot are not successive pages of one read")]
+    PagesOutOfOrder,
     /// The pages do not hold every validator the first page counts.
     #[error("the pages hold {held} validators of {total}")]
     Incomplete {
@@ -51,6 +56,33 @@ pub fn vote_snapshot(pages: &[SnapshotAnswer]) -> Result<VoteSnapshot, SnapshotP
             || page.total_count != first.total_count
     }) {
         return Err(SnapshotProblem::MixedPages);
+    }
+    // Each page but the last says where the next one starts, and the names rise throughout.
+    let mut before = 0u64;
+    let mut last_name: Option<&str> = None;
+    for (at, page) in pages.iter().enumerate() {
+        let length = u64::try_from(page.validators.len()).unwrap_or(u64::MAX);
+        before = before.saturating_add(length);
+        let is_last = at + 1 == pages.len();
+        let next_ok = if is_last {
+            page.next_offset.is_none_or(|next| next == before)
+                && (before == first.total_count) == page.next_offset.is_none()
+        } else {
+            page.next_offset == Some(before)
+        };
+        let first_name = page.validators.first().map(|v| v.name.as_str());
+        let ordered = match (last_name, first_name) {
+            (Some(previous), Some(first_name)) => previous < first_name,
+            _ => true,
+        };
+        if !next_ok || !ordered {
+            return Err(SnapshotProblem::PagesOutOfOrder);
+        }
+        last_name = page
+            .validators
+            .last()
+            .map(|v| v.name.as_str())
+            .or(last_name);
     }
     let held = pages.iter().fold(0u64, |held, page| {
         held.saturating_add(u64::try_from(page.validators.len()).unwrap_or(u64::MAX))

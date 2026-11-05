@@ -453,6 +453,7 @@ fn entries_json(entries: &[VoteEntry]) -> String {
     json.finish()
 }
 
+#[cfg(any(feature = "id", feature = "fixed-aux", test))]
 pub(crate) fn snapshot_json(snapshot: &VoteSnapshot) -> String {
     let mut json = Json::new();
     json.open()
@@ -470,6 +471,7 @@ pub(crate) fn snapshot_json(snapshot: &VoteSnapshot) -> String {
     json.finish()
 }
 
+#[cfg(any(feature = "id", feature = "fixed-aux", test))]
 fn write_record(json: &mut Json, record: &ValidatorRecord) {
     json.open()
         .field_str("name", &record.name)

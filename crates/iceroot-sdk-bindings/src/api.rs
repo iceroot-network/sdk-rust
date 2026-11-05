@@ -8,11 +8,17 @@
 use std::time::Duration;
 
 use iceroot_sdk::Error;
-use iceroot_sdk::api::{ApiError, Backoff, RateLimit, Relay, Request, RequestBudget, Response};
+#[cfg(feature = "id")]
+use iceroot_sdk::api::{ApiError, Request, Response};
+use iceroot_sdk::api::{Backoff, RateLimit, Relay, RequestBudget};
+#[cfg(feature = "id")]
 use serde::Serialize;
+#[cfg(feature = "id")]
 use serde_json::{Value, json};
 
-use crate::error::{BindingError, Result};
+#[cfg(feature = "id")]
+use crate::error::BindingError;
+use crate::error::Result;
 
 /// The node's request allowance, spent before each request (the reference implementation allows
 /// 100 requests per 60 seconds per client address by default).
@@ -69,11 +75,13 @@ pub fn check_relay(url: &str) -> Result<String> {
     Ok(Relay::parse(url).map_err(Error::from)?.as_str().to_owned())
 }
 
+#[cfg(feature = "id")]
 /// `value` in the client's JSON form.
 pub(crate) fn to_text<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|error| BindingError::argument(error.to_string()))
 }
 
+#[cfg(feature = "id")]
 /// A response from its status, its headers (a JSON array of `[name, value]` pairs, or empty) and
 /// its body.
 pub(crate) fn response(status: u16, headers: &str, body: &[u8]) -> Result<Response> {
@@ -106,6 +114,7 @@ pub(crate) fn response(status: u16, headers: &str, body: &[u8]) -> Result<Respon
     Ok(response)
 }
 
+#[cfg(feature = "id")]
 pub(crate) fn request_json(request: &Request) -> Value {
     let mut value = serde_json::to_value(request).unwrap_or_else(|_| json!({}));
     if let Some(object) = value.as_object_mut() {
@@ -163,6 +172,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "id")]
     #[test]
     fn an_answer_longer_than_the_client_reads_is_refused_before_it_is_copied() {
         use iceroot_sdk::api::MAX_RESPONSE_BYTES;

@@ -49,6 +49,10 @@ pub const KEEPALIVE_SECONDS: u64 = 15;
 /// The wait before a reconnection when the indexer named none, in milliseconds.
 pub const DEFAULT_RETRY_MS: u64 = 3_000;
 
+/// The shortest wait before a reconnection the client advises, in milliseconds: a `retry` of
+/// the indexer below it (0 included) is lengthened to it.
+pub const MIN_RETRY_MS: u64 = 1_000;
+
 /// The longest wait before a reconnection the client advises, in milliseconds: a longer
 /// `retry` of the indexer is shortened to it.
 pub const MAX_RETRY_MS: u64 = 300_000;
@@ -100,7 +104,10 @@ pub enum SseError {
     NotUtf8,
 }
 
-/// The reader of the `text/event-stream` format, fed bytes in chunks of any size.
+/// The reader of the `text/event-stream` format, fed bytes in chunks of any size. A block of
+/// fields that has no `data` line is no event, and its `id` and `event` fields are dropped with
+/// it (the format would carry the id on to the next event; the stream states the id of every
+/// event itself).
 #[derive(Debug, Clone)]
 pub struct SseParser {
     line: Vec<u8>,
@@ -188,7 +195,8 @@ impl SseParser {
             None => (text.as_str(), ""),
         };
         match name {
-            "event" => self.event = Some(value.to_owned()),
+            // An empty event name is the format's default one, and an empty id is no id.
+            "event" => self.event = (!value.is_empty()).then(|| value.to_owned()),
             "data" => {
                 // The separator that joins the lines counts.
                 if self
@@ -206,7 +214,7 @@ impl SseParser {
             }
             "id" => {
                 if !value.contains('\0') {
-                    self.id = Some(value.to_owned());
+                    self.id = (!value.is_empty()).then(|| value.to_owned());
                 }
             }
             "retry" => {
@@ -473,14 +481,14 @@ impl StreamCursor {
     /// the stream epoch of that session; 16 lowercase hexadecimal digits). `None` for an epoch
     /// that is not 16 lowercase hexadecimal digits. An id of 0 means that no event was seen: the
     /// indexer sends its whole retained log, or starts with a `reset` when it keeps no event
-    /// from the first.
+    /// from the first. `None` also for an id that no event can follow (`u64::MAX`).
     pub fn resuming(last_id: u64, epoch: Option<&str>) -> Option<StreamCursor> {
         let epoch = match epoch {
             Some(text) if epoch_ok(text) => Some(text.to_owned()),
             Some(_) => return None,
             None => None,
         };
-        Some(StreamCursor {
+        (last_id < u64::MAX).then_some(StreamCursor {
             last_id: Some(last_id),
             epoch,
             retry_ms: None,
@@ -651,14 +659,23 @@ impl EventStream {
     }
 
     /// The advice for the next connection (valid at any time; the host asks when the
-    /// connection ended or failed).
+    /// connection ended or failed). A stream that failed on a rule of the protocol (a gap, a
+    /// duplicate, an event of another chain) fails the same way from the same cursor if the
+    /// indexer is at fault: the host decides how often to try again, or starts a stream without
+    /// a position ([`StreamCursor::new`]) and reads what it missed from the block event log. The
+    /// delay is at least [`DEFAULT_RETRY_MS`] after a failure.
     pub fn reconnect(&self) -> Reconnect {
+        let advised = self
+            .cursor
+            .retry_ms
+            .unwrap_or(DEFAULT_RETRY_MS)
+            .clamp(MIN_RETRY_MS, MAX_RETRY_MS);
         Reconnect {
-            delay_ms: self
-                .cursor
-                .retry_ms
-                .unwrap_or(DEFAULT_RETRY_MS)
-                .min(MAX_RETRY_MS),
+            delay_ms: if self.failed.is_some() {
+                advised.max(DEFAULT_RETRY_MS)
+            } else {
+                advised
+            },
             cursor: self.cursor.clone(),
             request: StreamRequest::new(&self.cursor),
         }
@@ -729,7 +746,7 @@ impl EventStream {
             return Err(StreamError::BadId);
         }
         match text.parse::<u64>() {
-            Ok(id) if id >= 1 => Ok(Some(id)),
+            Ok(id) if (1..u64::MAX).contains(&id) => Ok(Some(id)),
             _ => Err(StreamError::BadId),
         }
     }
@@ -818,7 +835,8 @@ impl EventStream {
     }
 
     fn range_ok(&self, oldest: u64, newest: u64) -> Result<(), StreamError> {
-        if (oldest == 0 && newest == 0) || (oldest >= 1 && oldest <= newest) {
+        if newest < u64::MAX && ((oldest == 0 && newest == 0) || (oldest >= 1 && oldest <= newest))
+        {
             Ok(())
         } else {
             Err(StreamError::BadRange)

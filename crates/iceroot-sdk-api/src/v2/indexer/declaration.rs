@@ -191,12 +191,9 @@ pub struct Declaration {
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte.wrapping_sub(b'0')),
-        b'a'..=b'f' => Some(byte.wrapping_sub(b'a').wrapping_add(10)),
-        b'A'..=b'F' => Some(byte.wrapping_sub(b'A').wrapping_add(10)),
-        _ => None,
-    }
+    char::from(byte)
+        .to_digit(16)
+        .and_then(|digit| u8::try_from(digit).ok())
 }
 
 /// Whether a decoded value follows the rules of the values for `field`.
@@ -233,7 +230,7 @@ fn decode_value(written: &str) -> Option<Vec<u8>> {
             b'%' => {
                 let high = hex_digit(bytes.next()?)?;
                 let low = hex_digit(bytes.next()?)?;
-                decoded.push(high.checked_mul(16)?.checked_add(low)?);
+                decoded.push((high << 4) | low);
             }
             b'-' | b'.' | b'_' | b'~' => decoded.push(byte),
             other if other.is_ascii_alphanumeric() => decoded.push(other),

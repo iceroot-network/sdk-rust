@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use iceroot_sdk_api::Method;
 use iceroot_sdk_api::v2::{
     ChainMismatch, ChainPin, Configuration, DEFAULT_RETRY_MS, EventStream, Hash32, Indexer,
-    IndexerStatus, IndexerUnchecked, MAX_RETRY_MS, SseItem, SseParser, StreamCursor, StreamError,
-    StreamEvent, StreamOutput,
+    IndexerStatus, IndexerUnchecked, MAX_RETRY_MS, MIN_RETRY_MS, SseItem, SseParser, StreamCursor,
+    StreamError, StreamEvent, StreamOutput,
 };
 use serde_json::{Value, json};
 
@@ -193,6 +193,23 @@ fn the_parser_reads_the_fields_of_the_format_and_keeps_the_order_of_what_it_read
     );
     // A block without data is no event, and an unknown field is ignored.
     assert!(!parser.is_partial());
+}
+
+#[test]
+fn an_empty_event_name_is_the_default_one_and_an_empty_id_is_no_id() {
+    let mut parser = SseParser::new();
+    let mut items = Vec::new();
+    parser
+        .push(b"event:\nid:\ndata: x\n\n", &mut items)
+        .unwrap();
+    assert_eq!(
+        items,
+        vec![SseItem::Event(iceroot_sdk_api::v2::SseFrame {
+            id: None,
+            event: None,
+            data: "x".to_owned(),
+        })]
+    );
 }
 
 #[test]
@@ -466,6 +483,17 @@ fn the_reconnection_time_of_the_indexer_is_advice_and_is_kept_across_connections
     let pushed = stream.push(b"retry: 99999999999\n\n");
     assert_eq!(pushed.error, None);
     assert_eq!(stream.reconnect().delay_ms, MAX_RETRY_MS);
+    // A `retry` of 0 is lengthened to the shortest wait the client advises.
+    let mut stream = node.event_stream(StreamCursor::new());
+    assert_eq!(stream.push(b"retry: 0\n\n").error, None);
+    assert_eq!(stream.reconnect().delay_ms, MIN_RETRY_MS);
+    // After a failure the wait is at least the default one.
+    let mut stream = node.event_stream(StreamCursor::new());
+    assert_eq!(stream.push(b"retry: 1500\n\n").error, None);
+    assert_eq!(stream.reconnect().delay_ms, 1500);
+    let pushed = stream.push(recorded().as_bytes());
+    assert_eq!(pushed.error, Some(StreamError::HelloMissing));
+    assert_eq!(stream.reconnect().delay_ms, DEFAULT_RETRY_MS);
 }
 
 #[test]
@@ -476,6 +504,9 @@ fn a_cursor_names_a_position_the_indexer_could_hold_and_nothing_else() {
         indexer().event_stream(nothing).request().path_and_query(),
         "/events?after=0&epoch="
     );
+    // No event can follow the largest number.
+    assert!(StreamCursor::resuming(u64::MAX, None).is_none());
+    assert!(StreamCursor::resuming(u64::MAX - 1, None).is_some());
     assert!(StreamCursor::resuming(1, Some("0123456789abcde")).is_none());
     assert!(StreamCursor::resuming(1, Some("0123456789ABCDEF")).is_none());
     let cursor = StreamCursor::resuming(41, Some(EPOCH)).unwrap();

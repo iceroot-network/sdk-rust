@@ -89,13 +89,12 @@ The transfer follows the [crate documentation example](crates/iceroot-sdk/src/li
 | Crate | Purpose |
 |---|---|
 | `iceroot-sdk` | Application entry point; re-exports the core, API, vote library and optional keystore. |
-| `iceroot-sdk-core` | Profiles, keys, addresses, amounts, transaction drafts, signing, sign-in messages, ownership proofs and account links. |
+| `iceroot-sdk-core` | Profiles, keys, addresses, amounts, transaction drafts, signing, sign-in messages and ownership proofs. |
 | [`iceroot-sdk-api`](crates/iceroot-sdk-api/README.md) | Sans-IO node requests and decoders, with optional native HTTP transport and JSON serialization. |
 | [`iceroot-vote`](crates/iceroot-vote/README.md) | Four vote selection modes, vote validation and checks of existing selections. Pure functions. |
 | [`iceroot-sdk-bindings`](crates/iceroot-sdk-bindings/README.md) | Shared JSON boundary and key handles for language bindings. |
 | [`tauri-plugin-iceroot`](crates/tauri-plugin-iceroot/README.md) | Tauri 2 plugin with native keys, signing, node requests and keystores. Separate workspace. |
 | [`iceroot-sdk-ffi`](crates/iceroot-sdk-ffi/README.md) | WebAssembly exports embedded by the Go SDK using wazero. |
-| [`iceroot-link-cli`](crates/iceroot-link-cli/README.md) | Offline signing, revocation and verification of account links. |
 | [`iceroot-keystore`](crates/iceroot-keystore/README.md) | Password-encrypted recovery-phrase entropy with Argon2id and XChaCha20-Poly1305. |
 | [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md) | ML-DSA-65 accounts from recovery phrases, validator keys from seeds, signing, Bech32m addresses, ROOT amounts at 18 decimals, the chain identity and the builders of transfers, burns, votes and key operations with their fee floor, for the network's own chain. In development. |
 
@@ -104,7 +103,7 @@ The transfer follows the [crate documentation example](crates/iceroot-sdk/src/li
 - [SDK guide](https://docs.iceroot.com/developers/sdk/)
 - [Node REST API](https://docs.iceroot.com/developers/rest-api/)
 - [Network status](https://docs.iceroot.com/network/status/)
-- Format specifications in [docs/](docs/): [ownership proofs](docs/ownership-proofs.md), [account links](docs/account-links.md) and [keystores](docs/keystore-format.md).
+- Format specifications in [docs/](docs/): [ownership proofs](docs/ownership-proofs.md) and [keystores](docs/keystore-format.md).
 - [Maintaining the SDK](docs/maintaining.md): development checks, releases, vectors and devnet tests.
 
 ## Security

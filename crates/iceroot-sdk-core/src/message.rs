@@ -34,11 +34,9 @@
 //!   origin, account and time: a challenge that has lapsed, or names another network, is refused
 //!   too. So is a sign-in message of version 2 ([`crate::signin::v2`]), whichever chain it names;
 //!   [`plain_text`] is the one check, which the signers of the chain's own formats call as well.
-//! - An account link or its revocation ([`crate::link`]) joins a GitHub account to the account,
-//!   or ends that link. [`sign`] and [`sign_bytes`] refuse, with [`Error::InvalidArgument`], text
-//!   whose first line is a link's or a revocation's ([`crate::link::TITLE`],
-//!   [`crate::link::REVOCATION_TITLE`]); such text is signed only with [`crate::link::sign`],
-//!   which checks it against the signing account and the time first.
+//! - The text of an account link or its revocation, a format the SDK no longer makes, is refused
+//!   all the same: [`sign`] and [`sign_bytes`] refuse, with [`Error::InvalidArgument`], text
+//!   whose first line is a link's or a revocation's, so that no plain signature can stand for one.
 
 use heartwood_crypto::crypto::hash::sha256;
 use heartwood_crypto::crypto::sig::{self, SchemeId, Signature, SigningDomain};
@@ -110,8 +108,8 @@ pub fn sign_with(
 ///
 /// [`Error::InvalidArgument`] when the bytes are not UTF-8 text: such bytes may be a transaction's
 /// (see the module documentation); and for an ownership proof's text, which is signed only as a
-/// proof; for an account link's or revocation's text, which is signed only with
-/// [`crate::link::sign`]; and for a sign-in message, which is signed only with
+/// proof; for an account link's or revocation's text, which is never signed as a message; and
+/// for a sign-in message, which is signed only with
 /// [`crate::signin::sign`].
 /// [`Error::UnsupportedOnNetwork`] without message signing, and [`Error::NetworkMismatch`] for an
 /// account of another profile.
@@ -150,7 +148,7 @@ pub fn plain_text(message: &[u8]) -> Result<&str, Error> {
     if is_proof(text) {
         return Err(Error::InvalidArgument { reason: PROOF_TEXT });
     }
-    if crate::link::is_link_text(text) {
+    if is_link_text(text) {
         return Err(Error::InvalidArgument { reason: LINK_TEXT });
     }
     if crate::signin::is_sign_in_text(text) {
@@ -176,8 +174,8 @@ pub(crate) fn check_signer(profile: &Profile, account: &Account) -> Result<(), E
 }
 
 /// The message signature of `text`, without the refusals of [`sign_bytes`]. Called by
-/// [`sign_bytes_with`], and by [`crate::signin::sign_with`] and [`crate::link::sign_with`] once
-/// their checks pass; never public, since it signs a sign-in message or a link.
+/// [`sign_bytes_with`], and by [`crate::signin::sign_with`] once its checks pass; never public,
+/// since it signs a sign-in message.
 pub(crate) fn signature_of(
     profile: &Profile,
     account: &Account,
@@ -197,9 +195,23 @@ pub(crate) fn signature_of(
 const NOT_TEXT: &str = "a message is signed only as UTF-8 text";
 /// Why an ownership proof's text is refused as a message.
 const PROOF_TEXT: &str = "an ownership proof is signed only as a proof, never as a message";
+/// The first line of an account link.
+const LINK_TITLE: &str = "IceRoot account link";
+/// The first line of an account link's revocation.
+const LINK_REVOCATION_TITLE: &str = "IceRoot account link revocation";
+
+/// Whether `text` has an account link's or a revocation's first line. The SDK makes no such
+/// message any more; a plain signature is refused for it all the same.
+fn is_link_text(text: &str) -> bool {
+    matches!(
+        text.split('\n').next(),
+        Some(LINK_TITLE | LINK_REVOCATION_TITLE)
+    )
+}
+
 /// Why an account link's or revocation's text is refused as a message.
 const LINK_TEXT: &str =
-    "an account link is signed only as a checked link, never as a plain message";
+    "an account link is never signed as a plain message";
 /// Why a sign-in message is refused as a plain message.
 const SIGN_IN_TEXT: &str =
     "a sign-in message is signed only for the page that asks for it, never as a plain message";

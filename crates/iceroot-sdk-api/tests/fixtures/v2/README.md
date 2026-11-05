@@ -63,3 +63,29 @@ signed transactions, opaque bytes the client never reads), `transaction-submit.r
 reasons of `excess`), `transaction-submit.none-accepted.answer.json` (the answer sent with HTTP
 422) and the `error-*` files for the validator, name, asset and round routes and the refusal
 `bad_name`.
+
+## The indexer client (`indexer-*` files)
+
+Copied byte for byte from the examples of the indexer specification (section 2): the request
+`indexer-search-transactions.example.request.json` and `indexer-validator-sharing.example.request.json`,
+and the answers `indexer-status`, `indexer-search-transactions`, `indexer-events-blocks`,
+`indexer-search-blocks`, `indexer-search-missed-slots`, `indexer-search-votes`,
+`indexer-account-received`, `indexer-account-keys`, `indexer-validator-rounds`,
+`indexer-validator-terms`, `indexer-validator-sharing`, `indexer-validator-declarations`,
+`indexer-validator-funding`, `indexer-validator-reliability` and `indexer-validator-snapshot`
+(each `*.answer.json`). The specification marks several of them illustrative; two disagree with
+their own text (the sharing example names a voter and shows no voter line; the declarations example
+says one entry remains and holds none), and the tests say what the reader does with them.
+
+Hand written from the specification's field tables, in the same field names: the variants of the
+status (`other-chain-id`, `other-genesis`, `other-ceremony`, `chain-mismatch`, `halted`,
+`catching-up`), `indexer-network-status.answer.json` (the relay's status with the lag the indexer
+adds), `indexer-events-blocks.removed`, `indexer-search-blocks.two` and `.page`,
+`indexer-search-missed-slots.one`, `indexer-account-received.kinds` (the four row kinds),
+`indexer-account-keys.events` and `.public`, `indexer-validator-rounds.two`,
+`indexer-validator-terms.two` (a weekly declaration after a daily one, with the times computed by
+the specification's formula), `indexer-validator-sharing.voter` and `.settling`,
+`indexer-validator-declarations.full` (the current declaration listed again as the newest entry, with
+an unparsed and an incomplete memo), `indexer-validator-funding.zero`,
+`indexer-validator-reliability.history` (both reasons a figure can be missing),
+`indexer-validator-snapshot.two` and `.page`, and the three `indexer-error-*` files.

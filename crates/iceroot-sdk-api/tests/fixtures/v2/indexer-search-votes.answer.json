@@ -1,0 +1,12 @@
+{
+  "block_identifier": { "index": 238126, "hash": "1111111111111111111111111111111111111111111111111111111111111111" },
+  "timestamp": 1769130600000,
+  "votes": [
+    { "block_identifier": { "index": 5000, "hash": "4444444444444444444444444444444444444444444444444444444444444444" },
+      "timestamp": 1767265600000,
+      "transaction_identifier": { "hash": "5555555555555555555555555555555555555555555555555555555555555555" }, "position": 0,
+      "voter": "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj",
+      "votes": [ { "validator": "exampleval", "basis_points": 500 }, { "validator": "otherval", "basis_points": 500 } ] }
+  ],
+  "total_count": 1
+}

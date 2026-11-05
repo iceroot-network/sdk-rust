@@ -143,6 +143,33 @@ pub enum ChainMismatch {
         /// The prefix of the checked configuration.
         expected: String,
     },
+    /// An indexer reports another ceremony id than the configuration it serves.
+    CeremonyId {
+        /// The ceremony id of the checked configuration, in hexadecimal.
+        expected: String,
+        /// The indexer's, in hexadecimal.
+        actual: String,
+    },
+}
+
+/// Why an indexer cannot be used for the chain, though it answers well-formed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum IndexerProblem {
+    /// The indexer says its configured relay is of another chain than its own.
+    #[error("the indexer's relay is of another chain")]
+    RelayOfOtherChain,
+    /// The indexer refused a block by the state rules and stopped following.
+    #[error("the indexer halted")]
+    Halted,
+    /// The indexer has not indexed up to the height the client needs.
+    #[error("the indexer has indexed to height {indexed}, the client needs {needed}")]
+    Behind {
+        /// The height the client needs.
+        needed: u64,
+        /// The indexed tip.
+        indexed: u64,
+    },
 }
 
 /// An error from building a request or reading an answer of the v2 client.
@@ -172,6 +199,10 @@ pub enum Error {
     #[error("the relay does not serve the pinned chain")]
     WrongChain(ChainMismatch),
 
+    /// The indexer is of the pinned chain but cannot be used now.
+    #[error("the indexer cannot be used: {0}")]
+    Indexer(IndexerProblem),
+
     /// The answer does not have the documented shape, or contradicts what was asked.
     #[error("bad response (HTTP {status}): {detail}")]
     BadResponse {
@@ -190,13 +221,15 @@ fn retry_hint(retry_after: Option<Duration>) -> String {
 }
 
 impl Error {
-    /// The stable code: `InvalidRequest`, `RateLimited`, `Node`, `WrongChain` or `BadResponse`.
+    /// The stable code: `InvalidRequest`, `RateLimited`, `Node`, `WrongChain`, `Indexer` or
+    /// `BadResponse`.
     pub fn code(&self) -> &'static str {
         match self {
             Error::InvalidRequest { .. } => "InvalidRequest",
             Error::RateLimited { .. } => "RateLimited",
             Error::Node(_) => "Node",
             Error::WrongChain(_) => "WrongChain",
+            Error::Indexer(_) => "Indexer",
             Error::BadResponse { .. } => "BadResponse",
         }
     }
@@ -207,6 +240,7 @@ impl Error {
         match self {
             Error::RateLimited { .. } => true,
             Error::Node(node) => node.retriable,
+            Error::Indexer(problem) => matches!(problem, IndexerProblem::Behind { .. }),
             _ => false,
         }
     }

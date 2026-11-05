@@ -1,0 +1,44 @@
+{
+  "block_identifier": {
+    "index": 238126,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "timestamp": 1769130600000,
+  "window_days": 30,
+  "seats": 1,
+  "block_time_seconds": 8,
+  "source": "indexer",
+  "validators": [
+    {
+      "name": "exampleval",
+      "address": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5",
+      "status": "active",
+      "registration_height": 1,
+      "rank": 1,
+      "seated": true,
+      "seated_seconds": 1905000,
+      "vote_weight": "2000000000000000000000",
+      "voters": 3,
+      "production": {
+        "forged": 6000,
+        "assigned": 6003
+      },
+      "declarations": {
+        "operator": "Example Operator",
+        "host": "Example Hosting",
+        "country": "DE",
+        "complete": true
+      },
+      "payouts": {
+        "intervals": 1,
+        "expected": "1064000000000000000",
+        "credited": "339400000000000000",
+        "weight_days": "2000000000000000000000",
+        "per_weight_ppb": 169700
+      },
+      "self_funded_bp": 0
+    }
+  ],
+  "total_count": 2,
+  "next_offset": 1
+}

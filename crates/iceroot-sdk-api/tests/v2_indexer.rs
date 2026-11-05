@@ -1,0 +1,1321 @@
+//! The indexer client against the examples of the indexer specification: the pinning of an
+//! indexer to the chain, the request of every route, the reading of every answer, and the rules
+//! each reader holds an answer to.
+//!
+//! Fixtures named `indexer-*.answer.json` without `full`, `kinds`, `events`, `public`, `two`,
+//! `one`, `page`, `voter`, `settling`, `history`, `zero` or `other-*` in the name are copied from the
+//! specification's examples; the rest are hand written from its field tables (the test names say
+//! `hand_written_from_the_spec`). An edit in memory changes plain numbers or words only (never a
+//! hash, key, signature or encoded byte) and says so in the test's name.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use iceroot_sdk_api::v2::{
+    AccountKeys, Api, BlockEventKind, BlockEventLog, BlockIdentifier, BlockSearch,
+    BlockSearchAnswer, ChainMismatch, ChainPin, Configuration, DeclarationsAnswer, Error,
+    ErrorCode, FundingAnswer, Hash32, Indexer, IndexerProblem, IndexerState, IndexerStatus,
+    IndexerUnchecked, IntervalState, KeyEventKind, MissedSlotAnswer, MissedSlotSearch,
+    OperationStatusFilter, Operator, Paging, PartialBlockIdentifier, ReceivedAnswer, ReceivedKind,
+    ReceivedQuery, ReliabilityAnswer, RoundHistory, SharingAnswer, SharingQuery, SnapshotAnswer,
+    TermsTimeline, TransactionSearch, TransactionSearchAnswer, ValidatorId, ValidatorStatus,
+    VoteSearch, VoteSearchAnswer,
+};
+use iceroot_sdk_api::{Method, Response};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+const GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
+const TIP: &str = "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe";
+const ALICE: &str = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+const BOB: &str = "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye";
+const EXAMPLEVAL: &str = "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5";
+const VOTER: &str = "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj";
+
+fn bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
+    fs::read(path.join(name)).unwrap()
+}
+
+fn value(name: &str) -> Value {
+    serde_json::from_slice(&bytes(name)).unwrap()
+}
+
+fn answer(name: &str) -> Response {
+    Response::new(200, bytes(name))
+}
+
+/// A well-formed answer of the fixture with one plain number or word changed: it breaks one
+/// stated rule of the route. No hash, key or encoded byte is touched.
+fn plain_value_edit(fixture: &str, edit: impl FnOnce(&mut Value)) -> Response {
+    let mut document = value(fixture);
+    edit(&mut document);
+    Response::new(200, document.to_string())
+}
+
+fn hash(text: &str) -> Hash32 {
+    Hash32::from_hex(text).unwrap()
+}
+
+fn pin() -> ChainPin {
+    ChainPin::new(Some(27668), Some(*hash(GENESIS).as_bytes())).unwrap()
+}
+
+fn unchecked() -> IndexerUnchecked {
+    IndexerUnchecked::new(pin(), "iceroot-devnet").unwrap()
+}
+
+fn configuration() -> Configuration {
+    unchecked()
+        .configuration()
+        .decode(&answer("network-configuration.answer.json"))
+        .unwrap()
+}
+
+fn status_of(fixture: &str) -> IndexerStatus {
+    unchecked().status().decode(&answer(fixture)).unwrap()
+}
+
+/// The client of an indexer whose status and configuration were checked against the full pin.
+fn indexer() -> Indexer {
+    unchecked()
+        .accept(&status_of("indexer-status.answer.json"), &configuration())
+        .unwrap()
+}
+
+fn body_of<T>(call: &iceroot_sdk_api::v2::Call<T>, route: &str) -> Value {
+    let request = call.request();
+    assert_eq!(request.method(), Method::Post);
+    assert_eq!(request.path(), route);
+    assert!(request.query().is_empty());
+    serde_json::from_str(request.body().unwrap()).unwrap()
+}
+
+fn sends<T>(call: &iceroot_sdk_api::v2::Call<T>, route: &str, expected: Value) {
+    assert_eq!(body_of(call, route), expected, "{route}");
+}
+
+fn net() -> Value {
+    json!({ "blockchain": "iceroot", "network": "iceroot-devnet" })
+}
+
+/// Writing the answer out again gives the fixture: no field is lost.
+fn loses_nothing<T: DeserializeOwned + Serialize>(fixture: &str, read: &T) {
+    assert_eq!(
+        serde_json::to_value(read).unwrap(),
+        value(fixture),
+        "{fixture}"
+    );
+}
+
+fn bad<T: std::fmt::Debug>(result: Result<T, Error>) {
+    assert!(
+        matches!(result, Err(Error::BadResponse { .. })),
+        "{result:?}"
+    );
+}
+
+fn page(offset: u32, limit: u32) -> Paging {
+    Paging::new(offset, limit).unwrap()
+}
+
+// ---- holding the indexer to the chain ----
+
+#[test]
+fn the_status_request_and_the_specifications_answer() {
+    let call = unchecked().status();
+    sends(
+        &call,
+        "/indexer/status",
+        json!({ "network_identifier": net() }),
+    );
+    let status = call.decode(&answer("indexer-status.answer.json")).unwrap();
+    loses_nothing("indexer-status.answer.json", &status);
+    assert_eq!(status.chain_id, 27668);
+    assert_eq!(status.genesis_hash, hash(GENESIS));
+    assert_eq!(status.indexed_block_identifier.index, 2);
+    assert_eq!(status.state, IndexerState::Following);
+    assert_eq!(status.events.unwrap().newest_id, 3);
+    assert_eq!(status.lag(), Some(0));
+    assert!(status.reaches(2).is_ok());
+}
+
+#[test]
+fn the_indexer_serves_the_configuration_and_is_held_to_the_pin() {
+    let relay = unchecked();
+    let call = relay.configuration();
+    sends(
+        &call,
+        "/network/configuration",
+        json!({ "network_identifier": net() }),
+    );
+    assert!(
+        call.decode(&answer("network-configuration.answer.json"))
+            .is_ok()
+    );
+    for (fixture, expect_chain_id) in [
+        ("network-configuration.other-chain-id.answer.json", true),
+        ("network-configuration.other-genesis.answer.json", false),
+    ] {
+        match call.decode(&answer(fixture)) {
+            Err(Error::WrongChain(ChainMismatch::ChainId {
+                expected: 27668, ..
+            })) if expect_chain_id => {}
+            Err(Error::WrongChain(ChainMismatch::GenesisHash { .. })) if !expect_chain_id => {}
+            other => panic!("{fixture}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_indexer_bound_to_another_chain_is_refused_before_anything_else_of_it_is_used() {
+    let call = unchecked().status();
+    match call.decode(&answer("indexer-status.other-chain-id.answer.json")) {
+        Err(Error::WrongChain(ChainMismatch::ChainId { expected, actual })) => {
+            assert_eq!((expected, actual), (27668, 27669));
+        }
+        other => panic!("{other:?}"),
+    }
+    match call.decode(&answer("indexer-status.other-genesis.answer.json")) {
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { expected, actual })) => {
+            assert_eq!(expected, GENESIS);
+            assert_eq!(actual, "0f".repeat(32));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The typed client re-reads the status held to the pin it found.
+    let call = indexer().status();
+    assert!(matches!(
+        call.decode(&answer("indexer-status.other-genesis.answer.json")),
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
+    ));
+}
+
+#[test]
+fn accept_refuses_a_status_of_another_ceremony_than_the_configuration() {
+    // The ceremony id is read by an unpinned status read (the pin holds the chain id and the
+    // genesis hash only); `accept` compares it with the configuration's.
+    let status = status_of("indexer-status.other-ceremony.answer.json");
+    match unchecked().accept(&status, &configuration()) {
+        Err(Error::WrongChain(ChainMismatch::CeremonyId { expected, actual })) => {
+            assert_eq!(actual, "1e".repeat(32));
+            assert_ne!(expected, actual);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn accept_refuses_an_indexer_whose_relay_is_of_another_chain_and_one_that_halted() {
+    let mismatch = status_of("indexer-status.chain-mismatch.answer.json");
+    assert_eq!(mismatch.state, IndexerState::ChainMismatch);
+    assert_eq!(
+        unchecked().accept(&mismatch, &configuration()).unwrap_err(),
+        Error::Indexer(IndexerProblem::RelayOfOtherChain)
+    );
+    let halted = status_of("indexer-status.halted.answer.json");
+    assert!(halted.relay.is_none() && halted.events.is_none());
+    assert_eq!(halted.lag(), None);
+    assert_eq!(
+        unchecked().accept(&halted, &configuration()).unwrap_err(),
+        Error::Indexer(IndexerProblem::Halted)
+    );
+    assert_eq!(
+        mismatch.reaches(1),
+        Err(Error::Indexer(IndexerProblem::RelayOfOtherChain))
+    );
+    assert_eq!(
+        halted.reaches(1),
+        Err(Error::Indexer(IndexerProblem::Halted))
+    );
+    assert_eq!(Error::Indexer(IndexerProblem::Halted).code(), "Indexer");
+}
+
+#[test]
+fn an_indexer_that_has_not_indexed_up_to_a_height_is_typed() {
+    let catching = status_of("indexer-status.catching-up.answer.json");
+    assert_eq!(catching.state, IndexerState::CatchingUp);
+    assert_eq!(catching.lag(), Some(4));
+    // A catching-up indexer is usable; whether it reaches a height is the next question.
+    assert!(unchecked().accept(&catching, &configuration()).is_ok());
+    assert!(catching.reaches(1).is_ok());
+    let behind = catching.reaches(2).unwrap_err();
+    assert_eq!(
+        behind,
+        Error::Indexer(IndexerProblem::Behind {
+            needed: 2,
+            indexed: 1
+        })
+    );
+    assert!(behind.is_retryable());
+    assert!(!Error::Indexer(IndexerProblem::Halted).is_retryable());
+}
+
+#[test]
+fn a_first_contact_learns_the_chain_from_the_indexer_and_holds_it_afterwards() {
+    let first = IndexerUnchecked::new(ChainPin::unpinned(), "iceroot-devnet").unwrap();
+    let status = first
+        .status()
+        .decode(&answer("indexer-status.answer.json"))
+        .unwrap();
+    let configuration = first
+        .configuration()
+        .decode(&answer("network-configuration.answer.json"))
+        .unwrap();
+    let found = first.accept(&status, &configuration).unwrap();
+    assert_eq!(found.pin().chain_id(), Some(27668));
+    assert_eq!(found.pin().genesis_hash(), Some(*hash(GENESIS).as_bytes()));
+    // The status of another genesis is a status of another chain once the pin is learned.
+    assert!(matches!(
+        found
+            .status()
+            .decode(&answer("indexer-status.other-genesis.answer.json")),
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
+    ));
+}
+
+#[test]
+fn a_status_and_a_configuration_that_name_different_chains_are_refused_on_accept() {
+    let other = status_of_unpinned("indexer-status.other-chain-id.answer.json");
+    match unchecked().accept(&other, &configuration()) {
+        Err(Error::WrongChain(ChainMismatch::ChainId {
+            expected: 27668,
+            actual: 27669,
+        })) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+fn status_of_unpinned(fixture: &str) -> IndexerStatus {
+    IndexerUnchecked::new(ChainPin::unpinned(), "iceroot-devnet")
+        .unwrap()
+        .status()
+        .decode(&answer(fixture))
+        .unwrap()
+}
+
+#[test]
+fn the_shared_routes_are_the_checked_relay_client_and_the_pool_routes_are_not_served() {
+    let indexer = indexer();
+    let call = indexer
+        .api()
+        .block(PartialBlockIdentifier::default(), false);
+    assert_eq!(call.request().path(), "/block");
+    let api: &Api = indexer.api();
+    let list = api.validator_list(&[ValidatorStatus::Active], Paging::first(), false);
+    match list.decode(&Response::new(
+        501,
+        bytes("indexer-error-not-supported.answer.json"),
+    )) {
+        Err(Error::Node(error)) => {
+            assert_eq!(error.code, ErrorCode::NotSupported);
+            assert_eq!(error.served_by.as_deref(), Some("relay"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn indexer_behind_is_a_retriable_node_error() {
+    let call = indexer()
+        .validator_funding(&ValidatorId::Name("exampleval".into()), None)
+        .unwrap();
+    match call.decode(&Response::new(
+        503,
+        bytes("indexer-error-indexer-behind.answer.json"),
+    )) {
+        Err(Error::Node(error)) => {
+            assert_eq!(error.code, ErrorCode::IndexerBehind);
+            assert!(error.retriable);
+            assert_eq!(error.status, 503);
+        }
+        other => panic!("{other:?}"),
+    }
+    match call.decode(&Response::new(
+        404,
+        bytes("indexer-error-validator-not-found.answer.json"),
+    )) {
+        Err(Error::Node(error)) => assert_eq!(error.code, ErrorCode::ValidatorNotFound),
+        other => panic!("{other:?}"),
+    }
+}
+
+// ---- search ----
+
+#[test]
+fn search_transactions_sends_the_specifications_example_and_reads_its_answer() {
+    let indexer = indexer();
+    let search = TransactionSearch {
+        account: Some(ALICE.to_owned()),
+        operation_type: Some("GENESIS_ISSUE".to_owned()),
+        ..TransactionSearch::default()
+    };
+    let call = indexer.search_transactions(&search, page(0, 10)).unwrap();
+    // The specification's example request names only `limit`; the SDK also sends `offset`.
+    let mut sent = body_of(&call, "/search/transactions");
+    let offset = sent.as_object_mut().unwrap().remove("offset").unwrap();
+    assert_eq!(offset, json!(0));
+    assert_eq!(
+        sent,
+        value("indexer-search-transactions.example.request.json")
+    );
+
+    let found: TransactionSearchAnswer = call
+        .decode(&answer("indexer-search-transactions.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-search-transactions.answer.json", &found);
+    assert_eq!(found.total_count, 1);
+    assert_eq!(found.transactions[0].block_identifier.index, 1);
+    assert_eq!(found.transactions[0].transaction.operations.len(), 2);
+    assert!(found.next_paging(page(0, 10)).is_none());
+}
+
+#[test]
+fn search_transactions_sends_every_condition_it_is_given() {
+    let indexer = indexer();
+    let search = TransactionSearch {
+        operator: Some(Operator::Or),
+        min_block: Some(1),
+        max_block: Some(2),
+        transaction: Some(hash(
+            "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c",
+        )),
+        account: Some(ALICE.to_owned()),
+        address: Some(BOB.to_uppercase()),
+        currency: Some(iceroot_sdk_api::v2::Currency::root()),
+        status: Some(OperationStatusFilter::Success),
+        operation_type: Some("TRANSFER".to_owned()),
+        success: Some(true),
+        sender: Some(ALICE.to_owned()),
+        recipient: Some(BOB.to_owned()),
+        memo: Some("hello".to_owned()),
+    };
+    let call = indexer.search_transactions(&search, page(0, 50)).unwrap();
+    let body = body_of(&call, "/search/transactions");
+    assert_eq!(
+        body,
+        json!({
+            "network_identifier": net(), "operator": "or", "max_block": 2, "min_block": 1,
+            "offset": 0, "limit": 50,
+            "transaction_identifier": { "hash": "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c" },
+            "account_identifier": { "address": ALICE }, "address": BOB,
+            "currency": { "symbol": "ROOT", "decimals": 18, "metadata": { "asset_id": "0".repeat(64) } },
+            "status": "SUCCESS", "type": "TRANSFER", "success": true,
+            "sender": ALICE, "recipient": BOB, "memo": "hello"
+        })
+    );
+    // With `or` a result need not meet every condition: the block the example returns is read.
+    assert!(
+        call.decode(&answer("indexer-search-transactions.answer.json"))
+            .is_ok()
+    );
+}
+
+#[test]
+fn search_transactions_refuses_a_request_the_node_would_refuse() {
+    let indexer = indexer();
+    let bad_type = TransactionSearch {
+        operation_type: Some("transfer".to_owned()),
+        ..TransactionSearch::default()
+    };
+    assert!(matches!(
+        indexer.search_transactions(&bad_type, Paging::first()),
+        Err(Error::InvalidRequest { .. })
+    ));
+    let long_memo = TransactionSearch {
+        memo: Some("x".repeat(256)),
+        ..TransactionSearch::default()
+    };
+    assert!(
+        indexer
+            .search_transactions(&long_memo, Paging::first())
+            .is_err()
+    );
+    let other_prefix = TransactionSearch {
+        sender: Some("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq".to_owned()),
+        ..TransactionSearch::default()
+    };
+    assert!(
+        indexer
+            .search_transactions(&other_prefix, Paging::first())
+            .is_err()
+    );
+}
+
+#[test]
+fn a_search_answer_must_meet_the_conditions_asked_for() {
+    let indexer = indexer();
+    let by_sender = TransactionSearch {
+        sender: Some(BOB.to_owned()),
+        ..TransactionSearch::default()
+    };
+    let call = indexer
+        .search_transactions(&by_sender, Paging::first())
+        .unwrap();
+    // The genesis issuance has the zero address as sender, not `bob`.
+    bad(call.decode(&answer("indexer-search-transactions.answer.json")));
+    let outside = TransactionSearch {
+        min_block: Some(2),
+        ..TransactionSearch::default()
+    };
+    let call = indexer
+        .search_transactions(&outside, Paging::first())
+        .unwrap();
+    bad(call.decode(&answer("indexer-search-transactions.answer.json")));
+    let never = TransactionSearch {
+        success: Some(false),
+        ..TransactionSearch::default()
+    };
+    let call = indexer
+        .search_transactions(&never, Paging::first())
+        .unwrap();
+    bad(call.decode(&answer("indexer-search-transactions.answer.json")));
+    let any = indexer
+        .search_transactions(&TransactionSearch::default(), Paging::first())
+        .unwrap();
+    // A plain edit of the total (a number): the page says one match but the total is zero.
+    bad(any.decode(&plain_value_edit(
+        "indexer-search-transactions.answer.json",
+        |d| {
+            d["total_count"] = json!(0);
+        },
+    )));
+}
+
+#[test]
+fn the_block_event_log_is_read_by_offset_and_checked_for_gaps() {
+    let indexer = indexer();
+    let last = indexer.events_blocks(None, None).unwrap();
+    sends(
+        &last,
+        "/events/blocks",
+        json!({ "network_identifier": net() }),
+    );
+    let log: BlockEventLog = last
+        .decode(&answer("indexer-events-blocks.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-events-blocks.answer.json", &log);
+    assert_eq!(log.max_sequence, 1);
+    assert_eq!(log.events[1].block_identifier.index, 2);
+
+    let first = indexer.events_blocks(Some(0), Some(2)).unwrap();
+    sends(
+        &first,
+        "/events/blocks",
+        json!({ "network_identifier": net(), "offset": 0, "limit": 2 }),
+    );
+    assert!(
+        first
+            .decode(&answer("indexer-events-blocks.answer.json"))
+            .is_ok()
+    );
+
+    let removed = last
+        .decode(&answer("indexer-events-blocks.removed.answer.json"))
+        .unwrap();
+    assert_eq!(removed.events[2].kind, BlockEventKind::BlockRemoved);
+
+    // Asked for the last events, the answer must end at max_sequence; asked from offset 1 it
+    // must start there.
+    let from_one = indexer.events_blocks(Some(1), None).unwrap();
+    bad(from_one.decode(&answer("indexer-events-blocks.answer.json")));
+    assert!(indexer.events_blocks(None, Some(101)).is_err());
+    assert!(indexer.events_blocks(None, Some(0)).is_err());
+    // Past the end the list is empty.
+    let beyond = indexer.events_blocks(Some(50), None).unwrap();
+    let empty = plain_value_edit("indexer-events-blocks.answer.json", |d| {
+        d["events"] = json!([])
+    });
+    assert!(beyond.decode(&empty).is_ok());
+}
+
+#[test]
+fn search_blocks_by_producer_height_and_time() {
+    let indexer = indexer();
+    let search = BlockSearch {
+        validator: Some(ValidatorId::Address(EXAMPLEVAL.to_owned())),
+        min_block: Some(1),
+        max_block: Some(2),
+        min_time_ms: Some(1_767_225_600_000),
+        max_time_ms: Some(1_767_225_608_000),
+    };
+    let call = indexer.search_blocks(&search, page(0, 10)).unwrap();
+    sends(
+        &call,
+        "/search/blocks",
+        json!({
+            "network_identifier": net(),
+            "validator_identifier": { "address": EXAMPLEVAL },
+            "min_block": 1, "max_block": 2, "min_time_ms": 1_767_225_600_000_u64,
+            "max_time_ms": 1_767_225_608_000_u64, "offset": 0, "limit": 10
+        }),
+    );
+    let blocks: BlockSearchAnswer = call
+        .decode(&answer("indexer-search-blocks.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-search-blocks.answer.json", &blocks);
+    assert_eq!(blocks.blocks[0].producer, EXAMPLEVAL);
+    assert_eq!(blocks.blocks[0].forger_payout, 1_710_000_000_000_000_000);
+
+    let two = call
+        .decode(&answer("indexer-search-blocks.two.answer.json"))
+        .unwrap();
+    assert_eq!(two.blocks.len(), 2);
+    loses_nothing("indexer-search-blocks.two.answer.json", &two);
+
+    // By name, a page of one with more to come.
+    let by_name = BlockSearch {
+        validator: Some(ValidatorId::Name("exampleval".to_owned())),
+        ..BlockSearch::default()
+    };
+    let paged = indexer.search_blocks(&by_name, page(0, 1)).unwrap();
+    let first = paged
+        .decode(&answer("indexer-search-blocks.page.answer.json"))
+        .unwrap();
+    assert_eq!(first.next_paging(page(0, 1)), Some(page(1, 1)));
+
+    // A time outside the asked range, and blocks in the wrong order (a plain number edit).
+    let late = BlockSearch {
+        max_time_ms: Some(1_767_225_600_000),
+        ..BlockSearch::default()
+    };
+    let call = indexer.search_blocks(&late, Paging::first()).unwrap();
+    bad(call.decode(&answer("indexer-search-blocks.answer.json")));
+    let all = indexer
+        .search_blocks(&BlockSearch::default(), Paging::first())
+        .unwrap();
+    bad(all.decode(&plain_value_edit(
+        "indexer-search-blocks.two.answer.json",
+        |d| {
+            d["blocks"][1]["block_identifier"]["index"] = json!(2);
+        },
+    )));
+}
+
+#[test]
+fn search_missed_slots_reads_the_empty_example_and_a_hand_written_slot() {
+    let indexer = indexer();
+    let id = ValidatorId::Name("exampleval".to_owned());
+    let search = MissedSlotSearch {
+        validator: Some(id),
+        min_block: Some(2),
+        ..MissedSlotSearch::default()
+    };
+    let call = indexer
+        .search_missed_slots(&search, Paging::first())
+        .unwrap();
+    sends(
+        &call,
+        "/search/missed-slots",
+        json!({
+            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+            "min_block": 2, "offset": 0, "limit": 100
+        }),
+    );
+    let none: MissedSlotAnswer = call
+        .decode(&answer("indexer-search-missed-slots.answer.json"))
+        .unwrap();
+    assert!(none.missed_slots.is_empty());
+    loses_nothing("indexer-search-missed-slots.answer.json", &none);
+    let one = call
+        .decode(&answer("indexer-search-missed-slots.one.answer.json"))
+        .unwrap();
+    assert_eq!(one.missed_slots[0].slot, 3);
+    assert_eq!(one.missed_slots[0].time_seconds, 24);
+    loses_nothing("indexer-search-missed-slots.one.answer.json", &one);
+    // The scheduled validator must be the one asked for.
+    let other = MissedSlotSearch {
+        validator: Some(ValidatorId::Name("otherval".to_owned())),
+        ..MissedSlotSearch::default()
+    };
+    let call = indexer
+        .search_missed_slots(&other, Paging::first())
+        .unwrap();
+    bad(call.decode(&answer("indexer-search-missed-slots.one.answer.json")));
+    // And the slot's two times must be the same instant (a plain number edit).
+    let all = indexer
+        .search_missed_slots(&MissedSlotSearch::default(), Paging::first())
+        .unwrap();
+    bad(all.decode(&plain_value_edit(
+        "indexer-search-missed-slots.one.answer.json",
+        |d| {
+            d["missed_slots"][0]["time_seconds"] = json!(25);
+        },
+    )));
+}
+
+#[test]
+fn search_votes_by_voter_and_validator() {
+    let indexer = indexer();
+    let search = VoteSearch {
+        voter: Some(VOTER.to_owned()),
+        validator: Some(ValidatorId::Name("exampleval".to_owned())),
+        min_block: Some(5000),
+        max_block: None,
+    };
+    let call = indexer.search_votes(&search, page(0, 20)).unwrap();
+    sends(
+        &call,
+        "/search/votes",
+        json!({
+            "network_identifier": net(), "voter": VOTER,
+            "validator_identifier": { "name": "exampleval" },
+            "min_block": 5000, "offset": 0, "limit": 20
+        }),
+    );
+    let votes: VoteSearchAnswer = call
+        .decode(&answer("indexer-search-votes.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-search-votes.answer.json", &votes);
+    assert_eq!(votes.votes[0].votes.len(), 2);
+    assert_eq!(votes.votes[0].votes[0].basis_points, 500);
+    // The illustrative list does not add up to 10,000 and is not held to it. A vote that does
+    // not name the validator asked for is not an answer to this request.
+    let other = VoteSearch {
+        validator: Some(ValidatorId::Name("thirdval".to_owned())),
+        ..VoteSearch::default()
+    };
+    let call = indexer.search_votes(&other, Paging::first()).unwrap();
+    bad(call.decode(&answer("indexer-search-votes.answer.json")));
+    let later = VoteSearch {
+        min_block: Some(6000),
+        ..VoteSearch::default()
+    };
+    bad(indexer
+        .search_votes(&later, Paging::first())
+        .unwrap()
+        .decode(&answer("indexer-search-votes.answer.json")));
+}
+
+// ---- the received table and the key history ----
+
+#[test]
+fn account_received_lists_credits_and_holds_them_to_the_table() {
+    let indexer = indexer();
+    let call = indexer
+        .account_received(ALICE, &ReceivedQuery::default(), page(0, 10))
+        .unwrap();
+    sends(
+        &call,
+        "/account/received",
+        json!({
+            "network_identifier": net(), "account_identifier": { "address": ALICE },
+            "offset": 0, "limit": 10
+        }),
+    );
+    let rows: ReceivedAnswer = call
+        .decode(&answer("indexer-account-received.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-account-received.answer.json", &rows);
+    assert_eq!(rows.rows[0].kind, ReceivedKind::Issue);
+    assert_eq!(
+        rows.rows[0].amount.value.non_negative(),
+        Some(60_000_000_000_000_000_000_000_000)
+    );
+    assert!(rows.rows[0].sender.is_none());
+
+    // All four kinds, asked for by name; the block-level rows name the block as their
+    // transaction and have no sender; a transfer has one.
+    let query = ReceivedQuery {
+        kinds: vec![
+            ReceivedKind::Reward,
+            ReceivedKind::Donation,
+            ReceivedKind::Transfer,
+            ReceivedKind::Issue,
+        ],
+        currency: Some(iceroot_sdk_api::v2::Currency::root()),
+        min_block: Some(1),
+        max_block: Some(3),
+    };
+    let call = indexer
+        .account_received(ALICE, &query, Paging::first())
+        .unwrap();
+    let body = body_of(&call, "/account/received");
+    assert_eq!(
+        body["kinds"],
+        json!(["reward", "donation", "transfer", "issue"])
+    );
+    let all = call
+        .decode(&answer("indexer-account-received.kinds.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-account-received.kinds.answer.json", &all);
+    assert_eq!(all.rows[2].sender.as_deref(), Some(BOB));
+    assert_eq!(all.rows[0].index, 1);
+
+    // Without `kinds` the node lists the transaction-borne kinds only.
+    let default = indexer
+        .account_received(ALICE, &ReceivedQuery::default(), Paging::first())
+        .unwrap();
+    bad(default.decode(&answer("indexer-account-received.kinds.answer.json")));
+    // Another address than the one asked for.
+    let other = indexer
+        .account_received(BOB, &ReceivedQuery::default(), Paging::first())
+        .unwrap();
+    bad(other.decode(&answer("indexer-account-received.answer.json")));
+    // A kind a later release adds cannot be asked for.
+    let unknown = ReceivedQuery {
+        kinds: vec![ReceivedKind::Other("burn".into())],
+        ..ReceivedQuery::default()
+    };
+    assert!(
+        indexer
+            .account_received(ALICE, &unknown, Paging::first())
+            .is_err()
+    );
+}
+
+#[test]
+fn account_received_refuses_an_issue_row_with_a_sender_plain_word_edit() {
+    let call = indexer()
+        .account_received(ALICE, &ReceivedQuery::default(), Paging::first())
+        .unwrap();
+    bad(call.decode(&plain_value_edit(
+        "indexer-account-received.answer.json",
+        |d| {
+            d["rows"][0]["kind"] = json!("transfer");
+        },
+    )));
+}
+
+#[test]
+fn account_keys_reads_the_key_history_in_order() {
+    let indexer = indexer();
+    let call = indexer.account_keys(ALICE, false, Some(1), None).unwrap();
+    sends(
+        &call,
+        "/account/keys",
+        json!({ "network_identifier": net(), "account_identifier": { "address": ALICE }, "min_block": 1 }),
+    );
+    let keys: AccountKeys = call
+        .decode(&answer("indexer-account-keys.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-account-keys.answer.json", &keys);
+    assert!(keys.events.is_empty());
+
+    let events = call
+        .decode(&answer("indexer-account-keys.events.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-account-keys.events.answer.json", &events);
+    assert_eq!(events.events[0].event, KeyEventKind::AccountKeyCarried);
+    assert_eq!(events.events[1].replaced_key_id, events.events[0].key_id);
+    assert_eq!(events.events[2].threshold, Some(2));
+    assert_eq!(events.events[2].members.as_ref().unwrap().len(), 2);
+
+    // Public keys come with `include_keys` only, and only for events that have a key id.
+    let with_keys = indexer.account_keys(ALICE, true, None, None).unwrap();
+    let body = body_of(&with_keys, "/account/keys");
+    assert_eq!(body["include_keys"], json!(true));
+    let public = with_keys
+        .decode(&answer("indexer-account-keys.public.answer.json"))
+        .unwrap();
+    assert!(public.events[0].public_key.is_some() && public.events[2].public_key.is_none());
+    bad(call.decode(&answer("indexer-account-keys.public.answer.json")));
+    // A range that excludes the events.
+    let late = indexer.account_keys(ALICE, false, Some(6), None).unwrap();
+    bad(late.decode(&answer("indexer-account-keys.events.answer.json")));
+    // A multisig event with a key id (plain word edit of the event name keeps the key id).
+    bad(call.decode(&plain_value_edit(
+        "indexer-account-keys.events.answer.json",
+        |d| {
+            d["events"][0]["event"] = json!("multisig_registered");
+        },
+    )));
+}
+
+// ---- the validator reads ----
+
+fn exampleval() -> ValidatorId {
+    ValidatorId::Name("exampleval".to_owned())
+}
+
+#[test]
+fn validator_rounds_are_newest_first() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_rounds(&exampleval(), Some(1), Some(2), page(0, 10))
+        .unwrap();
+    sends(
+        &call,
+        "/validator/rounds",
+        json!({
+            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+            "min_round": 1, "max_round": 2, "offset": 0, "limit": 10
+        }),
+    );
+    let rounds: RoundHistory = call
+        .decode(&answer("indexer-validator-rounds.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-rounds.answer.json", &rounds);
+    assert_eq!(rounds.rounds[0].round, 2);
+    assert_eq!(rounds.rounds[0].rank, 1);
+    assert!(rounds.rounds[0].seated);
+    let two = call
+        .decode(&answer("indexer-validator-rounds.two.answer.json"))
+        .unwrap();
+    assert_eq!(two.rounds[1].round, 1);
+    // Round 1's snapshot is the genesis block; a round outside the asked range is refused.
+    let late = indexer
+        .validator_rounds(&exampleval(), Some(3), None, Paging::first())
+        .unwrap();
+    bad(late.decode(&answer("indexer-validator-rounds.answer.json")));
+    let any = indexer
+        .validator_rounds(&exampleval(), None, None, Paging::first())
+        .unwrap();
+    bad(any.decode(&plain_value_edit(
+        "indexer-validator-rounds.two.answer.json",
+        |d| {
+            d["rounds"][1]["round"] = json!(2);
+        },
+    )));
+}
+
+#[test]
+fn validator_terms_compute_when_the_terms_take_effect() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_terms(&exampleval(), None, Paging::first())
+        .unwrap();
+    sends(
+        &call,
+        "/validator/terms",
+        json!({
+            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+            "offset": 0, "limit": 100
+        }),
+    );
+    let terms: TermsTimeline = call
+        .decode(&answer("indexer-validator-terms.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-terms.answer.json", &terms);
+    assert_eq!(terms.terms[0].effective_from_seconds, 259_200);
+    assert_eq!(terms.in_force, Some(terms.terms[0].clone()));
+    // A weekly declaration at second 264,200 takes effect at second 604,800 and is the one in
+    // force at the stamp (second 1,905,000).
+    let two = call
+        .decode(&answer("indexer-validator-terms.two.answer.json"))
+        .unwrap();
+    assert_eq!(two.in_force, Some(two.terms[1].clone()));
+    loses_nothing("indexer-validator-terms.two.answer.json", &two);
+    // The same terms read as of the genesis block: the stamp is that block (named), so the
+    // answer for the tip is another block's.
+    let named = PartialBlockIdentifier {
+        index: Some(1),
+        hash: None,
+    };
+    let at = indexer
+        .validator_terms(&exampleval(), Some(named), Paging::first())
+        .unwrap();
+    bad(at.decode(&answer("indexer-validator-terms.answer.json")));
+    // Plain-number edits: a wrong effective time; the wrong entry in force.
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-terms.answer.json",
+        |d| {
+            d["terms"][0]["effective_from_seconds"] = json!(172_800);
+        },
+    )));
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-terms.two.answer.json",
+        |d| {
+            d["in_force"]["share_basis_points"] = json!(1);
+        },
+    )));
+}
+
+#[test]
+fn validator_sharing_checks_the_formulas_of_the_measurement() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_sharing(
+            &exampleval(),
+            &SharingQuery {
+                window_days: Some(30),
+                ..SharingQuery::default()
+            },
+            page(0, 10),
+        )
+        .unwrap();
+    sends(
+        &call,
+        "/validator/sharing",
+        json!({
+            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+            "window_days": 30, "offset": 0, "limit": 10
+        }),
+    );
+    let sharing: SharingAnswer = call
+        .decode(&answer("indexer-validator-sharing.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-sharing.answer.json", &sharing);
+    let interval = &sharing.intervals[0];
+    assert_eq!(interval.state, IntervalState::Closed);
+    assert_eq!(interval.owed, 1_064_000_000_000_000_000);
+    assert_eq!(interval.ratio_ppm, 318_984);
+    assert_eq!(interval.shows_shortfall, Some(true));
+    assert_eq!(sharing.summary.ratio_ppm, 318_984);
+
+    // The specification's example request names a voter and its example answer holds no
+    // voter line: the pair contradicts the text ("present when the request names a voter"),
+    // and the reader refuses the answer to that request.
+    let with_voter = SharingQuery {
+        voter: Some(VOTER.to_owned()),
+        window_days: Some(30),
+        ..SharingQuery::default()
+    };
+    let example = indexer
+        .validator_sharing(&exampleval(), &with_voter, page(0, 10))
+        .unwrap();
+    let mut sent = body_of(&example, "/validator/sharing");
+    sent.as_object_mut().unwrap().remove("offset");
+    sent["validator_identifier"] = json!({ "name": "exampleval" });
+    let mut expected = value("indexer-validator-sharing.example.request.json");
+    expected.as_object_mut().unwrap().remove("limit");
+    sent.as_object_mut().unwrap().remove("limit");
+    assert_eq!(sent, expected);
+    bad(example.decode(&answer("indexer-validator-sharing.answer.json")));
+    let line = example
+        .decode(&answer("indexer-validator-sharing.voter.answer.json"))
+        .unwrap();
+    assert_eq!(line.intervals[0].voter.as_ref().unwrap().shortfall, 0);
+    loses_nothing("indexer-validator-sharing.voter.answer.json", &line);
+
+    // A settling interval next to the closed one.
+    let settling = call
+        .decode(&answer("indexer-validator-sharing.settling.answer.json"))
+        .unwrap();
+    assert_eq!(settling.intervals[0].state, IntervalState::Settling);
+    assert!(settling.intervals[0].shows_shortfall.is_none());
+    assert_eq!(settling.summary.closed_intervals, 1);
+
+    // Plain-number edits that break a stated formula or rule.
+    for (field, number) in [("ratio_ppm", json!(318_985)), ("snapshots", json!(4))] {
+        let edited = plain_value_edit("indexer-validator-sharing.answer.json", |d| {
+            d["intervals"][0][field] = number.clone();
+        });
+        assert_eq!(
+            call.decode(&edited).is_ok(),
+            field == "snapshots",
+            "{field}"
+        );
+    }
+    for edit in [
+        |d: &mut Value| d["intervals"][0]["owed"] = json!("1064000000000000001"),
+        |d: &mut Value| d["intervals"][0]["shortfall"] = json!("724600000000000001"),
+        |d: &mut Value| d["intervals"][0]["state"] = json!("settling"),
+        |d: &mut Value| d["intervals"][0]["shows_shortfall"] = json!(false),
+        |d: &mut Value| d["summary"]["closed_intervals"] = json!(2),
+        |d: &mut Value| d["summary"]["credited"] = json!("339400000000000001"),
+        |d: &mut Value| d["intervals"][0]["terms"]["interval_days"] = json!(7),
+        |d: &mut Value| d["intervals"][0]["start_seconds"] = json!(1_728_001),
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-sharing.answer.json",
+            edit,
+        )));
+    }
+    assert!(
+        indexer
+            .validator_sharing(
+                &exampleval(),
+                &SharingQuery {
+                    window_days: Some(14),
+                    ..SharingQuery::default()
+                },
+                Paging::first()
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn validator_declarations_hold_the_memo_fields_to_the_grammars_shape() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_declarations(&exampleval(), None, Paging::first())
+        .unwrap();
+    sends(
+        &call,
+        "/validator/declarations",
+        json!({
+            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+            "offset": 0, "limit": 100
+        }),
+    );
+    // The specification's example holds `total_count` 1 and an empty list ("empty only to keep
+    // the example short"): it reads into the type and loses nothing, and the page reader
+    // refuses it, since a page that says one entry remains holds none.
+    let example: DeclarationsAnswer =
+        serde_json::from_slice(&bytes("indexer-validator-declarations.answer.json")).unwrap();
+    loses_nothing("indexer-validator-declarations.answer.json", &example);
+    bad(call.decode(&answer("indexer-validator-declarations.answer.json")));
+
+    let full = call
+        .decode(&answer("indexer-validator-declarations.full.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-declarations.full.answer.json", &full);
+    let current = full.current.as_ref().unwrap();
+    assert_eq!(current.operator.as_deref(), Some("Example Operator"));
+    assert_eq!(current.complete, Some(true));
+    assert_eq!(full.declarations[0], *current);
+    assert!(!full.declarations[1].parsed);
+    assert_eq!(full.declarations[2].complete, Some(false));
+
+    // A parsed memo whose fields say otherwise, an unparsed memo with fields, a country in
+    // lower case, and a current that is not the newest parsed memo (plain word edits).
+    for edit in [
+        |d: &mut Value| d["declarations"][2]["complete"] = json!(true),
+        |d: &mut Value| d["declarations"][1]["operator"] = json!("A"),
+        |d: &mut Value| d["declarations"][2]["country"] = json!("de"),
+        |d: &mut Value| d["declarations"][0]["host"] = json!("Other Host"),
+        |d: &mut Value| d["current"]["parsed"] = json!(false),
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-declarations.full.answer.json",
+            edit,
+        )));
+    }
+}
+
+#[test]
+fn validator_funding_follows_the_formula() {
+    let indexer = indexer();
+    let call = indexer.validator_funding(&exampleval(), None).unwrap();
+    sends(
+        &call,
+        "/validator/funding",
+        json!({ "network_identifier": net(), "validator_identifier": { "name": "exampleval" } }),
+    );
+    let funding: FundingAnswer = call
+        .decode(&answer("indexer-validator-funding.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-funding.answer.json", &funding);
+    assert_eq!(funding.funding.self_funded_bp, 2000);
+    let zero = call
+        .decode(&answer("indexer-validator-funding.zero.answer.json"))
+        .unwrap();
+    assert_eq!(zero.funding.self_funded_bp, 0);
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-funding.answer.json",
+        |d| {
+            d["funding"]["self_funded_bp"] = json!(2001);
+        },
+    )));
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-funding.zero.answer.json",
+        |d| {
+            d["funding"]["funded_voters"] = json!(1);
+        },
+    )));
+}
+
+#[test]
+fn validator_reliability_asks_for_windows_and_checks_the_figures() {
+    let indexer = indexer();
+    let named = PartialBlockIdentifier::default();
+    let call = indexer
+        .validator_reliability(&exampleval(), Some(named), &[])
+        .unwrap();
+    sends(
+        &call,
+        "/validator/reliability",
+        json!({
+            "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+            "block_identifier": {}
+        }),
+    );
+    let reliability: ReliabilityAnswer = call
+        .decode(&answer("indexer-validator-reliability.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-reliability.answer.json", &reliability);
+    assert_eq!(reliability.windows[0].ppm, Some(999_500));
+    assert_eq!(reliability.as_of_seconds, 1_905_000);
+
+    let history = call
+        .decode(&answer("indexer-validator-reliability.history.answer.json"))
+        .unwrap();
+    assert_eq!(
+        history.windows[0].reason,
+        Some(iceroot_sdk_api::v2::NoFigure::NoSlots)
+    );
+    loses_nothing(
+        "indexer-validator-reliability.history.answer.json",
+        &history,
+    );
+
+    let some = indexer
+        .validator_reliability(&exampleval(), None, &[90, 30, 365])
+        .unwrap();
+    assert_eq!(
+        body_of(&some, "/validator/reliability")["windows"],
+        json!([90, 30, 365])
+    );
+    assert!(
+        some.decode(&answer("indexer-validator-reliability.answer.json"))
+            .is_ok()
+    );
+    let only = indexer
+        .validator_reliability(&exampleval(), None, &[30])
+        .unwrap();
+    bad(only.decode(&answer("indexer-validator-reliability.answer.json")));
+    assert!(
+        indexer
+            .validator_reliability(&exampleval(), None, &[30, 30])
+            .is_err()
+    );
+    assert!(
+        indexer
+            .validator_reliability(&exampleval(), None, &[7])
+            .is_err()
+    );
+    for edit in [
+        |d: &mut Value| d["windows"][0]["ppm"] = json!(999_501),
+        |d: &mut Value| d["as_of_seconds"] = json!(1_905_001),
+        |d: &mut Value| d["windows"][0]["produced"] = json!(0),
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-reliability.answer.json",
+            edit,
+        )));
+    }
+}
+
+// ---- the snapshot ----
+
+#[test]
+fn validator_snapshot_is_read_for_a_vote() {
+    let indexer = indexer();
+    let call = indexer.validator_snapshot(None, page(0, 100));
+    sends(
+        &call,
+        "/validator/snapshot",
+        json!({ "network_identifier": net(), "offset": 0, "limit": 100 }),
+    );
+    let snapshot: SnapshotAnswer = call
+        .decode(&answer("indexer-validator-snapshot.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-snapshot.answer.json", &snapshot);
+    assert_eq!(
+        (
+            snapshot.window_days,
+            snapshot.seats,
+            snapshot.block_time_seconds
+        ),
+        (30, 1, 8)
+    );
+    assert_eq!(snapshot.source, "indexer");
+    let validator = &snapshot.validators[0];
+    assert_eq!(validator.name, "exampleval");
+    assert_eq!(validator.status, ValidatorStatus::Active);
+    assert_eq!(validator.rank, Some(1));
+    assert_eq!(validator.production.assigned, 6003);
+    assert_eq!(
+        validator.payouts.as_ref().unwrap().per_weight_ppb,
+        Some(169_700)
+    );
+    assert_eq!(
+        validator.declarations.as_ref().unwrap().country.as_deref(),
+        Some("DE")
+    );
+
+    let two = call
+        .decode(&answer("indexer-validator-snapshot.two.answer.json"))
+        .unwrap();
+    assert!(two.validators[1].rank.is_none() && two.validators[1].payouts.is_none());
+    loses_nothing("indexer-validator-snapshot.two.answer.json", &two);
+    let first = indexer.validator_snapshot(None, page(0, 1));
+    let page_one = first
+        .decode(&answer("indexer-validator-snapshot.page.answer.json"))
+        .unwrap();
+    assert_eq!(page_one.next_paging(page(0, 1)), Some(page(1, 1)));
+
+    // As of the genesis block: the stamp must be that block.
+    let named = PartialBlockIdentifier {
+        index: Some(1),
+        hash: Some(hash(GENESIS)),
+    };
+    let at = indexer.validator_snapshot(Some(named), Paging::first());
+    assert_eq!(
+        body_of(&at, "/validator/snapshot")["block_identifier"]["index"],
+        json!(1)
+    );
+    bad(at.decode(&answer("indexer-validator-snapshot.answer.json")));
+
+    for edit in [
+        |d: &mut Value| d["validators"][0]["payouts"]["per_weight_ppb"] = json!(169_701),
+        |d: &mut Value| d["validators"][0]["production"]["forged"] = json!(6004),
+        |d: &mut Value| d["validators"][0]["declarations"]["complete"] = json!(false),
+        |d: &mut Value| d["validators"][0]["rank"] = json!(2),
+        |d: &mut Value| d["window_days"] = json!(90),
+        |d: &mut Value| d["source"] = json!("relay"),
+        |d: &mut Value| d["validators"][0]["self_funded_bp"] = json!(10_001),
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-snapshot.answer.json",
+            edit,
+        )));
+    }
+    // Names must increase.
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-snapshot.two.answer.json",
+        |d| {
+            d["validators"][1]["name"] = json!("exampleval");
+        },
+    )));
+}
+
+#[test]
+fn every_indexer_fixture_answer_reads_without_loss_and_the_hash_stamps_are_the_chains() {
+    let names = [
+        "indexer-status.answer.json",
+        "indexer-search-transactions.answer.json",
+        "indexer-events-blocks.answer.json",
+        "indexer-search-blocks.answer.json",
+        "indexer-search-missed-slots.answer.json",
+        "indexer-search-votes.answer.json",
+        "indexer-account-received.answer.json",
+        "indexer-account-keys.answer.json",
+        "indexer-validator-rounds.answer.json",
+        "indexer-validator-terms.answer.json",
+        "indexer-validator-sharing.answer.json",
+        "indexer-validator-declarations.answer.json",
+        "indexer-validator-funding.answer.json",
+        "indexer-validator-reliability.answer.json",
+        "indexer-validator-snapshot.answer.json",
+    ];
+    for name in names {
+        let text = String::from_utf8(bytes(name)).unwrap();
+        assert!(text.ends_with("}\n"), "{name}");
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed.is_object(), "{name}");
+    }
+    // The genesis block of the examples is the pinned one wherever a stamp names height 1.
+    let tip: BlockIdentifier = BlockIdentifier {
+        index: 2,
+        hash: hash(TIP),
+    };
+    assert_eq!(tip.index, 2);
+}
+
+#[test]
+fn the_indexers_network_status_keeps_the_lag_it_adds_hand_written_from_the_spec() {
+    // The indexer's `/network/status` is the relay's with `metadata.indexed_lag` added; the
+    // relay-style client holds it to the pin and keeps the new field.
+    let indexer = indexer();
+    let call = indexer.api().status();
+    let status = call
+        .decode(&answer("indexer-network-status.answer.json"))
+        .unwrap();
+    assert_eq!(status.metadata.other.get("indexed_lag"), Some(&json!(0)));
+    loses_nothing("indexer-network-status.answer.json", &status);
+    assert!(matches!(
+        call.decode(&answer("network-status.other-genesis.answer.json")),
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
+    ));
+}

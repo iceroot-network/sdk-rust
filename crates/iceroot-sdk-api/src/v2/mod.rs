@@ -34,13 +34,15 @@
 //! transport waits and sends the same [`Call`] again.
 
 mod error;
+mod indexer;
 mod records;
 mod routes;
 mod scalar;
 mod submit;
 mod types;
 
-pub use error::{ChainMismatch, Error, ErrorCode, NodeError};
+pub use error::{ChainMismatch, Error, ErrorCode, IndexerProblem, NodeError};
+pub use indexer::*;
 pub use records::{
     Asset, AssetAnswer, AssetCounters, AssetPage, NameAnswer, NameRecord, RootTotals, RoundAnswer,
     RoundSeat, Validator, ValidatorAnswer, ValidatorAttestation, ValidatorId, ValidatorKey,

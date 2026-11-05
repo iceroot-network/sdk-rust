@@ -4,7 +4,7 @@
 //! [`crate::message`]).
 //!
 //! This module holds what the versions share: the fixed lines, the times a message may carry
-//! ([`check_times`]), the secure origins a website may have ([`is_allowed_origin`]) and what a
+//! (`check_times`), the secure origins a website may have ([`is_allowed_origin`]) and what a
 //! reader expects of a message ([`SignInExpected`]).
 
 pub mod v2;

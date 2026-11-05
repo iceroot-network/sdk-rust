@@ -15,10 +15,13 @@ use std::path::PathBuf;
 
 use heartwood_crypto_id::transactions::registry::OperationKind;
 use iceroot_sdk_api::Response;
-use iceroot_sdk_api::v2::{Configuration, Fees, Unchecked};
+use iceroot_sdk_api::v2::{AccountDetails, Configuration, Fees, TransactionAnswer, Unchecked};
 use iceroot_sdk_core::profile::{IdDevnetOptions, Profile};
-use iceroot_sdk_id::relay::{check_configuration, fee_schedule, pin_of_chain, pin_of_profile};
-use iceroot_sdk_id::{ChainProblem, Error, FeeProblem};
+use iceroot_sdk_id::relay::{
+    check_configuration, fee_schedule, fee_schedule_for_next_block, pin_of_chain, pin_of_profile,
+    signing_facts,
+};
+use iceroot_sdk_id::{BuildProblem, ChainProblem, Error, FeeProblem};
 
 use common::id_chain;
 
@@ -172,4 +175,90 @@ fn the_fee_floor_is_read_from_the_milestone_the_configuration_states() {
         schedule.witness_allowance()
     );
     assert_eq!(fees.fees.add_on_bytes["TRANSFER"], 85);
+}
+
+#[test]
+fn the_next_blocks_fee_floor_is_read_from_the_fee_answer() {
+    let fees: Fees = serde_json::from_slice(&fixture("network-fees.answer.json")).unwrap();
+    let next = fee_schedule_for_next_block(&fees).unwrap();
+    // It agrees with the configuration that states the same milestone (which lists three
+    // surcharges; the fee answer lists all).
+    let tip = fee_schedule(&configuration(
+        "network-configuration.full-milestone.answer.json",
+    ))
+    .unwrap();
+    assert_eq!(
+        (next.min_fee(), next.witness_allowance()),
+        (tip.min_fee(), tip.witness_allowance())
+    );
+    for kind in [
+        OperationKind::Transfer,
+        OperationKind::Vote,
+        OperationKind::MultisigRegister,
+    ] {
+        assert_eq!(next.addon_bytes(kind), tip.addon_bytes(kind));
+    }
+    assert_eq!(
+        next.floor(OperationKind::Transfer, 5426, 1).unwrap(),
+        40_562_500_000_000_000
+    );
+    assert_eq!(
+        next.addon_bytes(OperationKind::ValidatorRegister),
+        8_000_000
+    );
+    // A ROOT burn has no fee floor and no surcharge to set.
+    assert_eq!(next.floor(OperationKind::Burn, 5426, 1).unwrap(), 0);
+    // A surcharge beyond the range the configuration allows is not believed.
+    let mut beyond = fees.clone();
+    beyond
+        .fees
+        .add_on_bytes
+        .insert("TRANSFER".to_owned(), serde_json::json!(1u64 << 41));
+    assert!(matches!(
+        fee_schedule_for_next_block(&beyond),
+        Err(Error::Fee(FeeProblem::AddonRange))
+    ));
+    // A base rate of zero is no schedule.
+    let mut free = fees;
+    free.fees.min_fee = 0;
+    assert!(matches!(
+        fee_schedule_for_next_block(&free),
+        Err(Error::Fee(FeeProblem::MinFeeZero))
+    ));
+}
+
+#[test]
+fn the_nonce_and_the_fee_floor_come_from_the_account_and_the_pool() {
+    let details: AccountDetails =
+        serde_json::from_slice(&fixture("account-details.answer.json")).unwrap();
+    let pooled: TransactionAnswer =
+        serde_json::from_slice(&fixture("mempool-transaction.answer.json")).unwrap();
+    let schedule = fee_schedule(&configuration(
+        "network-configuration.full-milestone.answer.json",
+    ))
+    .unwrap();
+    // The account has confirmed nonce 0 and one transaction in the pool (nonce 1): next is 2,
+    // and it has no key on record, so the transaction carries one.
+    let facts = signing_facts(
+        &details,
+        std::slice::from_ref(&pooled.transaction),
+        &schedule,
+        OperationKind::Transfer,
+        5426,
+        1,
+    )
+    .unwrap();
+    assert_eq!(facts.nonce, 2);
+    assert!(facts.carries_key);
+    assert_eq!(facts.fee_floor, 40_562_500_000_000_000);
+    // Without the pool read, the node's own pool nonce gives the same answer.
+    let alone = signing_facts(&details, &[], &schedule, OperationKind::Transfer, 5426, 1).unwrap();
+    assert_eq!(alone, facts);
+    // An account at the end of the nonce space has no next nonce.
+    let mut used_up = details;
+    used_up.mempool_nonce = u64::MAX;
+    assert!(matches!(
+        signing_facts(&used_up, &[], &schedule, OperationKind::Transfer, 5426, 1),
+        Err(Error::Problem(BuildProblem::NonceExhausted))
+    ));
 }

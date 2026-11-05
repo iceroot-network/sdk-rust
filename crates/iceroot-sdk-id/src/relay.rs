@@ -8,13 +8,15 @@
 //! milestone the configuration states, with the same code the builders use.
 
 use heartwood_crypto_id::managers::Milestones;
+use heartwood_crypto_id::transactions::registry::OperationKind;
+use heartwood_crypto_id::utils::fee_floor::addon_key;
 use heartwood_primitives_id::address::Hrp as WireHrp;
-use iceroot_sdk_api::v2::{ChainPin, Configuration};
+use iceroot_sdk_api::v2::{AccountDetails, ChainPin, Configuration, Fees, Transaction};
 use iceroot_sdk_core::profile::Profile;
 use serde_json::{Map, Value, json};
 
 use crate::chain::IdChain;
-use crate::error::{ChainProblem, Error};
+use crate::error::{BuildProblem, ChainProblem, Error};
 use crate::fee::FeeSchedule;
 
 const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1";
@@ -92,4 +94,64 @@ pub fn fee_schedule(configuration: &Configuration) -> Result<FeeSchedule, Error>
     let document = json!({ "milestones": [Value::Object(entry)] });
     let milestones = Milestones::load(&document.to_string(), hrp)?;
     Ok(FeeSchedule::from_params(milestones.at(1))?)
+}
+
+/// The fee floor for the next block, from `/network/fees`: the base rate, the allowance per
+/// ML-DSA-65 signature and the surcharge of each operation the answer names (an operation it
+/// does not name has none), with the same [`FeeSchedule`] the builders use.
+///
+/// Unlike [`fee_schedule`], which states the tip's values, this is the schedule that judges the
+/// next block, so it is the one to sign against when `next_milestone` of the configuration is at
+/// the next height.
+pub fn fee_schedule_for_next_block(fees: &Fees) -> Result<FeeSchedule, Error> {
+    let parameters = &fees.fees;
+    let mut schedule =
+        FeeSchedule::new(parameters.min_fee, parameters.witness_allowance.ml_dsa_65)?;
+    for kind in OperationKind::ALL {
+        if addon_key(kind).is_none() {
+            continue;
+        }
+        if let Some(value) = parameters.add_on_bytes.get(kind.name()) {
+            let bytes = value.as_u64().ok_or(crate::error::FeeProblem::AddonRange)?;
+            schedule = schedule.with_addon_bytes(kind, bytes)?;
+        }
+    }
+    Ok(schedule)
+}
+
+/// What a signer needs from the node before it builds a transaction: the nonce, whether the
+/// transaction must carry the account's key, and the fee floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningFacts {
+    /// The nonce of the next transaction.
+    pub nonce: u64,
+    /// Whether the account has no key on record yet, so its next transaction carries the key.
+    pub carries_key: bool,
+    /// The least fee, in base units, of the transaction of the size asked for.
+    pub fee_floor: u128,
+}
+
+/// The nonce and the fee floor of the account's next transaction of `kind`, `length` bytes long
+/// with `signatures` signatures.
+///
+/// The nonce is one above the highest of the account's nonce in the node's pool
+/// (`mempool_nonce`) and the nonces of `pending`, its transactions read from `/mempool/transaction`;
+/// the node's pool nonce is local to the node that answered, so with several relays a signer
+/// asks each one. The floor is `schedule`'s ([`fee_schedule`] or [`fee_schedule_for_next_block`]).
+pub fn signing_facts(
+    details: &AccountDetails,
+    pending: &[Transaction],
+    schedule: &FeeSchedule,
+    kind: OperationKind,
+    length: usize,
+    signatures: usize,
+) -> Result<SigningFacts, Error> {
+    let nonce = details
+        .next_nonce_with(pending)
+        .ok_or(BuildProblem::NonceExhausted)?;
+    Ok(SigningFacts {
+        nonce,
+        carries_key: details.next_carries_key(),
+        fee_floor: schedule.floor(kind, length, signatures)?,
+    })
 }

@@ -133,6 +133,9 @@ pub enum BuildProblem {
     /// A transaction of an account has a nonce from 1; 0 belongs to the genesis issuance.
     #[error("a nonce starts at 1")]
     NonceZero,
+    /// The account's highest nonce is the largest there is, so it has no next nonce.
+    #[error("the account's nonces are used up")]
+    NonceExhausted,
     /// The signing members must be one or more, each below the most a milestone allows, no
     /// member twice, and member 0 at the account's first transaction.
     #[error(

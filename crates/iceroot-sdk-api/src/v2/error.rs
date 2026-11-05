@@ -108,6 +108,9 @@ pub struct NodeError {
     pub field: Option<String>,
     /// For `round_not_found`, the round the process holds (`details.current_round`).
     pub current_round: Option<u64>,
+    /// For `not_supported`, the process that serves the route (`details.served_by`), bounded
+    /// and escaped.
+    pub served_by: Option<String>,
 }
 
 /// What a relay said that does not fit the chain the client is held to.
@@ -281,6 +284,7 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
             .get("current_round")
             .and_then(Value::as_u64)
             .filter(|_| code == ErrorCode::RoundNotFound),
+        served_by: text("served_by").filter(|_| code == ErrorCode::NotSupported),
     })
 }
 

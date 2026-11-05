@@ -240,6 +240,62 @@ fn the_checked_path_refuses_a_well_formed_message_that_breaks_a_rule() {
 }
 
 #[test]
+fn the_checked_path_reads_only_the_canonical_form_of_the_times() {
+    let (chain, key) = (chain(), key_of("vec/signin"));
+    let text = message_of(&chain, &key, ORIGIN);
+    let (public, address) = (
+        hex(key.public_key().as_bytes()),
+        chain.address_text(&key.address()),
+    );
+    let expected = expecting(&public, &address);
+    assert!(signin::parse(&chain, &text, &expected, NOW).is_ok());
+    // Well-formed messages with a time that is the same instant in another form: a fraction of a
+    // second, and an offset of zero.
+    for (canonical, other) in [
+        (
+            "Issued at: 2026-09-26T12:34:56Z",
+            "Issued at: 2026-09-26T12:34:56.000Z",
+        ),
+        (
+            "Issued at: 2026-09-26T12:34:56Z",
+            "Issued at: 2026-09-26T12:34:56+00:00",
+        ),
+        (
+            "Expires at: 2026-09-26T12:39:56Z",
+            "Expires at: 2026-09-26T12:39:56.000Z",
+        ),
+        (
+            "Expires at: 2026-09-26T12:39:56Z",
+            "Expires at: 2026-09-26T12:39:56+00:00",
+        ),
+    ] {
+        assert!(text.contains(canonical));
+        let variant = text.replacen(canonical, other, 1);
+        assert_ne!(variant, text);
+        // The reader's parser takes the text, so the plain path refuses it as sign-in text ...
+        assert!(
+            iceroot_sdk_core::signin::is_sign_in_text(&variant),
+            "{other}"
+        );
+        assert!(matches!(
+            message::sign(&chain, &key, variant.as_bytes()),
+            Err(Error::Core(CoreError::InvalidArgument { .. }))
+        ));
+        // ... and the checked path does not sign or read it.
+        assert_eq!(
+            problem_of(signin::sign(&chain, &key, &variant, ORIGIN, NOW)),
+            SignInProblem::Expired,
+            "{other}"
+        );
+        assert_eq!(
+            problem_of(signin::parse(&chain, &variant, &expected, NOW)),
+            SignInProblem::Expired,
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn a_server_cannot_build_a_message_a_wallet_would_refuse() {
     let (chain, key) = (chain(), key_of("vec/signin"));
     let request = SignInRequest {

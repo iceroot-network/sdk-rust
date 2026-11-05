@@ -73,6 +73,12 @@ impl MlDsaKey {
 
     /// A signature of `message` by this key: hedged, and checked by the verifier before it is
     /// returned.
+    ///
+    /// This is the unrestricted primitive: it signs any [`SigningMessage`] and makes none of the
+    /// checks of the typed paths. A signature of a message or of a sign-in challenge is made only
+    /// through [`crate::message::sign`] and [`crate::signin::sign`]; the plain message path
+    /// refuses every sign-in message, and a program that builds a message signer on this function
+    /// takes that duty on itself.
     pub fn sign(&self, message: &SigningMessage) -> Result<AnySignature, Error> {
         signing::sign(&self.secret(), message).map_err(signing_error)
     }

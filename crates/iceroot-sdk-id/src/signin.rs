@@ -71,7 +71,8 @@ pub fn build(chain: &IdChain, request: &SignInRequest<'_>) -> Result<String, Err
 /// # Errors
 ///
 /// [`Error::Core`] with `InvalidSignIn` and the reason: the forms and times first (see
-/// [`v2::parse_text`]), then `network` (another network's name), `identity` (a public key that
+/// [`v2::parse_text`]; the times must be whole seconds in UTC with the letter `Z`, as [`build`]
+/// writes them, and any other form of them is `expired`), then `network` (another network's name), `identity` (a public key that
 /// is not an ML-DSA-65 key, or an address that is not the key's on this network) and `mismatch`
 /// (an expectation that differs).
 pub fn parse(
@@ -81,6 +82,7 @@ pub fn parse(
     now_ms: i64,
 ) -> Result<Challenge, Error> {
     let challenge = v2::parse_text(message, Some(now_ms))?;
+    require_canonical_times(message, &challenge)?;
     if challenge.network != chain.name() {
         return Err(problem(SignInProblem::Network));
     }
@@ -94,6 +96,34 @@ pub fn parse(
         return Err(problem(SignInProblem::Mismatch));
     }
     Ok(challenge)
+}
+
+/// The checked path reads the times only in the form [`build`] writes: whole seconds, in UTC, with
+/// the letter `Z`. The text of one challenge is then one text. The plain path's refusal
+/// ([`iceroot_sdk_core::signin::is_sign_in_text`]) stays wider and also covers a fraction of a
+/// second or an offset.
+fn require_canonical_times(message: &str, challenge: &Challenge) -> Result<(), Error> {
+    let canonical = |ms: i64| (ms % 1000 == 0).then_some(ms / 1000);
+    let (Some(issued_at), Some(expires_at)) = (
+        canonical(challenge.issued_at_ms),
+        canonical(challenge.expires_at_ms),
+    ) else {
+        return Err(problem(SignInProblem::Expired));
+    };
+    let again = v2::compose(&Fields {
+        origin: &challenge.origin,
+        network: &challenge.network,
+        public_key: &challenge.public_key,
+        address: &challenge.address,
+        nonce: &challenge.nonce,
+        issued_at,
+        expires_at,
+    })?;
+    if again == message {
+        Ok(())
+    } else {
+        Err(problem(SignInProblem::Expired))
+    }
 }
 
 /// The public key a checked challenge names, once its address is shown to be the key's.

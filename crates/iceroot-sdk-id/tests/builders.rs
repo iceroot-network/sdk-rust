@@ -167,6 +167,45 @@ fn an_exact_fee_must_reach_the_floor_and_an_unchecked_one_need_not() {
 }
 
 #[test]
+fn the_schedule_reads_the_milestone_in_force() {
+    use heartwood_crypto_id::managers::Milestones;
+    use iceroot_sdk_core::profile::Hrp;
+    let donation = IdAddress::from_bytes([0x61; 32]).to_text(Hrp::Tice);
+    let entry = serde_json::json!({ "milestones": [{
+        "height": 1, "activeValidators": 1, "blockTime": 8, "block.headerVersions": [1],
+        "transaction.formats": [1], "feeBasisPoints": 9000, "block.maxTransactions": 150,
+        "block.maxPayload": 4_194_304, "block.maxTransactionBytes": 32768,
+        "dynamicFees.minFee": "31250000000000",
+        "dynamicFees.witnessAllowance": { "ml-dsa-65": 3000 },
+        "dynamicFees.addonBytes": { "transfer": 85, "vote": 98, "multiSignature": 16 },
+        "donations": [{ "address": donation, "basisPoints": 500 }],
+    }]});
+    let milestones = Milestones::load(
+        &entry.to_string(),
+        heartwood_primitives_id::address::Hrp::Tice,
+    )
+    .unwrap();
+    let schedule = FeeSchedule::from_params(milestones.at(2)).unwrap();
+    assert_eq!(schedule.min_fee(), 31_250_000_000_000);
+    assert_eq!(schedule.witness_allowance(), 3000);
+    assert_eq!(schedule.addon_bytes(OperationKind::Transfer), 85);
+    assert_eq!(schedule.addon_bytes(OperationKind::Vote), 98);
+    // A surcharge the milestone does not name is 0, as it is for the node.
+    assert_eq!(schedule.addon_bytes(OperationKind::NameRegister), 0);
+    // The same floor as the first-milestone values for a transfer, whose three values agree.
+    let alice = key_of("dev/account/0");
+    let bob = key_of("vec/bob").address();
+    let build = |fees: FeeSchedule| {
+        IdBuilder::new(&id_chain(27668, GENESIS), fees, alice.address(), 2)
+            .unwrap()
+            .transfer(&[(bob, root(1))])
+            .unwrap()
+            .fee_floor()
+    };
+    assert_eq!(build(schedule), build(FeeSchedule::first_milestone()));
+}
+
+#[test]
 fn builder_and_schedule_refuse_what_the_rules_refuse() {
     let alice = key_of("dev/account/0");
     let bob = key_of("vec/bob").address();

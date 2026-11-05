@@ -81,8 +81,8 @@
    "sha256": "c379c70b34dc8da7a61cca67069af35ad3729690f2e439aa6c4cb9fd7e50a755"
   },
   "README.md": {
-   "bytes": 17268,
-   "sha256": "034c264e53f48c9ceab75616c3955429f3925d69fb9ab847fed9629c194b74e2"
+   "bytes": 15816,
+   "sha256": "3c47c21c633ab1d8f7e3d1a878d4e81c0d42be42786cbd18706eeddbdf89bc68"
   },
   "chains/devnet-53.json": {
    "bytes": 521781,
@@ -132,14 +132,12 @@
   }
  },
  "format": "heartwood-vectors/2",
- "generator": "tools/idref (idref.vectors)",
+ "generator": "reference implementation",
  "minimumPerClass": 20,
  "minimumTotal": 1500,
  "operations": [
   {
    "class": "I01",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "address_from_key",
    "provisional": [],
    "records": 36,
@@ -147,8 +145,6 @@
   },
   {
    "class": "I01",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "address_text_encode",
    "provisional": [],
    "records": 22,
@@ -156,8 +152,6 @@
   },
   {
    "class": "I01",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "address_text_parse",
    "provisional": [],
    "records": 53,
@@ -165,8 +159,6 @@
   },
   {
    "class": "I01",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "bech32m_decode",
    "provisional": [],
    "records": 25,
@@ -174,8 +166,6 @@
   },
   {
    "class": "I02",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "tx_decode",
    "provisional": [],
    "records": 52,
@@ -183,8 +173,6 @@
   },
   {
    "class": "I02",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "tx_encode",
    "provisional": [],
    "records": 31,
@@ -192,8 +180,6 @@
   },
   {
    "class": "I02",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "tx_id",
    "provisional": [],
    "records": 25,
@@ -201,8 +187,6 @@
   },
   {
    "class": "I03",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "message_signing_message",
    "provisional": [],
    "records": 7,
@@ -210,8 +194,6 @@
   },
   {
    "class": "I03",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "name_transfer_signing_message",
    "provisional": [],
    "records": 4,
@@ -219,8 +201,6 @@
   },
   {
    "class": "I03",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "pop_signing_message",
    "provisional": [],
    "records": 20,
@@ -228,8 +208,6 @@
   },
   {
    "class": "I03",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "signature_verify",
    "provisional": [],
    "records": 22,
@@ -237,8 +215,6 @@
   },
   {
    "class": "I03",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "signing_message",
    "provisional": [],
    "records": 31,
@@ -246,8 +222,6 @@
   },
   {
    "class": "I03",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "tx_signing_message",
    "provisional": [],
    "records": 25,
@@ -255,8 +229,6 @@
   },
   {
    "class": "I03",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "witness_encode",
    "provisional": [],
    "records": 23,
@@ -264,8 +236,6 @@
   },
   {
    "class": "I04",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "block_decode",
    "provisional": [],
    "records": 16,
@@ -273,8 +243,6 @@
   },
   {
    "class": "I04",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "block_roots",
    "provisional": [],
    "records": 14,
@@ -282,8 +250,6 @@
   },
   {
    "class": "I04",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "header_decode",
    "provisional": [],
    "records": 41,
@@ -291,8 +257,6 @@
   },
   {
    "class": "I04",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "header_encode",
    "provisional": [],
    "records": 26,
@@ -300,8 +264,6 @@
   },
   {
    "class": "I05",
-   "gate": "G-GEN-1",
-   "milestone": "ID-4",
    "op": "block_economics",
    "provisional": [],
    "records": 37,
@@ -309,8 +271,6 @@
   },
   {
    "class": "I05",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "economics_hash",
    "provisional": [],
    "records": 23,
@@ -318,8 +278,6 @@
   },
   {
    "class": "I05",
-   "gate": "G-GEN-1",
-   "milestone": "ID-4",
    "op": "reward_tier",
    "provisional": [],
    "records": 55,
@@ -327,8 +285,6 @@
   },
   {
    "class": "I06",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "merkle_proof",
    "provisional": [],
    "records": 13,
@@ -336,8 +292,6 @@
   },
   {
    "class": "I06",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "merkle_root",
    "provisional": [],
    "records": 52,
@@ -345,8 +299,6 @@
   },
   {
    "class": "I06",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "merkle_verify",
    "provisional": [],
    "records": 38,
@@ -354,8 +306,6 @@
   },
   {
    "class": "I07",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "block_apply",
    "provisional": [
     "banned-words",
@@ -366,8 +316,6 @@
   },
   {
    "class": "I07",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "name_syntax",
    "provisional": [],
    "records": 78,
@@ -375,8 +323,6 @@
   },
   {
    "class": "I08",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "block_apply",
    "provisional": [
     "csd2-layout"
@@ -386,8 +332,6 @@
   },
   {
    "class": "I08",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "vote_split",
    "provisional": [],
    "records": 32,
@@ -395,8 +339,6 @@
   },
   {
    "class": "I08",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "vote_weights",
    "provisional": [],
    "records": 10,
@@ -404,8 +346,6 @@
   },
   {
    "class": "I09",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "fee_floor",
    "provisional": [],
    "records": 80,
@@ -413,8 +353,6 @@
   },
   {
    "class": "I10",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "ceremony_id",
    "provisional": [],
    "records": 15,
@@ -422,8 +360,6 @@
   },
   {
    "class": "I10",
-   "gate": "G-GEN-1",
-   "milestone": "ID-4",
    "op": "genesis_build",
    "provisional": [
     "csd2-layout"
@@ -433,8 +369,6 @@
   },
   {
    "class": "I10",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "genesis_header",
    "provisional": [],
    "records": 7,
@@ -442,8 +376,6 @@
   },
   {
    "class": "I10",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "genesis_nonce_parse",
    "provisional": [],
    "records": 3,
@@ -451,8 +383,6 @@
   },
   {
    "class": "I10",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "genesis_refusal",
    "provisional": [],
    "records": 13,
@@ -460,8 +390,6 @@
   },
   {
    "class": "I11",
-   "gate": "G-WIRE",
-   "milestone": "ID-3",
    "op": "attestation_accept",
    "provisional": [
     "hello-layout"
@@ -471,8 +399,6 @@
   },
   {
    "class": "I11",
-   "gate": "G-WIRE",
-   "milestone": "ID-3",
    "op": "attestation_message",
    "provisional": [
     "hello-layout"
@@ -482,8 +408,6 @@
   },
   {
    "class": "I11",
-   "gate": "G-WIRE",
-   "milestone": "ID-3",
    "op": "attestation_object",
    "provisional": [
     "hello-layout"
@@ -493,8 +417,6 @@
   },
   {
    "class": "I12",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "chain_replay",
    "provisional": [
     "banned-words",
@@ -505,8 +427,6 @@
   },
   {
    "class": "I12",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "csd2_sections",
    "provisional": [
     "banned-words",
@@ -517,8 +437,6 @@
   },
   {
    "class": "I12",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "forging_order",
    "provisional": [],
    "records": 24,
@@ -526,8 +444,6 @@
   },
   {
    "class": "I13",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "block_apply",
    "provisional": [
     "csd2-layout"
@@ -537,8 +453,6 @@
   },
   {
    "class": "I13",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "tx_static_refusal",
    "provisional": [],
    "records": 75,
@@ -546,8 +460,6 @@
   },
   {
    "class": "I14",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "amount_text_format",
    "provisional": [],
    "records": 17,
@@ -555,8 +467,6 @@
   },
   {
    "class": "I14",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "amount_text_parse",
    "provisional": [],
    "records": 39,
@@ -564,8 +474,6 @@
   },
   {
    "class": "I14",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "asset_id_parse",
    "provisional": [],
    "records": 12,
@@ -573,8 +481,6 @@
   },
   {
    "class": "I14",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "root_constants",
    "provisional": [],
    "records": 1,
@@ -582,8 +488,6 @@
   },
   {
    "class": "I15",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "tx_from_json",
    "provisional": [
     "api-shape"
@@ -593,8 +497,6 @@
   },
   {
    "class": "I15",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "tx_to_json",
    "provisional": [
     "api-shape"
@@ -604,8 +506,6 @@
   },
   {
    "class": "I16",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "donations_load",
    "provisional": [],
    "records": 23,
@@ -613,8 +513,6 @@
   },
   {
    "class": "I16",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "milestones_load",
    "provisional": [],
    "records": 7,
@@ -622,8 +520,6 @@
   },
   {
    "class": "I16",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "network_load",
    "provisional": [],
    "records": 14,
@@ -631,8 +527,6 @@
   },
   {
    "class": "I16",
-   "gate": "G-VEC",
-   "milestone": "ID-1",
    "op": "version_listed",
    "provisional": [],
    "records": 10,
@@ -640,8 +534,6 @@
   },
   {
    "class": "I17",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "block_apply",
    "provisional": [
     "csd2-layout"
@@ -651,8 +543,6 @@
   },
   {
    "class": "I18",
-   "gate": "G-RULES",
-   "milestone": "ID-2",
    "op": "block_apply",
    "provisional": [
     "csd2-layout"
@@ -662,9 +552,6 @@
   },
   {
    "class": "I19",
-   "gate": "G-MEASURE",
-   "judged_in": "packages/indexer/tests/measure_vectors.rs",
-   "milestone": "ID-6",
    "op": "declaration_memo",
    "provisional": [
     "declaration-unicode"
@@ -674,9 +561,6 @@
   },
   {
    "class": "I19",
-   "gate": "G-MEASURE",
-   "judged_in": "packages/indexer/tests/measure_vectors.rs",
-   "milestone": "ID-6",
    "op": "reliability",
    "provisional": [],
    "records": 28,
@@ -684,9 +568,6 @@
   },
   {
    "class": "I19",
-   "gate": "G-MEASURE",
-   "judged_in": "packages/indexer/tests/measure_vectors.rs",
-   "milestone": "ID-6",
    "op": "terms_effective",
    "provisional": [],
    "records": 12,
@@ -694,9 +575,6 @@
   },
   {
    "class": "I20",
-   "gate": "G-API",
-   "judged_in": "packages/indexer/tests/received_vectors.rs",
-   "milestone": "ID-5",
    "op": "received_rows",
    "provisional": [
     "api-shape"

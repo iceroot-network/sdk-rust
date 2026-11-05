@@ -57,8 +57,8 @@ fn the_manifest_and_every_copied_file_agree() {
         );
         present.insert(name.clone());
     }
-    // Exactly the classes this crate replays (and the README, which the manifest lists) are
-    // copied, no more and no fewer.
+    // Exactly the classes this crate replays (and the README, which the manifest lists with the
+    // hash of the text as copied here) are copied, no more and no fewer.
     let mut copied: BTreeSet<String> = COPIED
         .iter()
         .map(|(class, _)| format!("{class}.jsonl"))
@@ -71,6 +71,48 @@ fn the_manifest_and_every_copied_file_agree() {
         if name.ends_with(".jsonl") {
             assert!(files.contains_key(&name), "{name} is in the manifest");
         }
+    }
+}
+
+#[test]
+fn the_copied_text_names_no_internal_tool_path_or_delivery_id() {
+    // The README and the manifest are descriptions: they say what each file is, and no tool,
+    // tree or delivery step of the project that made the vectors. The class files and their
+    // hashes are untouched (the test above checks every hash).
+    let dir = vectors_dir();
+    let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    let manifest_text = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+    let internal = [
+        "tools/",
+        "idref",
+        "sign-fixtures",
+        "difftest",
+        // Split so that this file does not carry the words itself.
+        &["hand", "over"].concat(),
+        &["heartwood-", "work"].concat(),
+        "G-VEC",
+        "G-RULES",
+        "G-WIRE",
+        "G-API",
+        "G-MEASURE",
+        "G-GEN",
+    ];
+    for (name, text) in [("README.md", &readme), ("manifest.json", &manifest_text)] {
+        for word in internal {
+            assert!(!text.contains(word), "{name} names {word:?}");
+        }
+        for id in 1..=9 {
+            assert!(!text.contains(&format!("ID-{id}")), "{name} names ID-{id}");
+        }
+    }
+    let manifest: Value = serde_json::from_str(&manifest_text).unwrap();
+    for operation in manifest["operations"].as_array().unwrap() {
+        let keys: Vec<&String> = operation.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["class", "op", "provisional", "records", "subject"],
+            "{operation}"
+        );
     }
 }
 

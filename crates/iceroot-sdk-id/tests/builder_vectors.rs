@@ -1,7 +1,9 @@
 //! The builders against the stored vectors: the transactions of class I02 that the SDK builds
-//! (a transfer, a burn, a vote, a second key, a key rotation, a multisig registration), put
-//! together from the record's fields and its stored witness entries; the signing payload of the
-//! same transactions against class I03; and the fee floor of class I09.
+//! (a transfer, a burn, a vote, a second key, a key rotation, a multisig registration, a name
+//! registration and claim, a share declaration, a validator registration and update), put
+//! together from the record's fields and its stored witness entries; the signing payload and the
+//! name-transfer message of the same transactions against class I03; the fee floor of class I09;
+//! the name syntax of class I07; and the ceremony id of class I10.
 
 // Tests may panic on a broken vector or fixture: that is how they fail.
 #![allow(
@@ -15,10 +17,15 @@ mod common;
 
 use heartwood_crypto_id::transactions::codec::Witness;
 use heartwood_crypto_id::transactions::registry::OperationKind;
+use heartwood_crypto_id::transactions::types::AuthorizationEntry;
 use heartwood_crypto_id::transactions::types::{ProvenKey, RotateTarget};
 use heartwood_primitives_id::{AnyPublicKey, AnySignature, SchemeId};
 use iceroot_sdk_core::amount::Amount;
-use iceroot_sdk_id::{Fee, FeeProblem, FeeSchedule, IdAddress, IdBuilder, IdChain, IdDraft};
+use iceroot_sdk_core::profile::Hrp;
+use iceroot_sdk_id::{
+    Error, Fee, FeeProblem, FeeSchedule, IdAddress, IdBuilder, IdCeremony, IdChain, IdDraft,
+    NameAuthorization, NameRules, ValidatorKey,
+};
 use serde_json::Value;
 
 use common::{id_chain, records, text};
@@ -51,17 +58,29 @@ fn address(value: &Value, key: &str) -> IdAddress {
     IdAddress::from_bytes(bytes(value, key).try_into().unwrap())
 }
 
-/// The draft the builders make from the fields of a record on `chain`, or `None` when the SDK has
-/// no builder for its type.
-fn draft_of(fields: &Value, chain: &IdChain) -> Option<IdDraft> {
-    const BUILT: [&str; 6] = [
-        "TRANSFER",
-        "BURN",
-        "VOTE",
-        "SECOND_KEY_REGISTER",
-        "KEY_ROTATE",
-        "MULTISIG_REGISTER",
-    ];
+/// What a stored transaction was signed under: a chain, or the ceremony of the genesis block.
+enum Under<'a> {
+    Chain(&'a IdChain),
+    Ceremony(&'a IdCeremony),
+}
+
+const BUILT: [&str; 11] = [
+    "TRANSFER",
+    "BURN",
+    "VOTE",
+    "SECOND_KEY_REGISTER",
+    "KEY_ROTATE",
+    "MULTISIG_REGISTER",
+    "NAME_REGISTER",
+    "NAME_CLAIM",
+    "SHARE_DECLARE",
+    "VALIDATOR_REGISTER",
+    "VALIDATOR_UPDATE",
+];
+
+/// The draft the builders make from the fields of a record under `under`, or `None` when the SDK
+/// has no builder for its type.
+fn draft_of(fields: &Value, under: &Under) -> Option<IdDraft> {
     if !BUILT.contains(&text(fields, "type_name")) {
         return None;
     }
@@ -72,13 +91,13 @@ fn draft_of(fields: &Value, chain: &IdChain) -> Option<IdDraft> {
         .map(|entry| u8::try_from(entry["member"].as_u64().unwrap()).unwrap())
         .collect();
     let memo = String::from_utf8(bytes(fields, "memo_hex")).unwrap();
-    let builder = IdBuilder::new(
-        chain,
-        FeeSchedule::first_milestone(),
-        address(fields, "sender"),
-        number(fields, "nonce"),
-    )
-    .unwrap()
+    let (sender, nonce) = (address(fields, "sender"), number(fields, "nonce"));
+    let builder = match under {
+        Under::Chain(chain) => {
+            IdBuilder::new(chain, FeeSchedule::first_milestone(), sender, nonce).unwrap()
+        }
+        Under::Ceremony(ceremony) => IdBuilder::for_ceremony(ceremony, sender, nonce).unwrap(),
+    }
     .with_signers(&members)
     .unwrap()
     .with_memo(&memo)
@@ -137,9 +156,81 @@ fn draft_of(fields: &Value, chain: &IdChain) -> Option<IdDraft> {
                 &members,
             )
         }
+        "NAME_REGISTER" => builder.name_register(text(body, "name")),
+        "NAME_CLAIM" => {
+            let Under::Chain(chain) = under else {
+                panic!("a claim is not in the genesis block")
+            };
+            let entries: Vec<AuthorizationEntry> = body["authorization"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| AuthorizationEntry {
+                    member: u8::try_from(entry["member"].as_u64().unwrap()).unwrap(),
+                    signature: AnySignature::from_bytes(
+                        SchemeId::MlDsa65,
+                        &bytes(entry, "signature"),
+                    )
+                    .unwrap(),
+                })
+                .collect();
+            let authorization = NameAuthorization::new(
+                chain,
+                text(body, "name"),
+                address(body, "holder"),
+                sender,
+                number(body, "holder_nonce"),
+                u32::try_from(body["expiry"].as_u64().unwrap()).unwrap(),
+            )
+            .unwrap()
+            .with_entries(&entries)
+            .unwrap();
+            builder.name_claim(&authorization, number(body, "holder_nonce"), 1)
+        }
+        "SHARE_DECLARE" => builder.share_declare(
+            u16::try_from(body["share_basis_points"].as_u64().unwrap()).unwrap(),
+            u8::try_from(body["interval_days"].as_u64().unwrap()).unwrap(),
+            address(body, "payout"),
+        ),
+        "VALIDATOR_REGISTER" => {
+            let keys = body["keys"].as_array().unwrap();
+            builder.validator_register(
+                body["name"].as_str().filter(|name| !name.is_empty()),
+                proven(&keys[0]),
+                proven(&keys[1]),
+            )
+        }
+        "VALIDATOR_UPDATE" => {
+            let slot = match body["role"].as_u64().unwrap() {
+                2 => ValidatorKey::Consensus,
+                _ => ValidatorKey::Node,
+            };
+            builder.validator_update(slot, proven(body))
+        }
         _ => return None,
     };
     Some(draft.unwrap())
+}
+
+/// The genesis transactions of class I03 by the stored transaction: (chain id, ceremony id).
+fn ceremony_contexts() -> std::collections::BTreeMap<String, (u64, [u8; 32])> {
+    records("I03.jsonl")
+        .into_iter()
+        .filter(|record| {
+            record["op"] == "tx_signing_message"
+                && text(record, "note").contains("ceremony id as context")
+        })
+        .map(|record| {
+            let input = &record["input"];
+            (
+                text(input, "t").to_owned(),
+                (
+                    number(input, "chain_id"),
+                    bytes(input, "context").try_into().unwrap(),
+                ),
+            )
+        })
+        .collect()
 }
 
 fn stored_witness(fields: &Value) -> Vec<Witness> {
@@ -162,17 +253,29 @@ fn stored_witness(fields: &Value) -> Vec<Witness> {
 #[test]
 fn i02_the_transactions_the_sdk_builds_are_the_stored_bytes() {
     let chain = id_chain(27668, GENESIS);
+    let ceremonies = ceremony_contexts();
     let mut built = std::collections::BTreeMap::new();
     let (mut at_the_floor, mut off_floor) = (0, Vec::new());
+    let mut in_genesis = 0;
     for record in records("I02.jsonl") {
         if record["op"] != "tx_encode" {
             continue;
         }
         let fields = &record["input"]["fields"];
-        let Some(draft) = draft_of(fields, &chain) else {
+        let output = &record["output"];
+        // A transaction of the genesis block is built under the ceremony its signature names.
+        let ceremony = ceremonies.get(text(output, "t")).map(|(chain_id, id)| {
+            assert_eq!(*chain_id, chain.chain_id());
+            IdCeremony::from_id(&chain, *id)
+        });
+        let under = match &ceremony {
+            Some(ceremony) => Under::Ceremony(ceremony),
+            None => Under::Chain(&chain),
+        };
+        let Some(draft) = draft_of(fields, &under) else {
             continue;
         };
-        let output = &record["output"];
+        in_genesis += usize::from(ceremony.is_some());
         let note = text(&record, "note");
         // The unsigned bytes and the id come from the builder, before anyone signs.
         assert_eq!(text(output, "txid"), draft.id().to_hex(), "{note}");
@@ -216,18 +319,26 @@ fn i02_the_transactions_the_sdk_builds_are_the_stored_bytes() {
             ("BURN", 1),
             ("KEY_ROTATE", 1),
             ("MULTISIG_REGISTER", 1),
+            ("NAME_CLAIM", 1),
+            ("NAME_REGISTER", 2),
             ("SECOND_KEY_REGISTER", 1),
+            ("SHARE_DECLARE", 1),
             ("TRANSFER", 8),
+            ("VALIDATOR_REGISTER", 6),
+            ("VALIDATOR_UPDATE", 2),
             ("VOTE", 2),
         ]
         .map(|(name, count)| (name.to_owned(), count))
         .into_iter()
         .collect()
     );
-    assert_eq!(at_the_floor + off_floor.len(), 14);
+    assert_eq!(at_the_floor + off_floor.len(), 26);
+    // Five validator registrations are transactions of the genesis block: no fee, no floor.
+    assert_eq!(in_genesis, 5);
     // The four transfers of one stored sender, whose fee is the plain number 10125000000000000
-    // (the codec does not judge a fee against the floor).
-    assert_eq!(at_the_floor, 10, "{off_floor:?}");
+    // (the codec does not judge a fee against the floor); the twelve transactions of names,
+    // shares and validators all pay exactly the floor of the first milestone.
+    assert_eq!(at_the_floor, 22, "{off_floor:?}");
     assert!(
         off_floor
             .iter()
@@ -244,7 +355,8 @@ fn i03_the_signing_payload_of_those_transactions() {
             stored.insert(text(&record["output"], "t").to_owned(), record);
         }
     }
-    let mut compared = 0;
+    let ceremonies = ceremony_contexts();
+    let (mut compared, mut in_genesis) = (0, 0);
     for record in records("I03.jsonl") {
         if record["op"] != "tx_signing_message" {
             continue;
@@ -254,10 +366,18 @@ fn i03_the_signing_payload_of_those_transactions() {
             continue;
         };
         let fields = &source["input"]["fields"];
-        // Only transactions signed above height 1 (the context is the genesis hash) and built by
-        // the SDK builders here.
+        // Above height 1 the context is the genesis hash; inside the genesis block it is the
+        // ceremony id.
+        let chain = id_chain(number(input, "chain_id"), GENESIS);
+        let ceremony = ceremonies
+            .get(text(input, "t"))
+            .map(|(_, id)| IdCeremony::from_id(&chain, *id));
         let chain = id_chain(number(input, "chain_id"), text(input, "context"));
-        let Some(draft) = draft_of(fields, &chain) else {
+        let under = match &ceremony {
+            Some(ceremony) => Under::Ceremony(ceremony),
+            None => Under::Chain(&chain),
+        };
+        let Some(draft) = draft_of(fields, &under) else {
             continue;
         };
         assert_eq!(text(&record["output"], "txid"), draft.id().to_hex());
@@ -268,10 +388,105 @@ fn i03_the_signing_payload_of_those_transactions() {
             text(&record, "note")
         );
         compared += 1;
+        in_genesis += usize::from(ceremony.is_some());
     }
     // Three transfers, the transfer of an account with a second key, the burn of two members,
-    // the key operations and the two votes; the rest of the stored messages are genesis ones.
-    assert_eq!(compared, 10);
+    // the key operations and the two votes, the name claim, the share declaration, the name
+    // registrations, the validator registration and the two validator updates, and the five
+    // validator registrations of the genesis block (the genesis issuances are not built here).
+    assert_eq!((compared, in_genesis), (10 + 7 + 5, 5));
+}
+
+#[test]
+fn i03_the_name_transfer_message_of_an_authorization() {
+    let mut compared = 0;
+    for record in records("I03.jsonl") {
+        if record["op"] != "name_transfer_signing_message" {
+            continue;
+        }
+        let input = &record["input"];
+        let chain = id_chain(number(input, "chain_id"), text(input, "context"));
+        let authorization = NameAuthorization::new(
+            &chain,
+            text(input, "name"),
+            address(input, "holder"),
+            address(input, "recipient"),
+            number(input, "holder_nonce"),
+            u32::try_from(input["expiry"].as_u64().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            text(&record["output"], "message"),
+            hex::encode(authorization.message()),
+            "{}",
+            text(&record, "note")
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 4);
+}
+
+#[test]
+fn i07_the_name_syntax_of_every_record() {
+    let rules = NameRules::first().unwrap();
+    let (mut accepted, mut refused) = (0, 0);
+    for record in records("I07.jsonl") {
+        if record["op"] != "name_syntax" {
+            continue;
+        }
+        // A name of bytes that are not text is not a name; the others are asked about.
+        let syntax = match record["input"]["text"].as_str() {
+            None => Err("bad_name"),
+            Some(name) => match rules.check(name) {
+                Ok(()) => Ok(()),
+                Err(Error::Name(refusal)) => Err(refusal.code()),
+                Err(other) => panic!("{other:?}"),
+            },
+        };
+        let name = text(&record["input"], "name");
+        match record["output"].get("refusal") {
+            Some(code) => {
+                assert_eq!(syntax, Err(code.as_str().unwrap()), "{name:?}");
+                refused += 1;
+            }
+            None => {
+                assert_ne!(syntax, Err("bad_name"), "{name:?}");
+                accepted += 1;
+            }
+        }
+    }
+    assert_eq!((accepted, refused), (36, 42));
+}
+
+#[test]
+fn i10_the_ceremony_id_of_every_record() {
+    let (mut made, mut refused) = (0, 0);
+    for record in records("I10.jsonl") {
+        if record["op"] != "ceremony_id" {
+            continue;
+        }
+        let input = &record["input"];
+        let nonce: [u8; 32] = bytes(input, "nonce").try_into().unwrap();
+        let made_id = IdCeremony::derive(
+            number(input, "chain_id"),
+            Hrp::Tice,
+            text(input, "network_name"),
+            u32::try_from(input["epoch"].as_u64().unwrap()).unwrap(),
+            &nonce,
+        );
+        match (made_id, record["output"].get("refusal")) {
+            (Ok(ceremony), None) => {
+                assert_eq!(ceremony.id_hex(), text(&record["output"], "ceremony_id"));
+                made += 1;
+            }
+            (Err(_), Some(code)) => {
+                assert_eq!(code, "bad_length");
+                refused += 1;
+            }
+            (made, stored) => panic!("{made:?} against {stored:?}"),
+        }
+    }
+    assert_eq!((made, refused), (13, 2));
 }
 
 #[test]

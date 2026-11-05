@@ -33,7 +33,9 @@ const COPIED: &[(&str, usize)] = &[
     ("I01", 136),
     ("I02", 108),
     ("I03", 132),
+    ("I07", 110),
     ("I09", 80),
+    ("I10", 48),
     ("I14", 69),
 ];
 
@@ -155,8 +157,8 @@ fn the_copy_is_listed_in_the_directory_manifest() {
             checked += 1;
         }
     }
-    // The manifest, the README, five class files, and the phrase and seeds of the fixture.
-    assert_eq!(checked, 9);
+    // The manifest, the README, seven class files, and the phrase and seeds of the fixture.
+    assert_eq!(checked, 11);
 }
 
 fn hrp_of(prefix: &str) -> Hrp {

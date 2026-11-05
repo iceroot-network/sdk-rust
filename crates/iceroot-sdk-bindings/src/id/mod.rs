@@ -23,6 +23,7 @@
 //! | [`keys`] | [`keys::IdKey`]: the account at a path of a recovery phrase, or a key of a seed |
 //! | [`chain`] | [`chain::IdChainHandle`] (the profile's pinned chain), [`chain::Ceremony`], [`chain::FeeScheduleHandle`], addresses, ROOT amounts and the name rules |
 //! | [`build`] | [`build::Builder`], [`build::Draft`], [`build::Signed`] and [`build::Authorization`] |
+//! | [`signin`] | message signatures and the sign-in message, version 2: [`signin::build_sign_in`], [`signin::parse_sign_in`], [`signin::verify_sign_in`], [`signin::verify_message`], and `IdKey::sign_message` and `IdKey::sign_sign_in` |
 //! | [`api`] | [`api::Session`] and [`api::PreparedCall`]: the v2 requests and their decoders |
 //!
 //! The codes of the errors are in [`error`].
@@ -32,6 +33,7 @@ pub mod build;
 pub mod chain;
 pub mod error;
 pub mod keys;
+pub mod signin;
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;

@@ -400,4 +400,10 @@ fn a_key_opened_from_a_keystore_is_gone_once_released() {
         json!({"op":"idSignMessage","key":handle,"chain":chain,"message":hex::encode("hello")}),
     );
     assert_eq!(signed["error"]["code"], "KeyReleased", "{signed}");
+    // A second release of the same handle answers null as well, and takes nothing.
+    let again = call(&mut session, json!({"op":"idKeyRelease","key":handle}));
+    assert!(
+        again["error"].is_null() && again["result"].is_null(),
+        "{again}"
+    );
 }

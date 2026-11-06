@@ -41,3 +41,8 @@ iceroot-vote.workspace = true
 iceroot-sdk-id.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "time"] }
+
+# The node API client's HTTP transport is behind the `http` feature.
+[[example]]
+name = "validators"
+required-features = ["http"]

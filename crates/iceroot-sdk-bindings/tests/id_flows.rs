@@ -975,14 +975,14 @@ fn a_keystore_opens_to_the_key_of_its_phrase_and_wipes_what_it_is_given() {
 fn a_keystore_that_is_not_opened_gives_no_key_and_wipes_what_it_is_given() {
     let profile = the_profile();
     let stored = stored_phrase("throwaway password");
-    let attempt = |password: &[u8], ceiling: Option<u32>| {
+    let attempt = |password: &[u8], account: u32, ceiling: Option<u32>| {
         let mut password = password.to_vec();
         let mut passphrase = b"a passphrase".to_vec();
         let result = IdKey::from_keystore(
             &profile,
             &stored,
             &mut password,
-            0,
+            account,
             0,
             &mut passphrase,
             ceiling,
@@ -991,10 +991,16 @@ fn a_keystore_that_is_not_opened_gives_no_key_and_wipes_what_it_is_given() {
         assert!(passphrase.iter().all(|byte| *byte == 0));
         result.map(|_| ()).unwrap_err().code().to_owned()
     };
-    assert_eq!(attempt(b"wrong password", None), "WrongPasswordOrCorrupt");
+    assert_eq!(
+        attempt(b"wrong password", 0, None),
+        "WrongPasswordOrCorrupt"
+    );
+    // An account that cannot be derived is refused before the keystore is opened: the wrong
+    // password is not what the refusal names.
+    assert_eq!(attempt(b"wrong password", u32::MAX, None), "InvalidPath");
     // A ceiling under the memory the keystore asks for refuses it before the derivation.
     assert_eq!(
-        attempt(b"throwaway password", Some(20_480)),
+        attempt(b"throwaway password", 0, Some(20_480)),
         "ParamsOutOfRange"
     );
 }

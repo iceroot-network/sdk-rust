@@ -292,11 +292,17 @@ fn a_keystore_opens_to_the_chain_key_of_its_phrase_and_the_answer_holds_no_secre
         }
         // The answer is the handle and public data: not the phrase, its entropy or the password.
         let text = opened.to_string();
+        let entropy = hex::encode(
+            iceroot_sdk::phrase::Mnemonic::parse(PHRASE)
+                .unwrap()
+                .entropy(),
+        );
         for secret in [
             PHRASE,
             PASSWORD,
             &hex::encode(PHRASE),
             &hex::encode(PASSWORD),
+            &entropy,
         ] {
             assert!(!text.contains(secret), "{text}");
         }
@@ -324,6 +330,13 @@ fn a_keystore_that_is_not_opened_leaves_no_handle() {
     // A ceiling under the memory the keystore asks for refuses it before any derivation.
     let low = from_keystore(&mut session, &stored, json!({"maxMemoryKib":20480}));
     assert_eq!(low["error"]["code"], "ParamsOutOfRange", "{low}");
+    // An account that cannot be derived is refused before the keystore is opened.
+    let path = from_keystore(
+        &mut session,
+        &stored,
+        json!({"account":4_294_967_295u32,"password":hex::encode("wrong password")}),
+    );
+    assert_eq!(path["error"]["code"], "InvalidPath", "{path}");
     // The address prefix and the other arguments are checked first.
     let prefix = from_keystore(&mut session, &stored, json!({"hrp":"nope"}));
     assert_eq!(prefix["error"]["code"], "InvalidArgument", "{prefix}");

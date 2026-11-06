@@ -1,6 +1,7 @@
 //! Keys whose secrets the binding holds.
 
 use iceroot_sdk::Profile;
+use iceroot_sdk::derivation::DerivationPath;
 use iceroot_sdk::keys::AccountOptions;
 use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk::profile::Hrp;
@@ -82,16 +83,17 @@ impl IdKey {
     }
 
     /// The account at `account` and `index` of the recovery phrase the keystore `keystore` holds,
-    /// opened with `password` and made with the optional BIP39 `passphrase`, at the path
+    /// opened with `password` and made with the BIP39 `passphrase` (empty for none), at the path
     /// [`IdKey::from_phrase`] gives. The phrase and its entropy are made and dropped inside this
     /// call, in memory that is wiped when it is dropped; the caller receives the key and never
     /// the phrase. `max_memory_kib` lowers the memory the keystore may ask for, as
     /// [`keystore_decrypt`] takes it.
     ///
-    /// Both secret slices are overwritten with zeros whatever the outcome. A keystore that holds
-    /// no phrase (a payload kind this release does not open) is `UnsupportedPayload`, a wrong
-    /// password or a keystore changed after it was written is `WrongPasswordOrCorrupt`, and no key
-    /// is made in either case.
+    /// Both secret slices are overwritten with zeros whatever the outcome, and an account and index
+    /// that cannot be derived are refused before the keystore is opened, which costs a key
+    /// derivation. A keystore that holds no phrase (a payload kind this release does not open) is
+    /// `UnsupportedPayload`, a wrong password or a keystore changed after it was written is
+    /// `WrongPasswordOrCorrupt`, and no key is made in either case.
     pub fn from_keystore(
         profile: &Profile,
         keystore: &[u8],
@@ -101,20 +103,19 @@ impl IdKey {
         passphrase: &mut [u8],
         max_memory_kib: Option<u32>,
     ) -> Result<IdKey> {
-        let text = core::str::from_utf8(passphrase)
-            .map(|text| Zeroizing::new(text.to_owned()))
-            .map_err(|_| BindingError::argument("the passphrase is not UTF-8"));
+        let result = (|| {
+            DerivationPath::new(profile.coin_type(), account, index)?;
+            let passphrase = core::str::from_utf8(passphrase)
+                .map(|text| Zeroizing::new(text.to_owned()))
+                .map_err(|_| BindingError::argument("the passphrase is not UTF-8"))?;
+            let mnemonic = keystore_decrypt(keystore, password, max_memory_kib)?;
+            IdKey::from_mnemonic(profile, &mnemonic, account, index, &passphrase)
+        })();
+        // Whichever step refused, and whether or not the keystore opened (it wipes the password
+        // itself), neither secret outlives the call.
+        password.zeroize();
         passphrase.zeroize();
-        match text {
-            Ok(passphrase) => {
-                let mnemonic = keystore_decrypt(keystore, password, max_memory_kib)?;
-                IdKey::from_mnemonic(profile, &mnemonic, account, index, &passphrase)
-            }
-            Err(error) => {
-                password.zeroize();
-                Err(error)
-            }
-        }
+        result
     }
 
     fn from_bytes(

@@ -199,12 +199,16 @@ fn holds_piece(bytes: &[u8], source: &dyn Source) -> bool {
         .into_iter()
         .any(|(form, piece)| {
             (0..form.len(source)).step_by(piece).any(|start| {
+                // The piece's first byte is looked for first, so that a long block (the memory of a
+                // key derivation) is read once per piece and not compared byte by byte.
+                let first = form.byte(source, start);
                 start + piece <= form.len(source)
                     && bytes.windows(piece).any(|window| {
-                        window
-                            .iter()
-                            .enumerate()
-                            .all(|(at, byte)| *byte == form.byte(source, start + at))
+                        window.first() == Some(&first)
+                            && window
+                                .iter()
+                                .enumerate()
+                                .all(|(at, byte)| *byte == form.byte(source, start + at))
                     })
             })
         })
@@ -408,6 +412,12 @@ thread_local! {
 /// Sends one request as the Go package does and returns the answer, then clears the buffers and
 /// wipes the stack.
 fn call(parts: &[Part]) -> Value {
+    call_looking(parts, &|| ())
+}
+
+/// As [`call`], running `look` once the request is in the input buffer and before the module reads
+/// it (the call wipes the buffer when it ends): it shows what the search can find.
+fn call_looking(parts: &[Part], look: &dyn Fn()) -> Value {
     let frame = 0u8;
     CALLER.set(std::hint::black_box(&frame) as *const u8 as usize);
     let length: usize = parts
@@ -440,6 +450,7 @@ fn call(parts: &[Part]) -> Value {
                 }
             }
         }
+        look();
         let result = sdk_call();
         let (pointer, size) = ((result >> 32) as usize, (result & 0xffff_ffff) as usize);
         assert!(size > 0, "no answer");
@@ -870,19 +881,32 @@ fn keystore_of_the_phrase() -> String {
 }
 
 /// Opens the keystore to the account at index 1 with the BIP39 passphrase, as `idKeyKeystore`
-/// takes the secrets: the password and the passphrase as hex.
+/// takes the secrets: the password and the passphrase as hex. Before the module reads the
+/// request it looks for both in the input buffer, which shows that the search can see them.
 fn keystore_account(stored: &str, password: &dyn Source) -> Value {
     let passphrase = Masked(&PASSPHRASE);
     let head = format!(
         r#"{{"op":"idKeyKeystore",{PROFILE},"hrp":"tice","account":0,"index":1,"keystore":"{stored}","password":""#
     );
-    call(&[
-        Part::Text(&head),
-        Part::Secret(password, Form::Hex),
-        Part::Text(r#"","passphraseHex":""#),
-        Part::Secret(&passphrase, Form::Hex),
-        Part::Text(r#""}"#),
-    ])
+    call_looking(
+        &[
+            Part::Text(&head),
+            Part::Secret(password, Form::Hex),
+            Part::Text(r#"","passphraseHex":""#),
+            Part::Secret(&passphrase, Form::Hex),
+            Part::Text(r#""}"#),
+        ],
+        &|| {
+            assert!(
+                !find(password, Form::Hex).is_empty(),
+                "the password was not found in the request"
+            );
+            assert!(
+                !find(&passphrase, Form::Hex).is_empty(),
+                "the passphrase was not found in the request"
+            );
+        },
+    )
 }
 
 #[test]
@@ -927,6 +951,8 @@ fn an_account_opened_from_a_keystore_leaves_no_copy_of_the_phrase_its_entropy_or
     assert!(freed.is_empty(), "{freed}");
 }
 
+/// A password that does not open the keystore ends the call before the phrase, its entropy or any
+/// step of the derivation is made, so what can be left behind is the password and the passphrase.
 #[test]
 fn a_keystore_opened_with_another_password_leaves_no_copy_of_it_and_no_key() {
     let stored = keystore_of_the_phrase();
@@ -938,9 +964,15 @@ fn a_keystore_opened_with_another_password_leaves_no_copy_of_it_and_no_key() {
         refused["error"]["code"], "WrongPasswordOrCorrupt",
         "{refused}"
     );
-    for (name, secret) in SECRETS.iter().chain(KEYSTORE_SECRETS.iter()) {
+    for (name, secret) in [
+        ("other password", &KEYSTORE_SECRETS[2].1),
+        ("passphrase", &SECRETS[1].1),
+    ] {
         let left = copies(secret);
-        assert!(left.is_empty(), "{name} remains after the refusal: {left}");
+        assert!(
+            left.is_empty(),
+            "the {name} remains after the refusal: {left}"
+        );
     }
     let freed = unwatch();
     assert!(freed.is_empty(), "{freed}");
@@ -956,6 +988,20 @@ fn opening_a_keystore_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
     paint_stack();
     let key = handle(&keystore_account(&stored, &Masked(&KEYSTORE_PASSWORD)));
     release(key);
+    let residue = stack_residue(&artifacts);
+    assert!(residue.is_empty(), "{residue}");
+}
+
+#[test]
+fn a_keystore_that_is_not_opened_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
+    let artifacts = wipe_artifacts();
+    let stored = keystore_of_the_phrase();
+    paint_stack();
+    let refused = keystore_account(&stored, &Masked(&OTHER_PASSWORD));
+    assert_eq!(
+        refused["error"]["code"], "WrongPasswordOrCorrupt",
+        "{refused}"
+    );
     let residue = stack_residue(&artifacts);
     assert!(residue.is_empty(), "{residue}");
 }

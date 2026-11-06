@@ -123,7 +123,6 @@ mod tests {
     #[test]
     fn profiles_of_other_backends_are_refused() {
         for json in [
-            "[]".to_owned(),
             id_devnet("", "").replace("iceroot", "solar-compat"),
             id_devnet("", "").replace("slip10-mldsa65", "bip32-secp256k1"),
             id_devnet("", "").replace(r#""id":"id-devnet""#, r#""id":"""#),

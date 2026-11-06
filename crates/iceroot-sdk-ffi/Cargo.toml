@@ -24,7 +24,7 @@ indexing_slicing = "deny"
 
 [features]
 default = []
-test-seams = ["iceroot-sdk-bindings/fixed-aux", "iceroot-sdk-bindings/keystore-testing"]
+test-seams = ["iceroot-sdk-bindings/keystore-testing"]
 
 [dependencies]
 iceroot-sdk.workspace = true

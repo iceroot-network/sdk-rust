@@ -38,8 +38,15 @@ fn optional_number(v: &Value, name: &str) -> Result<Option<u32>> {
 pub(crate) fn bytes(v: &Value, name: &str) -> Result<Vec<u8>> {
     hex::decode(text(v, name)?).map_err(|_| BindingError::argument(format!("{name} must be hex")))
 }
+/// The bytes of a hex argument that is a secret: decoded into a buffer made at its final size, so
+/// that no growing vector leaves a shorter copy behind, and wiped when it is dropped, whatever the
+/// outcome.
 pub(crate) fn secret_bytes(v: &Value, name: &str) -> Result<Zeroizing<Vec<u8>>> {
-    bytes(v, name).map(Zeroizing::new)
+    let hex_text = text(v, name)?;
+    let mut out = Zeroizing::new(vec![0u8; hex_text.len() / 2]);
+    hex::decode_to_slice(hex_text, out.as_mut_slice())
+        .map_err(|_| BindingError::argument(format!("{name} must be hex")))?;
+    Ok(out)
 }
 pub(crate) fn raw(v: &Value, name: &str) -> Result<String> {
     Ok(field(v, name)?.to_string())

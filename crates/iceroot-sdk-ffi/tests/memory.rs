@@ -1,0 +1,491 @@
+//! No copy of an account's secret is left in the module's linear memory once its key is released.
+//!
+//! The host (Go, under WebAssembly) calls the module through the four exports of the ABI, and the
+//! module's stack and heap are the same linear memory the host can read. This test is a host: it
+//! drives the exports as the Go package does (allocate, write the request, call, clear, wipe the
+//! stack) and then searches all of the memory for the secrets it sent. A secret is searched for in
+//! its raw bytes and in the hex text it crosses the boundary in. It is never held whole in the
+//! test: every secret is stored masked and compared byte by byte, so a match is a copy the module
+//! made. Each case first finds the secret while its key is live, which shows the search can see it.
+//!
+//! The test is for the WebAssembly target only: natively the stack is not in the memory searched.
+//! It is built and run by the vector-runner harness of the Go package.
+#![cfg(target_arch = "wasm32")]
+#![allow(
+    unsafe_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::cell::Cell;
+
+use iceroot_sdk_ffi as _;
+use serde_json::Value;
+
+unsafe extern "C" {
+    fn sdk_alloc(len: u32) -> u32;
+    fn sdk_call() -> u64;
+    fn sdk_clear();
+    fn sdk_wipe_stack();
+}
+
+const MASK: [u8; 64] = [
+    41, 114, 187, 4, 77, 150, 223, 40, 113, 186, 3, 76, 149, 222, 39, 112, 185, 2, 75, 148, 221,
+    38, 111, 184, 1, 74, 147, 220, 37, 110, 183, 0, 73, 146, 219, 36, 109, 182, 255, 72, 145, 218,
+    35, 108, 181, 254, 71, 144, 217, 34, 107, 180, 253, 70, 143, 216, 33, 106, 179, 252, 69, 142,
+    215, 32,
+];
+/// The recovery phrase.
+const PHRASE: [u8; 151] = [
+    74, 30, 222, 101, 35, 182, 177, 65, 18, 223, 35, 35, 226, 176, 7, 21, 203, 109, 56, 253, 178,
+    72, 79, 223, 96, 39, 246, 252, 77, 11, 219, 108, 38, 178, 185, 65, 12, 213, 151, 104, 226, 179,
+    71, 9, 149, 147, 38, 226, 187, 78, 14, 148, 143, 35, 252, 187, 84, 15, 147, 159, 44, 248, 190,
+    76, 9, 19, 210, 118, 61, 249, 173, 92, 81, 201, 108, 34, 242, 254, 79, 17, 215, 102, 107, 241,
+    176, 68, 0, 220, 120, 106, 240, 176, 68, 23, 151, 110, 44, 231, 175, 86, 12, 218, 223, 36, 244,
+    179, 80, 25, 199, 155, 103, 226, 182, 79, 10, 218, 158, 35, 175, 177, 76, 26, 193, 147, 51,
+    235, 247, 73, 71, 17, 212, 105, 40, 182, 184, 77, 31, 200, 102, 108, 226, 177, 85, 27, 153, 97,
+    57, 251, 168, 69, 7,
+];
+/// The BIP39 passphrase.
+const PASSPHRASE: [u8; 22] = [
+    68, 23, 214, 107, 63, 239, 255, 91, 18, 219, 109, 108, 229, 191, 84, 3, 201, 106, 57, 245, 174,
+    67,
+];
+/// The BIP39 seed.
+const SEED64: [u8; 64] = [
+    112, 32, 82, 174, 19, 105, 188, 249, 110, 22, 20, 247, 184, 247, 160, 120, 191, 76, 211, 29,
+    134, 241, 56, 103, 1, 211, 186, 6, 150, 81, 11, 230, 46, 145, 159, 107, 8, 202, 194, 246, 96,
+    144, 214, 109, 17, 15, 92, 249, 153, 64, 61, 170, 194, 28, 199, 103, 82, 101, 159, 15, 245,
+    107, 166, 44,
+];
+/// The key of the node after master.
+const NODE0_KEY: [u8; 32] = [
+    209, 155, 243, 127, 255, 55, 141, 131, 183, 62, 229, 97, 237, 119, 178, 229, 69, 105, 36, 182,
+    110, 76, 134, 197, 181, 203, 162, 141, 203, 37, 84, 215,
+];
+/// The chain code of the node after master.
+const NODE0_CHAIN_CODE: [u8; 32] = [
+    37, 45, 9, 89, 161, 163, 141, 131, 253, 108, 126, 207, 111, 7, 214, 230, 64, 157, 33, 176, 32,
+    8, 40, 111, 208, 141, 43, 50, 129, 54, 14, 197,
+];
+/// The key of the node after 44'.
+const NODE1_KEY: [u8; 32] = [
+    182, 249, 67, 246, 59, 97, 209, 3, 195, 112, 104, 254, 173, 92, 190, 255, 164, 188, 110, 62,
+    206, 93, 147, 88, 207, 15, 4, 44, 97, 56, 75, 16,
+];
+/// The chain code of the node after 44'.
+const NODE1_CHAIN_CODE: [u8; 32] = [
+    114, 151, 249, 43, 23, 243, 93, 25, 246, 174, 102, 41, 51, 185, 198, 216, 184, 236, 57, 255,
+    74, 211, 96, 79, 10, 197, 45, 156, 176, 170, 47, 50,
+];
+/// The key of the node after 1'.
+const NODE2_KEY: [u8; 32] = [
+    205, 190, 32, 143, 4, 242, 22, 171, 232, 46, 130, 1, 112, 9, 200, 98, 117, 251, 79, 251, 234,
+    185, 201, 187, 238, 177, 115, 68, 130, 16, 180, 254,
+];
+/// The chain code of the node after 1'.
+const NODE2_CHAIN_CODE: [u8; 32] = [
+    48, 35, 154, 114, 141, 212, 29, 244, 119, 28, 243, 250, 44, 208, 148, 6, 231, 230, 223, 197,
+    222, 55, 3, 110, 9, 189, 125, 251, 179, 201, 173, 32,
+];
+/// The key of the node after 0'.
+const NODE3_KEY: [u8; 32] = [
+    43, 64, 46, 113, 12, 97, 165, 98, 24, 203, 118, 217, 173, 225, 116, 230, 155, 198, 85, 140, 60,
+    252, 30, 183, 161, 49, 22, 144, 168, 109, 210, 109,
+];
+/// The chain code of the node after 0'.
+const NODE3_CHAIN_CODE: [u8; 32] = [
+    247, 59, 110, 173, 5, 24, 11, 253, 179, 178, 202, 59, 131, 16, 64, 53, 159, 255, 115, 80, 16,
+    206, 189, 13, 23, 187, 105, 240, 161, 154, 74, 11,
+];
+/// The key of the node after 0'.
+const NODE4_KEY: [u8; 32] = [
+    110, 199, 41, 121, 9, 214, 247, 121, 89, 202, 121, 109, 151, 177, 227, 27, 214, 13, 97, 125,
+    173, 1, 111, 132, 204, 111, 4, 207, 111, 168, 105, 36,
+];
+/// The chain code of the node after 0'.
+const NODE4_CHAIN_CODE: [u8; 32] = [
+    169, 248, 183, 135, 45, 208, 61, 219, 184, 224, 70, 113, 73, 162, 169, 12, 188, 255, 27, 76, 0,
+    197, 73, 238, 70, 232, 101, 249, 97, 31, 7, 181,
+];
+/// The key of the node after 1' (the account seed).
+const NODE5_KEY: [u8; 32] = [
+    212, 40, 47, 142, 56, 67, 104, 172, 142, 95, 203, 141, 53, 136, 211, 144, 159, 191, 149, 179,
+    77, 1, 110, 184, 199, 84, 1, 140, 20, 145, 5, 192,
+];
+/// The chain code of the node after 1'.
+const NODE5_CHAIN_CODE: [u8; 32] = [
+    192, 99, 73, 209, 116, 142, 239, 226, 29, 64, 4, 40, 27, 37, 178, 77, 68, 12, 224, 231, 230,
+    67, 41, 177, 122, 77, 96, 31, 51, 198, 222, 235,
+];
+
+/// Bytes that are never held whole: a masked constant or a formula.
+trait Source {
+    fn len(&self) -> usize;
+    fn byte(&self, at: usize) -> u8;
+}
+
+struct Masked(&'static [u8]);
+
+impl Source for Masked {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn byte(&self, at: usize) -> u8 {
+        self.0[at] ^ MASK[at % MASK.len()]
+    }
+}
+
+/// The 32-byte seed number `n`: no run of equal bytes, and different for every `n`.
+struct Generated(usize);
+
+impl Source for Generated {
+    fn len(&self) -> usize {
+        32
+    }
+    fn byte(&self, at: usize) -> u8 {
+        let n = self.0 * 131 + at * 29 + 7;
+        (n * 197 % 251) as u8 ^ (at as u8).wrapping_mul(53)
+    }
+}
+
+/// How a secret is written into, or looked for in, memory.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Raw,
+    Hex,
+}
+
+const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+impl Form {
+    fn len(self, source: &dyn Source) -> usize {
+        match self {
+            Form::Raw => source.len(),
+            Form::Hex => 2 * source.len(),
+        }
+    }
+    fn byte(self, source: &dyn Source, at: usize) -> u8 {
+        match self {
+            Form::Raw => source.byte(at),
+            Form::Hex => {
+                let byte = source.byte(at / 2);
+                DIGITS[usize::from(if at.is_multiple_of(2) {
+                    byte >> 4
+                } else {
+                    byte & 15
+                })]
+            }
+        }
+    }
+}
+
+enum Part<'a> {
+    Text(&'a str),
+    Secret(&'a dyn Source, Form),
+}
+
+fn read(address: usize) -> u8 {
+    // SAFETY: the address is inside the linear memory, which is always readable.
+    unsafe { core::ptr::read_volatile(address as *const u8) }
+}
+
+fn memory_len() -> usize {
+    core::arch::wasm32::memory_size::<0>() * 65536
+}
+
+/// Where in memory the secret is, as bytes below the frame of the calling test (a negative number
+/// is above it).
+fn find(source: &dyn Source, form: Form) -> Vec<i64> {
+    let marker = 0u8;
+    let here = std::hint::black_box(&marker) as *const u8 as usize as i64;
+    let wanted = form.len(source);
+    let first = form.byte(source, 0);
+    let mut found = Vec::new();
+    // Address 0 is the null pointer of Rust and is never an object.
+    for address in 1..memory_len().saturating_sub(wanted) {
+        if read(address) == first
+            && (1..wanted).all(|at| read(address + at) == form.byte(source, at))
+        {
+            found.push(here - address as i64);
+        }
+    }
+    found
+}
+
+thread_local! {
+    /// An address in the frame of the last [`call`]: `sdk_wipe_stack` clears the stack below it.
+    static CALLER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Sends one request as the Go package does and returns the answer, then clears the buffers and
+/// wipes the stack.
+fn call(parts: &[Part]) -> Value {
+    let frame = 0u8;
+    CALLER.set(std::hint::black_box(&frame) as *const u8 as usize);
+    let length: usize = parts
+        .iter()
+        .map(|part| match part {
+            Part::Text(text) => text.len(),
+            Part::Secret(source, form) => form.len(*source),
+        })
+        .sum();
+    let answer = unsafe {
+        let buffer = sdk_alloc(length as u32) as usize;
+        assert_ne!(buffer, 0, "no input buffer");
+        let mut at = 0;
+        for part in parts {
+            match part {
+                Part::Text(text) => {
+                    for byte in text.bytes() {
+                        core::ptr::write_volatile((buffer + at) as *mut u8, byte);
+                        at += 1;
+                    }
+                }
+                Part::Secret(source, form) => {
+                    for index in 0..form.len(*source) {
+                        core::ptr::write_volatile(
+                            (buffer + at) as *mut u8,
+                            form.byte(*source, index),
+                        );
+                        at += 1;
+                    }
+                }
+            }
+        }
+        let result = sdk_call();
+        let (pointer, size) = ((result >> 32) as usize, (result & 0xffff_ffff) as usize);
+        assert!(size > 0, "no answer");
+        let answer = core::slice::from_raw_parts(pointer as *const u8, size).to_vec();
+        sdk_clear();
+        sdk_wipe_stack();
+        answer
+    };
+    serde_json::from_slice(&answer).unwrap()
+}
+
+fn handle(answer: &Value) -> u64 {
+    answer["result"]["handle"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no handle: {answer}"))
+}
+
+fn release(handle: u64) {
+    let request = format!(r#"{{"op":"idKeyRelease","key":{handle}}}"#);
+    let answer = call(&[Part::Text(&request)]);
+    assert!(answer["result"].is_null(), "{answer}");
+}
+
+fn from_seed(seed: &dyn Source) -> u64 {
+    handle(&call(&[
+        Part::Text(r#"{"op":"idKeySeed","hrp":"tice","seed":""#),
+        Part::Secret(seed, Form::Hex),
+        Part::Text(r#""}"#),
+    ]))
+}
+
+/// The copies of a seed in either form, as a message.
+fn copies(seed: &dyn Source) -> String {
+    format!(
+        "raw {:?}, hex {:?}",
+        find(seed, Form::Raw),
+        find(seed, Form::Hex)
+    )
+}
+
+#[test]
+fn a_released_account_seed_leaves_no_copy_in_memory() {
+    let seed = Generated(0);
+    let key = from_seed(&seed);
+    // The live key holds the seed: the search can see it.
+    assert!(
+        !find(&seed, Form::Raw).is_empty(),
+        "the live key's seed was not found"
+    );
+    assert!(
+        find(&seed, Form::Hex).is_empty(),
+        "the request's hex: {}",
+        copies(&seed)
+    );
+    release(key);
+    assert!(
+        find(&seed, Form::Raw).is_empty() && find(&seed, Form::Hex).is_empty(),
+        "seed after the key is released: {}",
+        copies(&seed)
+    );
+}
+
+#[test]
+fn thirty_two_released_account_seeds_leave_no_copy_in_memory() {
+    let seeds: Vec<Generated> = (1..=32).map(Generated).collect();
+    let keys: Vec<u64> = seeds.iter().map(|seed| from_seed(seed)).collect();
+    for seed in &seeds {
+        assert!(
+            !find(seed, Form::Raw).is_empty(),
+            "a live key's seed was not found"
+        );
+    }
+    for key in keys.iter().rev() {
+        release(*key);
+    }
+    // Later calls, as the host makes them, reuse the memory the keys held.
+    let phrase = call(&[Part::Text(r#"{"op":"phraseGenerate"}"#)]);
+    assert!(phrase["result"].is_string(), "{phrase}");
+    for (number, seed) in seeds.iter().enumerate() {
+        assert!(
+            find(seed, Form::Raw).is_empty() && find(seed, Form::Hex).is_empty(),
+            "seed {} after its key is released: {}",
+            number + 1,
+            copies(seed)
+        );
+    }
+}
+
+/// What the derivation from a phrase handles on the way to the account's seed, and the seed.
+fn derivation() -> Vec<(&'static str, Masked)> {
+    vec![
+        ("phrase", Masked(&PHRASE)),
+        ("passphrase", Masked(&PASSPHRASE)),
+        ("bip39 seed", Masked(&SEED64)),
+        ("master key", Masked(&NODE0_KEY)),
+        ("master chain code", Masked(&NODE0_CHAIN_CODE)),
+        ("purpose key", Masked(&NODE1_KEY)),
+        ("purpose chain code", Masked(&NODE1_CHAIN_CODE)),
+        ("coin key", Masked(&NODE2_KEY)),
+        ("coin chain code", Masked(&NODE2_CHAIN_CODE)),
+        ("account level key", Masked(&NODE3_KEY)),
+        ("account level chain code", Masked(&NODE3_CHAIN_CODE)),
+        ("change level key", Masked(&NODE4_KEY)),
+        ("change level chain code", Masked(&NODE4_CHAIN_CODE)),
+        ("account chain code", Masked(&NODE5_CHAIN_CODE)),
+    ]
+}
+
+fn phrase_account(bytes_form: bool) -> u64 {
+    let (phrase, passphrase) = (Masked(&PHRASE), Masked(&PASSPHRASE));
+    let profile = r#""profile":{"id":"id-devnet","backend":"iceroot","api":{"relays":[]},"chain":{},"keyScheme":"slip10-mldsa65","coinType":1},"hrp":"tice","account":0,"index":1"#;
+    let head = format!(r#"{{"op":"idKeyPhrase",{profile},"#);
+    let mut parts = vec![Part::Text(&head)];
+    if bytes_form {
+        parts.push(Part::Text(r#""phraseHex":""#));
+        parts.push(Part::Secret(&phrase, Form::Hex));
+    } else {
+        parts.push(Part::Text(r#""phrase":""#));
+        parts.push(Part::Secret(&phrase, Form::Raw));
+    }
+    parts.push(Part::Text(r#"","passphrase":""#));
+    parts.push(Part::Secret(&passphrase, Form::Raw));
+    parts.push(Part::Text(r#""}"#));
+    handle(&call(&parts))
+}
+
+fn account_made_from_a_phrase_leaves_no_copy(bytes_form: bool) {
+    let seed = Masked(&NODE5_KEY);
+    let key = phrase_account(bytes_form);
+    // The live key holds its seed and none of what the derivation went through.
+    assert!(
+        !find(&seed, Form::Raw).is_empty(),
+        "the live key's seed was not found"
+    );
+    for (name, secret) in derivation() {
+        for form in [Form::Raw, Form::Hex] {
+            let at = find(&secret, form);
+            assert!(
+                at.is_empty(),
+                "{name} remains while the key is live: {at:?}"
+            );
+        }
+    }
+    release(key);
+    assert!(
+        find(&seed, Form::Raw).is_empty() && find(&seed, Form::Hex).is_empty(),
+        "the account seed after the key is released: {}",
+        copies(&seed)
+    );
+}
+
+#[test]
+fn an_account_made_from_phrase_bytes_leaves_no_copy_of_the_derivation() {
+    account_made_from_a_phrase_leaves_no_copy(true);
+}
+
+#[test]
+fn an_account_made_from_phrase_text_leaves_no_copy_of_the_derivation() {
+    account_made_from_a_phrase_leaves_no_copy(false);
+}
+
+/// What `sdk_wipe_stack` overwrites below the caller: the frame of that function.
+const WIPED: usize = 64 * 1024;
+/// Room for the frame of the caller itself, which is not part of the check.
+const SLACK: usize = 4096;
+/// How far below the wiped range the stack is checked.
+const CHECKED: usize = 400_000;
+const PAINT: u8 = 0xa5;
+
+/// Fills the stack below the caller with a pattern, so that what a later call writes there can be
+/// told from what it never reached.
+#[inline(never)]
+fn paint_stack() {
+    let mut area = [PAINT; 480_000];
+    std::hint::black_box(&mut area);
+}
+
+/// What the stack below the range `sdk_wipe_stack` clears holds that is neither the pattern nor
+/// zero: bytes a call wrote and nothing cleared. Empty when there are none.
+fn stack_residue() -> String {
+    let base = CALLER.get() - WIPED - SLACK;
+    let dirty: Vec<usize> = (0..CHECKED)
+        .filter(|depth| !matches!(read(base - depth), PAINT | 0))
+        .collect();
+    match (dirty.first(), dirty.last()) {
+        (Some(first), Some(last)) => format!(
+            "{} bytes written by the calls and not cleared, between {} and {} bytes below the range the stack wipe clears",
+            dirty.len(),
+            first,
+            last
+        ),
+        _ => String::new(),
+    }
+}
+
+fn chain() -> u64 {
+    let load = r#"{"op":"idChainLoad","profile":{"id":"id-devnet","backend":"iceroot","api":{"relays":[]},"chain":{"networkByte":0},"keyScheme":"slip10-mldsa65","coinType":1},"network":{"name":"iceroot-devnet","chainId":27668,"hrp":"tice","genesisHash":"5c97bf2648551e10290801149f85a3fdd5c874d9dc2b1522e834152fb2e6b0f5","epoch":"2026-01-01T00:00:00Z","token":{"symbol":"ROOT","decimals":18},"slip44":1}}"#;
+    handle(&call(&[Part::Text(load)]))
+}
+
+#[test]
+fn making_a_key_from_a_seed_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
+    let chain = chain();
+    paint_stack();
+    let key = from_seed(&Generated(40));
+    release(key);
+    let residue = stack_residue();
+    assert!(residue.is_empty(), "{residue}");
+    let _ = chain;
+}
+
+#[test]
+fn making_a_key_from_a_phrase_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
+    chain();
+    paint_stack();
+    let key = phrase_account(true);
+    release(key);
+    let residue = stack_residue();
+    assert!(residue.is_empty(), "{residue}");
+}
+
+#[test]
+fn signing_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
+    let chain = chain();
+    let key = from_seed(&Generated(41));
+    paint_stack();
+    let request =
+        format!(r#"{{"op":"idSignMessage","key":{key},"chain":{chain},"message":"68656c6c6f"}}"#);
+    let signed = call(&[Part::Text(&request)]);
+    assert_eq!(signed["result"]["algorithm"], "ml-dsa-65", "{signed}");
+    let residue = stack_residue();
+    release(key);
+    assert!(residue.is_empty(), "{residue}");
+}

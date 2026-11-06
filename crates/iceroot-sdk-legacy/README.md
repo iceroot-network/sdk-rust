@@ -10,7 +10,7 @@ The package is frozen and small. It depends on `heartwood-crypto` and on nothing
 
 ## The pin
 
-The package depends on Heartwood Core's byte-exact layer at the tag `crypto-v0.1.0`, the last classical release, which is what the proofs made so far were made with. The IceRoot chain's tags (from `crypto-id-v1`) have no secp256k1 layer, so no other crate could build against both. The pin deviates from the plan, which names the freeze `pq-final`: that tag does not exist, and the proofs of today are those of `crypto-v0.1.0`.
+The package is pinned to `crypto-v0.1.0`, the last classical release of Heartwood Core's byte-exact layer, because the proofs made so far were made with it; it does not follow later freeze tags. The IceRoot chain's releases (from `crypto-id-v1`) have no secp256k1 layer.
 
 ## Checks
 

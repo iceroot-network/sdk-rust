@@ -64,6 +64,7 @@ pub mod key;
 pub mod message;
 pub mod names;
 pub mod relay;
+mod scrub;
 pub mod signin;
 pub mod vote;
 pub mod wire;

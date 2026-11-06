@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::address::IdAddress;
 use crate::error::Error;
+use crate::scrub;
 
 /// The length of an ML-DSA-65 key generation seed.
 pub const SEED_LEN: usize = 32;
@@ -20,28 +21,38 @@ pub const SEED_LEN: usize = 32;
 /// from it.
 ///
 /// A key signs; nothing hands the seed out. `Debug` shows the key id only.
+///
+/// The seed lives on the heap, in a buffer of its own that is made once and never grows. A key is
+/// moved (into a handle, into the node of a map) and a move copies the bytes of the value: with
+/// the seed inline, every move would leave a copy of it behind in the place the key came from.
 pub struct MlDsaKey {
-    seed: Zeroizing<[u8; SEED_LEN]>,
+    seed: Zeroizing<Box<[u8]>>,
     public_key: AnyPublicKey,
 }
 
 impl MlDsaKey {
     /// The key of the seed `seed` (FIPS 204 `KeyGen_internal`). Any 32 bytes are a valid seed.
     pub fn from_seed(seed: Zeroizing<[u8; SEED_LEN]>) -> MlDsaKey {
+        MlDsaKey::with_seed(Zeroizing::new(Box::from(seed.as_slice())))
+    }
+
+    /// The key of the seed held in `seed`, whose buffer is exactly [`SEED_LEN`] bytes long.
+    fn with_seed(seed: Zeroizing<Box<[u8]>>) -> MlDsaKey {
         let public_key = signing_seed(&seed, None).public_key();
+        // Key generation expands the seed in frames of the signer's library, far below this one.
+        scrub::stack();
         MlDsaKey { seed, public_key }
     }
 
     /// The key of the seed in `bytes`, which must be 32 bytes long.
     pub fn from_seed_bytes(bytes: &[u8]) -> Result<MlDsaKey, Error> {
-        let mut seed = Zeroizing::new([0u8; SEED_LEN]);
         if bytes.len() != SEED_LEN {
             return Err(Error::SeedLength {
                 actual: bytes.len(),
             });
         }
-        seed.copy_from_slice(bytes);
-        Ok(MlDsaKey::from_seed(seed))
+        // Copied from the caller's bytes straight into the key's own buffer.
+        Ok(MlDsaKey::with_seed(Zeroizing::new(Box::from(bytes))))
     }
 
     /// A new key from the operating system's randomness.
@@ -80,7 +91,8 @@ impl MlDsaKey {
     /// refuses every sign-in message, and a program that builds a message signer on this function
     /// takes that duty on itself.
     pub fn sign(&self, message: &SigningMessage) -> Result<AnySignature, Error> {
-        signing::sign(&self.secret(), message).map_err(signing_error)
+        self.with_secret(|secret| signing::sign(secret, message))
+            .map_err(signing_error)
     }
 
     /// The witness entry of `member` for the transaction `id` under `scope`, made by Heartwood
@@ -93,19 +105,26 @@ impl MlDsaKey {
         carry_key: bool,
         scope: &SigningScope,
     ) -> Result<Witness, Error> {
-        sign_entry(id, member, &self.secret(), carry_key, scope).map_err(signing_error)
+        self.with_secret(|secret| sign_entry(id, member, secret, carry_key, scope))
+            .map_err(signing_error)
     }
 
-    /// A short-lived secret key for one signature, given its public key so that signing does not
-    /// derive it again. The copy of the seed is wiped when it is dropped.
-    pub(crate) fn secret(&self) -> AnySecretKey {
-        AnySecretKey::MlDsa65(signing_seed(&self.seed, Some(self.public_key.clone())))
+    /// Runs `f` with a short-lived secret key for one signature, given its public key so that
+    /// signing does not derive it again. The copy of the seed is wiped when `f` returns, and so
+    /// is the stack below, where the signer's frames leave the seed and what it expanded to.
+    pub(crate) fn with_secret<R>(&self, f: impl FnOnce(&AnySecretKey) -> R) -> R {
+        let secret = AnySecretKey::MlDsa65(signing_seed(&self.seed, Some(self.public_key.clone())));
+        let result = f(&secret);
+        drop(secret);
+        scrub::stack();
+        result
     }
 }
 
-fn signing_seed(seed: &[u8; SEED_LEN], known: Option<AnyPublicKey>) -> MlDsaSeed {
+fn signing_seed(seed: &[u8], known: Option<AnyPublicKey>) -> MlDsaSeed {
     let mut copy = Zeroizing::new([0u8; SEED_LEN]);
-    copy.copy_from_slice(seed);
+    // The key's buffer is exactly `SEED_LEN` bytes long.
+    copy.iter_mut().zip(seed).for_each(|(to, from)| *to = *from);
     let seed = MlDsaSeed::from_bytes(copy);
     match known {
         Some(public_key) => seed.with_known_public_key(public_key),

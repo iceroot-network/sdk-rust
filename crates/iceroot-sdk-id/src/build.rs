@@ -204,7 +204,8 @@ impl IdBuilder {
     /// sender, nonce and chain: the key signs a message that names all four. The proof goes into
     /// a second key, a key rotation, a validator registration or an update.
     pub fn prove(&self, role: KeyRole, key: &MlDsaKey) -> Result<ProvenKey, Error> {
-        Ok(self.heartwood(0)?.prove(role, &key.secret())?)
+        let builder = self.heartwood(0)?;
+        Ok(key.with_secret(|secret| builder.prove(role, secret))?)
     }
 
     /// `TRANSFER` of ROOT to each recipient, in the order given: 1 to 256 recipients, each amount

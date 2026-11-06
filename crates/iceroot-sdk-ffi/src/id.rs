@@ -96,10 +96,11 @@ impl IdState {
             }
             "idKeyKeystore" => {
                 // The keystore's phrase is made inside this call and dropped in it; the host
-                // gets the key's handle and public data, as from `idKeyPhrase`. Every argument
-                // that can be refused is read, and the address prefix checked, before the
-                // password and the passphrase are made into buffers and before the key
-                // derivation that opens the keystore.
+                // gets the key's handle and public data, as from `idKeyPhrase`. The arguments
+                // that are not secret are read, and the address prefix checked, before the key
+                // derivation that opens the keystore; the password and the passphrase buffers
+                // are wiped on every refusal, including a missing or non-hex `passphraseHex`
+                // and a passphrase that is not UTF-8.
                 let p = profile(v)?;
                 let (account, index) = (number(v, "account")?, number(v, "index")?);
                 let hrp = text(v, "hrp")?;

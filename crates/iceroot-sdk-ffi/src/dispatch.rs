@@ -29,7 +29,7 @@ pub(crate) fn number(v: &Value, name: &str) -> Result<u32> {
         .ok_or_else(|| BindingError::argument(format!("{name} must be a u32")))
 }
 /// A u32 argument that may be left out, or given as null.
-fn optional_number(v: &Value, name: &str) -> Result<Option<u32>> {
+pub(crate) fn optional_number(v: &Value, name: &str) -> Result<Option<u32>> {
     match v.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => number(v, name).map(Some),

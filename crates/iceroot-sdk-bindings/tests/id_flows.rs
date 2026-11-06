@@ -922,3 +922,79 @@ fn a_member_that_is_not_read_is_an_error() {
         "InvalidArgument"
     );
 }
+
+const KEYSTORE_PARAMS: &str = r#"{"memoryKib":24576,"iterations":2,"parallelism":1}"#;
+
+/// A keystore of the fixture phrase made by the writer, under a throwaway password.
+fn stored_phrase(password: &str) -> Vec<u8> {
+    iceroot_sdk_bindings::keystore::keystore_encrypt(
+        &mut PHRASE.trim().as_bytes().to_vec(),
+        &mut password.as_bytes().to_vec(),
+        KEYSTORE_PARAMS,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_keystore_opens_to_the_key_of_its_phrase_and_wipes_what_it_is_given() {
+    let profile = the_profile();
+    let stored = stored_phrase("throwaway password");
+    for (account, index, passphrase) in [(0, 0, ""), (2, 5, "a passphrase")] {
+        let mut password = b"throwaway password".to_vec();
+        let mut secret = passphrase.as_bytes().to_vec();
+        let opened = IdKey::from_keystore(
+            &profile,
+            &stored,
+            &mut password,
+            account,
+            index,
+            &mut secret,
+            None,
+        )
+        .unwrap();
+        assert!(password.iter().all(|byte| *byte == 0));
+        assert!(secret.iter().all(|byte| *byte == 0));
+        let direct = IdKey::from_phrase(
+            &profile,
+            PHRASE.trim().to_owned(),
+            account,
+            index,
+            passphrase.to_owned(),
+        )
+        .unwrap();
+        assert_eq!(opened.public_key().unwrap(), direct.public_key().unwrap());
+        assert_eq!(
+            opened.address(Hrp::Tice).unwrap(),
+            direct.address(Hrp::Tice).unwrap()
+        );
+        assert_eq!(opened.path(), direct.path());
+    }
+}
+
+#[test]
+fn a_keystore_that_is_not_opened_gives_no_key_and_wipes_what_it_is_given() {
+    let profile = the_profile();
+    let stored = stored_phrase("throwaway password");
+    let attempt = |password: &[u8], ceiling: Option<u32>| {
+        let mut password = password.to_vec();
+        let mut passphrase = b"a passphrase".to_vec();
+        let result = IdKey::from_keystore(
+            &profile,
+            &stored,
+            &mut password,
+            0,
+            0,
+            &mut passphrase,
+            ceiling,
+        );
+        assert!(password.iter().all(|byte| *byte == 0));
+        assert!(passphrase.iter().all(|byte| *byte == 0));
+        result.map(|_| ()).unwrap_err().code().to_owned()
+    };
+    assert_eq!(attempt(b"wrong password", None), "WrongPasswordOrCorrupt");
+    // A ceiling under the memory the keystore asks for refuses it before the derivation.
+    assert_eq!(
+        attempt(b"throwaway password", Some(20_480)),
+        "ParamsOutOfRange"
+    );
+}

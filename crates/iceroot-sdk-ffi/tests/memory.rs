@@ -131,6 +131,22 @@ const NODE5_CHAIN_CODE: [u8; 32] = [
     67, 41, 177, 122, 77, 96, 31, 51, 198, 222, 235,
 ];
 
+/// The 32 bytes of entropy the recovery phrase encodes: what a keystore of the phrase holds.
+const ENTROPY: [u8; 32] = [
+    3, 32, 21, 124, 107, 195, 45, 253, 245, 100, 60, 203, 35, 58, 129, 114, 117, 240, 154, 6, 196,
+    119, 251, 87, 247, 164, 170, 219, 13, 172, 136, 97,
+];
+/// The password of the keystore of the phrase.
+const KEYSTORE_PASSWORD: [u8; 36] = [
+    72, 82, 208, 97, 52, 229, 171, 71, 3, 223, 35, 60, 244, 173, 84, 7, 214, 112, 47, 180, 179, 67,
+    25, 221, 115, 106, 251, 185, 73, 10, 151, 119, 33, 253, 183, 65,
+];
+/// A password that is not the keystore's.
+const OTHER_PASSWORD: [u8; 33] = [
+    83, 23, 217, 118, 44, 182, 174, 93, 24, 214, 119, 108, 248, 191, 87, 28, 220, 34, 36, 230, 190,
+    78, 14, 202, 101, 106, 255, 189, 75, 26, 210, 114, 39,
+];
+
 /// The allocator of the test binary: the system's, except that a block grown by `realloc` is always
 /// moved (the allocator is allowed to), and that, while a case watches, a block that is freed
 /// without having been wiped is counted when it still holds
@@ -149,6 +165,8 @@ static SEEDS_FROM: AtomicUsize = AtomicUsize::new(0);
 static SEEDS_END: AtomicUsize = AtomicUsize::new(0);
 /// Whether the secrets of the derivation from a phrase are watched.
 static DERIVATION: AtomicBool = AtomicBool::new(false);
+/// Whether the secrets of a keystore (its phrase's entropy and the passwords) are watched.
+static KEYSTORE: AtomicBool = AtomicBool::new(false);
 /// Whether the text a long passphrase normalizes to is watched.
 static ARABIC: AtomicBool = AtomicBool::new(false);
 /// The blocks freed holding a piece of a watched secret, and the first one's name.
@@ -211,6 +229,13 @@ fn exposed(block: *const u8, size: usize) -> Option<usize> {
             }
         }
     }
+    if KEYSTORE.load(Ordering::Relaxed) {
+        for (at, (_, source)) in KEYSTORE_SECRETS.iter().enumerate() {
+            if holds_piece(bytes, source) {
+                return Some(3000 + at);
+            }
+        }
+    }
     if ARABIC.load(Ordering::Relaxed) {
         for piece in [&NORMALIZED[..16], &b"mnemonic"[..]] {
             if bytes.windows(piece.len()).any(|window| window == piece) {
@@ -263,11 +288,12 @@ fn watch_seeds(from: usize, to: usize) {
 fn unwatch() -> String {
     SEEDS_END.store(0, Ordering::Relaxed);
     DERIVATION.store(false, Ordering::Relaxed);
+    KEYSTORE.store(false, Ordering::Relaxed);
     ARABIC.store(false, Ordering::Relaxed);
     match EXPOSED.swap(0, Ordering::Relaxed) {
         0 => String::new(),
         blocks => format!(
-            "{blocks} block(s) freed holding a piece of a secret without being wiped, the first of secret {}",
+            "{blocks} block(s) freed holding a piece of a secret without being wiped, the first of secret {} (1000 and up: the derivation, 3000 and up: the keystore)",
             FIRST.load(Ordering::Relaxed)
         ),
     }
@@ -812,5 +838,124 @@ fn signing_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
     assert_eq!(signed["result"]["algorithm"], "ml-dsa-65", "{signed}");
     let residue = stack_residue(&artifacts);
     release(key);
+    assert!(residue.is_empty(), "{residue}");
+}
+
+/// What a keystore of the phrase holds or is opened with, by name. The allocator reads the table
+/// while it frees a block.
+static KEYSTORE_SECRETS: [(&str, Masked); 3] = [
+    ("phrase entropy", Masked(&ENTROPY)),
+    ("keystore password", Masked(&KEYSTORE_PASSWORD)),
+    ("other password", Masked(&OTHER_PASSWORD)),
+];
+
+const PARAMS: &str = r#""params":{"memoryKib":19456,"iterations":2,"parallelism":1}"#;
+const PROFILE: &str = r#""profile":{"id":"id-devnet","backend":"iceroot","api":{"relays":[]},"chain":{},"keyScheme":"slip10-mldsa65","coinType":1}"#;
+
+/// A keystore of the phrase under the keystore password, as the writer makes it, in hex.
+fn keystore_of_the_phrase() -> String {
+    let (phrase, password) = (Masked(&PHRASE), Masked(&KEYSTORE_PASSWORD));
+    let head = format!(r#"{{"op":"keystoreEncrypt",{PARAMS},"phrase":""#);
+    let answer = call(&[
+        Part::Text(&head),
+        Part::Secret(&phrase, Form::Hex),
+        Part::Text(r#"","password":""#),
+        Part::Secret(&password, Form::Hex),
+        Part::Text(r#""}"#),
+    ]);
+    answer["result"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no keystore: {answer}"))
+        .to_owned()
+}
+
+/// Opens the keystore to the account at index 1 with the BIP39 passphrase, as `idKeyKeystore`
+/// takes the secrets: the password and the passphrase as hex.
+fn keystore_account(stored: &str, password: &dyn Source) -> Value {
+    let passphrase = Masked(&PASSPHRASE);
+    let head = format!(
+        r#"{{"op":"idKeyKeystore",{PROFILE},"hrp":"tice","account":0,"index":1,"keystore":"{stored}","password":""#
+    );
+    call(&[
+        Part::Text(&head),
+        Part::Secret(password, Form::Hex),
+        Part::Text(r#"","passphraseHex":""#),
+        Part::Secret(&passphrase, Form::Hex),
+        Part::Text(r#""}"#),
+    ])
+}
+
+#[test]
+fn an_account_opened_from_a_keystore_leaves_no_copy_of_the_phrase_its_entropy_or_the_password() {
+    let seed = Masked(&NODE5_KEY);
+    let stored = keystore_of_the_phrase();
+    // Making the keystore leaves nothing either, so that what follows is the opening's own.
+    for (name, secret) in [
+        ("phrase", &SECRETS[0].1),
+        ("entropy", &KEYSTORE_SECRETS[0].1),
+        ("password", &KEYSTORE_SECRETS[1].1),
+    ] {
+        let left = copies(secret);
+        assert!(
+            left.is_empty(),
+            "the {name} remains after the keystore is made: {left}"
+        );
+    }
+    watch_start();
+    DERIVATION.store(true, Ordering::Relaxed);
+    KEYSTORE.store(true, Ordering::Relaxed);
+    let key = handle(&keystore_account(&stored, &Masked(&KEYSTORE_PASSWORD)));
+    // The live key holds its seed and none of what the opening went through.
+    assert!(
+        !find(&seed, Form::Raw).is_empty(),
+        "the live key's seed was not found"
+    );
+    for (name, secret) in SECRETS.iter().chain(KEYSTORE_SECRETS.iter()) {
+        let left = copies(secret);
+        assert!(
+            left.is_empty(),
+            "{name} remains while the key is live: {left}"
+        );
+    }
+    release(key);
+    let left = copies(&seed);
+    assert!(
+        left.is_empty(),
+        "the account seed after the key is released: {left}"
+    );
+    let freed = unwatch();
+    assert!(freed.is_empty(), "{freed}");
+}
+
+#[test]
+fn a_keystore_opened_with_another_password_leaves_no_copy_of_it_and_no_key() {
+    let stored = keystore_of_the_phrase();
+    watch_start();
+    DERIVATION.store(true, Ordering::Relaxed);
+    KEYSTORE.store(true, Ordering::Relaxed);
+    let refused = keystore_account(&stored, &Masked(&OTHER_PASSWORD));
+    assert_eq!(
+        refused["error"]["code"], "WrongPasswordOrCorrupt",
+        "{refused}"
+    );
+    for (name, secret) in SECRETS.iter().chain(KEYSTORE_SECRETS.iter()) {
+        let left = copies(secret);
+        assert!(left.is_empty(), "{name} remains after the refusal: {left}");
+    }
+    let freed = unwatch();
+    assert!(freed.is_empty(), "{freed}");
+    // No key was made: the seed of the account is nowhere.
+    let left = copies(&Masked(&NODE5_KEY));
+    assert!(left.is_empty(), "an account seed after the refusal: {left}");
+}
+
+#[test]
+fn opening_a_keystore_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
+    let artifacts = wipe_artifacts();
+    let stored = keystore_of_the_phrase();
+    paint_stack();
+    let key = handle(&keystore_account(&stored, &Masked(&KEYSTORE_PASSWORD)));
+    release(key);
+    let residue = stack_residue(&artifacts);
     assert!(residue.is_empty(), "{residue}");
 }

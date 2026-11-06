@@ -10,6 +10,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{hex_encode, key_ids};
 use crate::error::{BindingError, Result};
+use crate::keystore::keystore_decrypt;
 
 /// An ML-DSA-65 key: the account at a path of a recovery phrase, or the key of a 32-byte seed (a
 /// validator's consensus or node key, a second key or a multisig member). The secret never leaves
@@ -75,6 +76,42 @@ impl IdKey {
             Ok(passphrase) => IdKey::from_bytes(profile, phrase, account, index, &passphrase),
             Err(error) => {
                 phrase.zeroize();
+                Err(error)
+            }
+        }
+    }
+
+    /// The account at `account` and `index` of the recovery phrase the keystore `keystore` holds,
+    /// opened with `password` and made with the optional BIP39 `passphrase`, at the path
+    /// [`IdKey::from_phrase`] gives. The phrase and its entropy are made and dropped inside this
+    /// call, in memory that is wiped when it is dropped; the caller receives the key and never
+    /// the phrase. `max_memory_kib` lowers the memory the keystore may ask for, as
+    /// [`keystore_decrypt`] takes it.
+    ///
+    /// Both secret slices are overwritten with zeros whatever the outcome. A keystore that holds
+    /// no phrase (a payload kind this release does not open) is `UnsupportedPayload`, a wrong
+    /// password or a keystore changed after it was written is `WrongPasswordOrCorrupt`, and no key
+    /// is made in either case.
+    pub fn from_keystore(
+        profile: &Profile,
+        keystore: &[u8],
+        password: &mut [u8],
+        account: u32,
+        index: u32,
+        passphrase: &mut [u8],
+        max_memory_kib: Option<u32>,
+    ) -> Result<IdKey> {
+        let text = core::str::from_utf8(passphrase)
+            .map(|text| Zeroizing::new(text.to_owned()))
+            .map_err(|_| BindingError::argument("the passphrase is not UTF-8"));
+        passphrase.zeroize();
+        match text {
+            Ok(passphrase) => {
+                let mnemonic = keystore_decrypt(keystore, password, max_memory_kib)?;
+                IdKey::from_mnemonic(profile, &mnemonic, account, index, &passphrase)
+            }
+            Err(error) => {
+                password.zeroize();
                 Err(error)
             }
         }

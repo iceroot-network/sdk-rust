@@ -11,6 +11,10 @@
 //! a 32-byte seed by value (the key's constructor, the derivation, the signer's entry) are left to
 //! `sdk_wipe_stack`, which overwrites 64 KiB of the stack below its caller.
 //!
+//! A key can be made from a keystore (`idKeyKeystore`) without the phrase or the seed reaching the
+//! host: the keystore is opened and the phrase dropped inside the call, and the answer is the
+//! key's handle and public data. Its password and passphrase are sent as hex.
+//!
 //! A secret text (a phrase, a passphrase) is sent as hexadecimal text in `phraseHex` and
 //! `passphraseHex`, from a host that holds it as bytes. The text forms `phrase` and `passphrase`
 //! are accepted for hosts that cannot; the parser unescapes a JSON string that has an escape

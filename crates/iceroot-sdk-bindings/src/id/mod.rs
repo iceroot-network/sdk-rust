@@ -20,7 +20,7 @@
 //!
 //! | Module | What |
 //! |---|---|
-//! | [`keys`] | [`keys::IdKey`]: the account at a path of a recovery phrase, or a key of a seed |
+//! | [`keys`] | [`keys::IdKey`]: the account at a path of a recovery phrase (given, or held by a keystore the binding opens), or a key of a seed |
 //! | [`chain`] | [`chain::IdChainHandle`] (the profile's pinned chain), [`chain::Ceremony`], [`chain::FeeScheduleHandle`], addresses, ROOT amounts and the name rules |
 //! | [`build`] | [`build::Builder`], [`build::Draft`], [`build::Signed`] and [`build::Authorization`] |
 //! | [`signin`] | message signatures and the sign-in message, version 2: [`signin::build_sign_in`], [`signin::parse_sign_in`], [`signin::verify_sign_in`], [`signin::verify_message`], and `IdKey::sign_message` and `IdKey::sign_sign_in` |

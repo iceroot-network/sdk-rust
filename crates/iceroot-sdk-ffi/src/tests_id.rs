@@ -246,3 +246,145 @@ fn a_passphrase_given_as_bytes_makes_the_same_chain_key() {
     let missing = call(&mut session, request(json!({"phrase":phrase})));
     assert_eq!(missing["error"]["code"], "InvalidArgument", "{missing}");
 }
+
+const PHRASE: &str = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal will";
+const PASSWORD: &str = "throwaway password";
+/// Above the format's floor, so that a lowered ceiling can refuse it.
+const KEYSTORE_PARAMS: &str = r#"{"memoryKib":24576,"iterations":2,"parallelism":1}"#;
+
+/// A keystore of `PHRASE` made by the writer under `PASSWORD`, as hex.
+fn stored(session: &mut Session) -> String {
+    let params: Value = serde_json::from_str(KEYSTORE_PARAMS).unwrap();
+    let answer = call(
+        session,
+        json!({"op":"keystoreEncrypt","phrase":hex::encode(PHRASE),"password":hex::encode(PASSWORD),"params":params}),
+    );
+    answer["result"].as_str().unwrap().to_owned()
+}
+
+fn from_keystore(session: &mut Session, stored: &str, fields: Value) -> Value {
+    let mut request = json!({"op":"idKeyKeystore","profile":profile(),"hrp":"tice","keystore":stored,"password":hex::encode(PASSWORD),"account":0,"index":0,"passphraseHex":""});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    call(session, request)
+}
+
+#[test]
+fn a_keystore_opens_to_the_chain_key_of_its_phrase_and_the_answer_holds_no_secret() {
+    let mut session = Session::default();
+    let stored = stored(&mut session);
+    for (account, index, passphrase) in [(0, 0, ""), (1, 4, "a passphrase")] {
+        let request =
+            json!({"account":account,"index":index,"passphraseHex":hex::encode(passphrase)});
+        let opened = from_keystore(&mut session, &stored, request);
+        let direct = call(
+            &mut session,
+            json!({"op":"idKeyPhrase","profile":profile(),"phraseHex":hex::encode(PHRASE),"account":account,"index":index,"passphraseHex":hex::encode(passphrase),"hrp":"tice"}),
+        );
+        assert!(opened["result"]["handle"].is_u64(), "{opened}");
+        for member in ["publicKey", "address", "path"] {
+            assert_eq!(
+                opened["result"][member], direct["result"][member],
+                "{member}"
+            );
+        }
+        // The answer is the handle and public data: not the phrase, its entropy or the password.
+        let text = opened.to_string();
+        for secret in [
+            PHRASE,
+            PASSWORD,
+            &hex::encode(PHRASE),
+            &hex::encode(PASSWORD),
+        ] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        // The key signs through its handle, like any other.
+        let chain = chain(&mut session, "iceroot-devnet");
+        let signed = call(
+            &mut session,
+            json!({"op":"idSignMessage","key":opened["result"]["handle"],"chain":chain,"message":hex::encode("hello")}),
+        );
+        assert_eq!(signed["result"]["publicKey"], opened["result"]["publicKey"]);
+    }
+}
+
+#[test]
+fn a_keystore_that_is_not_opened_leaves_no_handle() {
+    let mut session = Session::default();
+    let stored = stored(&mut session);
+    let first = key(&mut session, "first")["handle"].as_u64().unwrap();
+    let wrong = from_keystore(
+        &mut session,
+        &stored,
+        json!({"password":hex::encode("wrong password")}),
+    );
+    assert_eq!(wrong["error"]["code"], "WrongPasswordOrCorrupt", "{wrong}");
+    // A ceiling under the memory the keystore asks for refuses it before any derivation.
+    let low = from_keystore(&mut session, &stored, json!({"maxMemoryKib":20480}));
+    assert_eq!(low["error"]["code"], "ParamsOutOfRange", "{low}");
+    // The address prefix and the other arguments are checked first.
+    let prefix = from_keystore(&mut session, &stored, json!({"hrp":"nope"}));
+    assert_eq!(prefix["error"]["code"], "InvalidArgument", "{prefix}");
+    let missing = call(
+        &mut session,
+        json!({"op":"idKeyKeystore","profile":profile(),"hrp":"tice","keystore":stored,"password":hex::encode(PASSWORD),"account":0,"index":0}),
+    );
+    assert_eq!(missing["error"]["code"], "InvalidArgument", "{missing}");
+    // No refusal took a handle: the next key is the one after the first.
+    let next = key(&mut session, "next")["handle"].as_u64().unwrap();
+    assert_eq!(next, first + 1);
+    // And the right password still opens it, as the next handle.
+    let opened = from_keystore(&mut session, &stored, json!({}));
+    assert_eq!(
+        opened["result"]["handle"].as_u64().unwrap(),
+        next + 1,
+        "{opened}"
+    );
+}
+
+/// The stored keystore of the vectors whose payload is of the reserved ML-DSA-65 seed kind, which
+/// this release reads the header of but does not open.
+fn stored_seed_kind() -> String {
+    const FILE: &str = include_str!("../../../vectors/sdk/S07-keystore.jsonl");
+    FILE.lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["name"] == "the reserved kind is read")
+        .map(|record| record["input"]["keystore"].as_str().unwrap().to_owned())
+        .unwrap()
+}
+
+#[test]
+fn a_keystore_of_another_kind_than_a_phrase_is_refused() {
+    let mut session = Session::default();
+    let seed_kind = stored_seed_kind();
+    let header = call(
+        &mut session,
+        json!({"op":"keystoreInspect","keystore":seed_kind}),
+    );
+    assert_eq!(
+        header["result"]["payloadKind"], "ml-dsa-65-seed",
+        "{header}"
+    );
+    let refused = from_keystore(&mut session, &seed_kind, json!({}));
+    assert_eq!(refused["error"]["code"], "UnsupportedPayload", "{refused}");
+    let after = key(&mut session, "after")["handle"].as_u64().unwrap();
+    assert_eq!(after, 1, "no handle was taken");
+}
+
+#[test]
+fn a_key_opened_from_a_keystore_is_gone_once_released() {
+    let mut session = Session::default();
+    let stored = stored(&mut session);
+    let chain = chain(&mut session, "iceroot-devnet");
+    let opened = from_keystore(&mut session, &stored, json!({}));
+    let handle = opened["result"]["handle"].clone();
+    let released = call(&mut session, json!({"op":"idKeyRelease","key":handle}));
+    assert!(released["result"].is_null(), "{released}");
+    let signed = call(
+        &mut session,
+        json!({"op":"idSignMessage","key":handle,"chain":chain,"message":hex::encode("hello")}),
+    );
+    assert_eq!(signed["error"]["code"], "KeyReleased", "{signed}");
+}

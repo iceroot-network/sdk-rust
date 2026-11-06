@@ -12,7 +12,7 @@ use iceroot_sdk_bindings::{BindingError, Result};
 use serde_json::{Value, json};
 
 use crate::dispatch::{
-    bytes, field, number, parsed, profile, raw, secret_bytes, secret_text, text,
+    bytes, field, number, optional_number, parsed, profile, raw, secret_bytes, secret_text, text,
 };
 
 /// The chains and ML-DSA-65 keys of a session, by handle.
@@ -93,6 +93,31 @@ impl IdState {
                 let key =
                     IdKey::from_phrase_secrets(&p, &mut phrase, account, index, &mut passphrase)?;
                 self.insert_key(key, text(v, "hrp")?)
+            }
+            "idKeyKeystore" => {
+                // The keystore's phrase is made inside this call and dropped in it; the host
+                // gets the key's handle and public data, as from `idKeyPhrase`. Every argument
+                // that can be refused is read, and the address prefix checked, before the
+                // password and the passphrase are made into buffers and before the key
+                // derivation that opens the keystore.
+                let p = profile(v)?;
+                let (account, index) = (number(v, "account")?, number(v, "index")?);
+                let hrp = text(v, "hrp")?;
+                parse_hrp(hrp)?;
+                let max_memory_kib = optional_number(v, "maxMemoryKib")?;
+                let keystore = bytes(v, "keystore")?;
+                let mut password = secret_bytes(v, "password")?;
+                let mut passphrase = secret_text(v, "passphrase")?;
+                let key = IdKey::from_keystore(
+                    &p,
+                    &keystore,
+                    &mut password,
+                    account,
+                    index,
+                    &mut passphrase,
+                    max_memory_kib,
+                )?;
+                self.insert_key(key, hrp)
             }
             "idKeySeed" => {
                 let key = IdKey::from_seed(&mut secret_bytes(v, "seed")?)?;

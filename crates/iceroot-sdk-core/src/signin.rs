@@ -69,12 +69,43 @@ pub(crate) fn check_times(
     Ok((issued, expires))
 }
 
-/// Whether `text` is a sign-in message of any version: version 1, the format the SDK no longer
-/// makes, or version 2 (see [`v2`]) in its structure. Version 1 is recognised by its first line;
-/// version 2 is read for any origin, account, network and time, a lapsed challenge included.
-/// Plain message signing refuses such text, in every profile.
+/// The labels of the version 1 message's lines from the third on, in order.
+const VERSION_ONE_LABELS: [&str; 8] = [
+    "Origin: ",
+    "URI: ",
+    "Network: ",
+    "Public key: ",
+    "Address: ",
+    "Nonce: ",
+    "Issued at: ",
+    "Expires at: ",
+];
+
+/// Whether `text` has the shape of a sign-in message of version 1, the format the SDK no longer
+/// makes: twelve lines, the fixed ones as the format writes them and each field line with its
+/// label. The values are not read, since reading the address needs the retired address format; a
+/// text of this shape whose values would be refused is refused as plain text too.
+fn is_version_one_shape(text: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let [title, version, fields @ .., intent, no_transaction] = lines.as_slice() else {
+        return false;
+    };
+    *title == TITLE
+        && *version == "Version: 1"
+        && *intent == INTENT_LINE
+        && *no_transaction == NO_TRANSACTION_LINE
+        && fields.len() == VERSION_ONE_LABELS.len()
+        && fields
+            .iter()
+            .zip(VERSION_ONE_LABELS)
+            .all(|(line, label)| line.starts_with(label))
+}
+
+/// Whether `text` is a sign-in message of any version: of the shape of version 1 (see above), or
+/// version 2 (see [`v2`]) in its structure. Version 2 is read for any origin, account, network and
+/// time, a lapsed challenge included. Plain message signing refuses such text, in every profile.
 pub fn is_sign_in_text(text: &str) -> bool {
-    text.split('\n').next() == Some(TITLE) || v2::parse_text(text, None).is_ok()
+    is_version_one_shape(text) || v2::parse_text(text, None).is_ok()
 }
 
 /// Whether `origin` is a secure web origin in its serialized form: `https://host[:port]`, or
@@ -196,11 +227,28 @@ mod tests {
     }
 
     #[test]
-    fn version_one_is_recognised_by_its_first_line() {
-        assert!(is_sign_in_text(
-            "IceRoot Validator Portal sign-in\nVersion: 1"
-        ));
-        assert!(!is_sign_in_text("note\nIceRoot Validator Portal sign-in"));
+    fn version_one_is_recognised_by_its_shape() {
+        let text = [
+            TITLE,
+            "Version: 1",
+            "Origin: https://validators.example",
+            "URI: https://validators.example/login",
+            "Network: heartwood-devnet-v90",
+            "Public key: 034151a3ec46b5670a682b0a63394f863587d1bc97483b1b6c70eb58e7f0aed192",
+            "Address: dEHxjxZybRiykTqqZUgfQoMqZZ3RxVj1dt",
+            "Nonce: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "Issued at: 2026-09-26T12:34:56Z",
+            "Expires at: 2026-09-26T12:39:56Z",
+            INTENT_LINE,
+            NO_TRANSACTION_LINE,
+        ]
+        .join("\n");
+        assert!(is_sign_in_text(&text));
+        // A line more or less, or a title further down, is no sign-in message.
+        assert!(!is_sign_in_text(&format!("{text}\n")));
+        assert!(!is_sign_in_text(&format!("{text}\nExtra line")));
+        assert!(!is_sign_in_text(&format!("note\n{text}")));
+        assert!(!is_sign_in_text(&format!("{TITLE}\nVersion: 1")));
         assert!(!is_sign_in_text("hello"));
     }
 }

@@ -7,6 +7,14 @@
 //! its raw bytes and in the hex text it crosses the boundary in. It is never held whole in the
 //! test: every secret is stored masked and compared byte by byte, so a match is a copy the module
 //! made. Each case first finds the secret while its key is live, which shows the search can see it.
+//! A secret is looked for whole and also in pieces (16 bytes from offset 8 of the secret): a block
+//! the allocator has freed keeps the rest of itself but not its first 8 bytes, which the allocator
+//! reuses, so a copy that was cut short can only be seen by a piece.
+//!
+//! The allocator of the test binary also looks at every block as it is freed, while a case watches
+//! for secrets: a block that is freed still holding 8 bytes of a secret (16 characters of its hex)
+//! was not wiped, whatever later calls did to the memory it lies in. That sees a copy made by a
+//! buffer that grew, or by a parser, however the heap is reused afterwards.
 //!
 //! The test is for the WebAssembly target only: natively the stack is not in the memory searched.
 //! It is built and run by the vector-runner harness of the Go package.
@@ -124,13 +132,31 @@ const NODE5_CHAIN_CODE: [u8; 32] = [
 ];
 
 /// The allocator of the test binary: the system's, except that a block grown by `realloc` is always
-/// moved (the allocator is allowed to), and that while [`WATCH`] is set a block that is freed
-/// still holding the text of an answer `{"result":"<words>"}` is counted in [`LEFT`]. A buffer that
-/// grows while an answer is written into it must not leave the text behind in the block it left.
+/// moved (the allocator is allowed to), and that, while a case watches, a block that is freed
+/// without having been wiped is counted when it still holds
+///
+/// * the text of an answer `{"result":"<words>"}` ([`WATCH`], [`LEFT`]), or
+/// * a piece of a watched secret ([`SEEDS`], [`DERIVATION`], [`ARABIC`], [`EXPOSED`]).
+///
+/// A buffer that grows while a secret is written into it must not leave the text behind in the
+/// block it left.
 struct Watching;
 
 static WATCH: AtomicBool = AtomicBool::new(false);
 static LEFT: AtomicUsize = AtomicUsize::new(0);
+/// The numbers of the generated seeds watched: from, and the end (not included); 0 for none.
+static SEEDS_FROM: AtomicUsize = AtomicUsize::new(0);
+static SEEDS_END: AtomicUsize = AtomicUsize::new(0);
+/// Whether the secrets of the derivation from a phrase are watched.
+static DERIVATION: AtomicBool = AtomicBool::new(false);
+/// Whether the text a long passphrase normalizes to is watched.
+static ARABIC: AtomicBool = AtomicBool::new(false);
+/// The blocks freed holding a piece of a watched secret, and the first one's name.
+static EXPOSED: AtomicUsize = AtomicUsize::new(0);
+static FIRST: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// What a passphrase of the Arabic ligature U+FDFA (3 bytes) becomes under NFKD (33 bytes).
+const NORMALIZED: &[u8] = "صلى الله عليه وسلم".as_bytes();
 
 /// Whether the block holds `"result":"` followed by at least 100 bytes of lower-case letters and
 /// spaces: the text of a phrase.
@@ -148,6 +174,53 @@ fn holds_phrase(block: *const u8, size: usize) -> bool {
     })
 }
 
+/// Whether `bytes` holds a piece of `source`: 8 bytes of its raw form, or 16 characters of its
+/// hex text, from any multiple of that length.
+fn holds_piece(bytes: &[u8], source: &dyn Source) -> bool {
+    [(Form::Raw, 8), (Form::Hex, 16)]
+        .into_iter()
+        .any(|(form, piece)| {
+            (0..form.len(source)).step_by(piece).any(|start| {
+                start + piece <= form.len(source)
+                    && bytes.windows(piece).any(|window| {
+                        window
+                            .iter()
+                            .enumerate()
+                            .all(|(at, byte)| *byte == form.byte(source, start + at))
+                    })
+            })
+        })
+}
+
+/// The index of the first watched secret that the freed block still holds.
+fn exposed(block: *const u8, size: usize) -> Option<usize> {
+    // SAFETY: the block is the live allocation being freed.
+    let bytes = unsafe { core::slice::from_raw_parts(block, size) };
+    let end = SEEDS_END.load(Ordering::Relaxed);
+    if end > 0 {
+        for number in SEEDS_FROM.load(Ordering::Relaxed)..end {
+            if holds_piece(bytes, &Generated(number)) {
+                return Some(number);
+            }
+        }
+    }
+    if DERIVATION.load(Ordering::Relaxed) {
+        for (at, (_, source)) in SECRETS.iter().enumerate() {
+            if holds_piece(bytes, source) {
+                return Some(1000 + at);
+            }
+        }
+    }
+    if ARABIC.load(Ordering::Relaxed) {
+        for piece in [&NORMALIZED[..16], &b"mnemonic"[..]] {
+            if bytes.windows(piece.len()).any(|window| window == piece) {
+                return Some(2000);
+            }
+        }
+    }
+    None
+}
+
 // SAFETY: every method defers to the system allocator, with the same layout and pointer.
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -160,12 +233,45 @@ unsafe impl GlobalAlloc for Watching {
         if WATCH.load(Ordering::Relaxed) && holds_phrase(block, layout.size()) {
             LEFT.fetch_add(1, Ordering::Relaxed);
         }
+        if layout.size() >= 8
+            && let Some(which) = exposed(block, layout.size())
+        {
+            EXPOSED.fetch_add(1, Ordering::Relaxed);
+            let _ = FIRST.compare_exchange(usize::MAX, which, Ordering::Relaxed, Ordering::Relaxed);
+        }
         unsafe { System.dealloc(block, layout) }
     }
 }
 
 #[global_allocator]
 static ALLOCATOR: Watching = Watching;
+
+/// Starts watching, so that a block freed with a piece of a secret in it is counted.
+fn watch_start() {
+    EXPOSED.store(0, Ordering::Relaxed);
+    FIRST.store(usize::MAX, Ordering::Relaxed);
+}
+
+/// Watches the generated seeds `from` to `to`, both included.
+fn watch_seeds(from: usize, to: usize) {
+    watch_start();
+    SEEDS_FROM.store(from, Ordering::Relaxed);
+    SEEDS_END.store(to + 1, Ordering::Relaxed);
+}
+
+/// Stops watching and returns a message when a block was freed holding a piece of a secret.
+fn unwatch() -> String {
+    SEEDS_END.store(0, Ordering::Relaxed);
+    DERIVATION.store(false, Ordering::Relaxed);
+    ARABIC.store(false, Ordering::Relaxed);
+    match EXPOSED.swap(0, Ordering::Relaxed) {
+        0 => String::new(),
+        blocks => format!(
+            "{blocks} block(s) freed holding a piece of a secret without being wiped, the first of secret {}",
+            FIRST.load(Ordering::Relaxed)
+        ),
+    }
+}
 
 /// Bytes that are never held whole: a masked constant or a formula.
 trait Source {
@@ -180,7 +286,8 @@ impl Source for Masked {
         self.0.len()
     }
     fn byte(&self, at: usize) -> u8 {
-        self.0[at] ^ MASK[at % MASK.len()]
+        // The compiler is not allowed to fold the masked constant back into the plain secret.
+        std::hint::black_box(self.0)[at] ^ std::hint::black_box(&MASK)[at % MASK.len()]
     }
 }
 
@@ -207,6 +314,12 @@ enum Form {
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 impl Form {
+    fn name(self) -> &'static str {
+        match self {
+            Form::Raw => "raw",
+            Form::Hex => "hex",
+        }
+    }
     fn len(self, source: &dyn Source) -> usize {
         match self {
             Form::Raw => source.len(),
@@ -332,18 +445,42 @@ fn from_seed(seed: &dyn Source) -> u64 {
     ]))
 }
 
-/// The copies of a seed in either form, as a message.
-fn copies(seed: &dyn Source) -> String {
-    format!(
-        "raw {:?}, hex {:?}",
-        find(seed, Form::Raw),
-        find(seed, Form::Hex)
-    )
+/// A part of a secret: `len` bytes from `from`.
+struct Piece<'a>(&'a dyn Source, usize, usize);
+
+impl Source for Piece<'_> {
+    fn len(&self) -> usize {
+        self.2
+    }
+    fn byte(&self, at: usize) -> u8 {
+        self.0.byte(self.1 + at)
+    }
+}
+
+/// Where the secret is in memory, whole or in a piece (16 bytes from offset 8, which a freed
+/// block keeps when the allocator has used its first 8 bytes), in either form, as a message.
+/// Empty when it is nowhere.
+fn copies(source: &dyn Source) -> String {
+    let mut found = Vec::new();
+    for form in [Form::Raw, Form::Hex] {
+        let whole = find(source, form);
+        if !whole.is_empty() {
+            found.push(format!("whole {}: {whole:?}", form.name()));
+        }
+        if source.len() >= 24 {
+            let piece = find(&Piece(source, 8, 16), form);
+            if !piece.is_empty() {
+                found.push(format!("piece {}: {piece:?}", form.name()));
+            }
+        }
+    }
+    found.join(", ")
 }
 
 #[test]
 fn a_released_account_seed_leaves_no_copy_in_memory() {
     let seed = Generated(0);
+    watch_seeds(0, 0);
     let key = from_seed(&seed);
     // The live key holds the seed: the search can see it.
     assert!(
@@ -351,21 +488,21 @@ fn a_released_account_seed_leaves_no_copy_in_memory() {
         "the live key's seed was not found"
     );
     assert!(
-        find(&seed, Form::Hex).is_empty(),
+        find(&seed, Form::Hex).is_empty() && find(&Piece(&seed, 8, 16), Form::Hex).is_empty(),
         "the request's hex: {}",
         copies(&seed)
     );
     release(key);
-    assert!(
-        find(&seed, Form::Raw).is_empty() && find(&seed, Form::Hex).is_empty(),
-        "seed after the key is released: {}",
-        copies(&seed)
-    );
+    let left = copies(&seed);
+    assert!(left.is_empty(), "seed after the key is released: {left}");
+    let freed = unwatch();
+    assert!(freed.is_empty(), "{freed}");
 }
 
 #[test]
 fn thirty_two_released_account_seeds_leave_no_copy_in_memory() {
     let seeds: Vec<Generated> = (1..=32).map(Generated).collect();
+    watch_seeds(1, 32);
     let keys: Vec<u64> = seeds.iter().map(|seed| from_seed(seed)).collect();
     for seed in &seeds {
         assert!(
@@ -380,13 +517,15 @@ fn thirty_two_released_account_seeds_leave_no_copy_in_memory() {
     let phrase = call(&[Part::Text(r#"{"op":"phraseGenerate"}"#)]);
     assert!(phrase["result"].is_string(), "{phrase}");
     for (number, seed) in seeds.iter().enumerate() {
+        let left = copies(seed);
         assert!(
-            find(seed, Form::Raw).is_empty() && find(seed, Form::Hex).is_empty(),
-            "seed {} after its key is released: {}",
-            number + 1,
-            copies(seed)
+            left.is_empty(),
+            "seed {} after its key is released: {left}",
+            number + 1
         );
     }
+    let freed = unwatch();
+    assert!(freed.is_empty(), "{freed}");
 }
 
 /// Bytes held masked in memory the test owns: a value learnt from an answer, never held whole.
@@ -464,67 +603,90 @@ fn a_generated_phrase_leaves_no_copy_in_memory_once_the_buffers_are_cleared() {
     );
 }
 
-/// What the derivation from a phrase handles on the way to the account's seed, and the seed.
-fn derivation() -> Vec<(&'static str, Masked)> {
-    vec![
-        ("phrase", Masked(&PHRASE)),
-        ("passphrase", Masked(&PASSPHRASE)),
-        ("bip39 seed", Masked(&SEED64)),
-        ("master key", Masked(&NODE0_KEY)),
-        ("master chain code", Masked(&NODE0_CHAIN_CODE)),
-        ("purpose key", Masked(&NODE1_KEY)),
-        ("purpose chain code", Masked(&NODE1_CHAIN_CODE)),
-        ("coin key", Masked(&NODE2_KEY)),
-        ("coin chain code", Masked(&NODE2_CHAIN_CODE)),
-        ("account level key", Masked(&NODE3_KEY)),
-        ("account level chain code", Masked(&NODE3_CHAIN_CODE)),
-        ("change level key", Masked(&NODE4_KEY)),
-        ("change level chain code", Masked(&NODE4_CHAIN_CODE)),
-        ("account chain code", Masked(&NODE5_CHAIN_CODE)),
-    ]
+/// What the derivation from a phrase handles on the way to the account's seed (the seed apart),
+/// by name. A table of its own, as the allocator reads it while it frees a block.
+static SECRETS: [(&str, Masked); 14] = [
+    ("phrase", Masked(&PHRASE)),
+    ("passphrase", Masked(&PASSPHRASE)),
+    ("bip39 seed", Masked(&SEED64)),
+    ("master key", Masked(&NODE0_KEY)),
+    ("master chain code", Masked(&NODE0_CHAIN_CODE)),
+    ("purpose key", Masked(&NODE1_KEY)),
+    ("purpose chain code", Masked(&NODE1_CHAIN_CODE)),
+    ("coin key", Masked(&NODE2_KEY)),
+    ("coin chain code", Masked(&NODE2_CHAIN_CODE)),
+    ("account level key", Masked(&NODE3_KEY)),
+    ("account level chain code", Masked(&NODE3_CHAIN_CODE)),
+    ("change level key", Masked(&NODE4_KEY)),
+    ("change level chain code", Masked(&NODE4_CHAIN_CODE)),
+    ("account chain code", Masked(&NODE5_CHAIN_CODE)),
+];
+
+/// Text that is held as it is: a passphrase of no value of its own, used to see what a long one
+/// is normalized to.
+struct Plain(&'static [u8]);
+
+impl Source for Plain {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn byte(&self, at: usize) -> u8 {
+        self.0[at]
+    }
 }
 
-fn phrase_account(bytes_form: bool) -> u64 {
-    let (phrase, passphrase) = (Masked(&PHRASE), Masked(&PASSPHRASE));
+/// The account at index 1 of the phrase, with the passphrase `passphrase`. In bytes form the phrase
+/// and the passphrase are sent as hex (`phraseHex`, `passphraseHex`); in text form as JSON text, for
+/// hosts that cannot.
+fn phrase_account_with(bytes_form: bool, passphrase: &dyn Source) -> u64 {
+    let phrase = Masked(&PHRASE);
     let profile = r#""profile":{"id":"id-devnet","backend":"iceroot","api":{"relays":[]},"chain":{},"keyScheme":"slip10-mldsa65","coinType":1},"hrp":"tice","account":0,"index":1"#;
     let head = format!(r#"{{"op":"idKeyPhrase",{profile},"#);
     let mut parts = vec![Part::Text(&head)];
     if bytes_form {
         parts.push(Part::Text(r#""phraseHex":""#));
         parts.push(Part::Secret(&phrase, Form::Hex));
+        parts.push(Part::Text(r#"","passphraseHex":""#));
+        parts.push(Part::Secret(passphrase, Form::Hex));
     } else {
         parts.push(Part::Text(r#""phrase":""#));
         parts.push(Part::Secret(&phrase, Form::Raw));
+        parts.push(Part::Text(r#"","passphrase":""#));
+        parts.push(Part::Secret(passphrase, Form::Raw));
     }
-    parts.push(Part::Text(r#"","passphrase":""#));
-    parts.push(Part::Secret(&passphrase, Form::Raw));
     parts.push(Part::Text(r#""}"#));
     handle(&call(&parts))
 }
 
+fn phrase_account(bytes_form: bool) -> u64 {
+    phrase_account_with(bytes_form, &Masked(&PASSPHRASE))
+}
+
 fn account_made_from_a_phrase_leaves_no_copy(bytes_form: bool) {
     let seed = Masked(&NODE5_KEY);
+    watch_start();
+    DERIVATION.store(true, Ordering::Relaxed);
     let key = phrase_account(bytes_form);
     // The live key holds its seed and none of what the derivation went through.
     assert!(
         !find(&seed, Form::Raw).is_empty(),
         "the live key's seed was not found"
     );
-    for (name, secret) in derivation() {
-        for form in [Form::Raw, Form::Hex] {
-            let at = find(&secret, form);
-            assert!(
-                at.is_empty(),
-                "{name} remains while the key is live: {at:?}"
-            );
-        }
+    for (name, secret) in &SECRETS {
+        let left = copies(secret);
+        assert!(
+            left.is_empty(),
+            "{name} remains while the key is live: {left}"
+        );
     }
     release(key);
+    let left = copies(&seed);
     assert!(
-        find(&seed, Form::Raw).is_empty() && find(&seed, Form::Hex).is_empty(),
-        "the account seed after the key is released: {}",
-        copies(&seed)
+        left.is_empty(),
+        "the account seed after the key is released: {left}"
     );
+    let freed = unwatch();
+    assert!(freed.is_empty(), "{freed}");
 }
 
 #[test]
@@ -535,6 +697,21 @@ fn an_account_made_from_phrase_bytes_leaves_no_copy_of_the_derivation() {
 #[test]
 fn an_account_made_from_phrase_text_leaves_no_copy_of_the_derivation() {
     account_made_from_a_phrase_leaves_no_copy(false);
+}
+
+/// Three of the Arabic ligature U+FDFA (3 bytes each), a Hangul syllable and an accented letter:
+/// the passphrase is normalized to many times its length (99 bytes from the ligatures), so the
+/// buffer the salt is written into grows more than once, and so does the normalized phrase's.
+#[test]
+fn a_passphrase_that_normalizes_to_far_more_text_leaves_no_copy() {
+    const PASSPHRASE_LONG: &str = "\u{fdfa}\u{fdfa}\u{fdfa}\u{d55c}\u{e9}";
+    let passphrase = Plain(PASSPHRASE_LONG.as_bytes());
+    watch_start();
+    ARABIC.store(true, Ordering::Relaxed);
+    let key = phrase_account_with(true, &passphrase);
+    release(key);
+    let freed = unwatch();
+    assert!(freed.is_empty(), "{freed}");
 }
 
 /// What `sdk_wipe_stack` overwrites below the caller: the frame of that function.
@@ -568,7 +745,15 @@ fn wipe_artifacts() -> Vec<usize> {
     paint_stack();
     let answer = call(&[Part::Text(r#"{"op":"transportLimits"}"#)]);
     assert!(answer["result"].is_object(), "{answer}");
-    dirty_stack()
+    let artifacts = dirty_stack();
+    // Whatever is left out of the stack checks is small: the wipe's own frame. A larger set would
+    // be a residue hidden by the exclusion.
+    assert!(
+        artifacts.len() <= 256,
+        "the stack wipe itself leaves {} bytes",
+        artifacts.len()
+    );
+    artifacts
 }
 
 /// What the stack below the range `sdk_wipe_stack` clears holds, apart from `artifacts`, bytes that

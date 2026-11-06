@@ -268,3 +268,17 @@ fn the_numbers_stay_below_two_to_the_31() {
         Err(Error::Core(CoreError::InvalidPath { .. }))
     ));
 }
+
+#[test]
+fn the_id_profile_is_the_one_set_of_formats_the_account_code_is_written_for() {
+    use iceroot_sdk_core::profile::{Backend, KeyScheme, Stage};
+    // `IdAccount::from_phrase` and `IdChain::from_network` match these three values without a
+    // wildcard arm, so this test and the build stop together when one of the enums grows.
+    let profile = id_profile();
+    assert_eq!(
+        (profile.backend(), profile.stage(), profile.key_scheme()),
+        (Backend::IceRoot, Stage::Id, KeyScheme::Slip10MlDsa65)
+    );
+    let account = IdAccount::from_phrase(&profile, &w0_phrase(), &AccountOptions::default());
+    assert!(account.is_ok());
+}

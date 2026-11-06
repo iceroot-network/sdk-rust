@@ -20,7 +20,6 @@ use crate::error::Error;
 
 /// The backend that talks to a network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum Backend {
     /// The IceRoot backend: the IceRoot formats, node API and indexer.
     IceRoot,
@@ -37,7 +36,6 @@ impl Backend {
 
 /// The format stage of a chain, chosen by its milestones for the next block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum Stage {
     /// The IceRoot formats from the fresh genesis: Bech32m addresses and 128-bit amounts.
     Id,
@@ -54,7 +52,6 @@ impl Stage {
 
 /// How new keys are derived from a recovery phrase. The scheme is hardened-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum KeyScheme {
     /// BIP39 seed, a SLIP-0010-style master key for ML-DSA-65 and hardened steps at
     /// `m/44'/coin'/account'/0'/index'`.

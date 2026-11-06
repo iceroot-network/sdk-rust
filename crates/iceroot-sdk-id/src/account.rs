@@ -29,6 +29,7 @@ impl IdAccount {
         phrase: &Mnemonic,
         options: &AccountOptions<'_>,
     ) -> Result<IdAccount, Error> {
+        crate::chain::assert_id_formats(profile);
         let path = DerivationPath::new(profile.coin_type(), options.account, options.index)?;
         IdAccount::from_phrase_at(phrase, &path, options.passphrase)
     }

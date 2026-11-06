@@ -17,11 +17,21 @@
 use heartwood_crypto_id::managers::Network;
 use heartwood_primitives_id::hex;
 use heartwood_primitives_id::signing::{ChainIdentity, SigningContext, SigningScope};
-use iceroot_sdk_core::profile::{Hrp, Profile};
+use iceroot_sdk_core::profile::{Backend, Hrp, KeyScheme, Profile, Stage};
 
 use crate::address::IdAddress;
 use crate::address::{sdk_hrp, wire_hrp};
 use crate::error::{ChainProblem, Error};
+
+/// Names the one backend, stage and key scheme the ID code is written for.
+///
+/// The match has no wildcard arm, and the three enums are not `#[non_exhaustive]`, so a variant
+/// added to any of them stops this crate from compiling here until the code is made for it.
+pub(crate) fn assert_id_formats(profile: &Profile) {
+    match (profile.backend(), profile.stage(), profile.key_scheme()) {
+        (Backend::IceRoot, Stage::Id, KeyScheme::Slip10MlDsa65) => {}
+    }
+}
 
 /// A loaded network description bound to an ID profile. Cheap to clone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +50,7 @@ impl IdChain {
 
     /// The same for a description already read.
     pub fn from_network(profile: &Profile, network: Network) -> Result<IdChain, Error> {
+        assert_id_formats(profile);
         let prefix = profile.chain().hrp.ok_or(ChainProblem::NoPrefix)?;
         if prefix != sdk_hrp(network.hrp) {
             return Err(ChainProblem::Prefix {

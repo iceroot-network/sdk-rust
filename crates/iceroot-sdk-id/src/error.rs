@@ -76,7 +76,7 @@ pub enum ChainProblem {
 }
 
 impl ChainProblem {
-    /// A stable string for the problem: `not-id-profile`, `no-prefix`, `prefix`, `coin-type`,
+    /// A stable string for the problem: `no-prefix`, `prefix`, `coin-type`,
     /// `chain-id`, `genesis-hash`, `no-genesis`, `network-name`, `epoch` or `ceremony-name`.
     pub const fn as_str(&self) -> &'static str {
         match self {

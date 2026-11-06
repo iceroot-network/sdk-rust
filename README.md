@@ -76,6 +76,8 @@ The builders of the chain's transactions, the signing paths and the chain descri
 
 Follow the [security policy](https://github.com/iceroot-network/.github/blob/prod/SECURITY.md). Do not open public issues for vulnerabilities.
 
+How secret key material is held in memory, and the limits of that, is in [docs/security-notes.md](docs/security-notes.md).
+
 ## Contributing
 
 See the [contribution guide](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md). Pull requests go against `dev`.

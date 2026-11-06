@@ -432,14 +432,33 @@ fn paint_stack() {
     std::hint::black_box(&mut area);
 }
 
-/// What the stack below the range `sdk_wipe_stack` clears holds that is neither the pattern nor
-/// zero: bytes a call wrote and nothing cleared. Empty when there are none.
-fn stack_residue() -> String {
+/// How far below the range `sdk_wipe_stack` clears (counted from the frame of the last call) each
+/// byte lies that is neither the pattern nor zero.
+fn dirty_stack() -> Vec<usize> {
     let base = CALLER.get() - WIPED - SLACK;
-    let dirty: Vec<usize> = (0..CHECKED)
+    (0..CHECKED)
         .filter(|depth| !matches!(read(base - depth), PAINT | 0))
+        .collect()
+}
+
+/// What the stack wipe itself writes below the range it clears (its own small frame), which no call
+/// of the module has to account for: a call that does nothing, and the wipe after it.
+fn wipe_artifacts() -> Vec<usize> {
+    paint_stack();
+    let answer = call(&[Part::Text(r#"{"op":"transportLimits"}"#)]);
+    assert!(answer["result"].is_object(), "{answer}");
+    dirty_stack()
+}
+
+/// What the stack below the range `sdk_wipe_stack` clears holds, apart from `artifacts`, bytes that
+/// are neither the pattern nor zero: bytes a call wrote and nothing cleared. Empty when there are
+/// none.
+fn stack_residue(artifacts: &[usize]) -> String {
+    let dirty: Vec<usize> = dirty_stack()
+        .into_iter()
+        .filter(|depth| !artifacts.contains(depth))
         .collect();
-    match (dirty.first(), dirty.last()) {
+    match (dirty.iter().min(), dirty.iter().max()) {
         (Some(first), Some(last)) => format!(
             "{} bytes written by the calls and not cleared, between {} and {} bytes below the range the stack wipe clears",
             dirty.len(),
@@ -457,27 +476,27 @@ fn chain() -> u64 {
 
 #[test]
 fn making_a_key_from_a_seed_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
-    let chain = chain();
+    let artifacts = wipe_artifacts();
     paint_stack();
     let key = from_seed(&Generated(40));
     release(key);
-    let residue = stack_residue();
+    let residue = stack_residue(&artifacts);
     assert!(residue.is_empty(), "{residue}");
-    let _ = chain;
 }
 
 #[test]
 fn making_a_key_from_a_phrase_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
-    chain();
+    let artifacts = wipe_artifacts();
     paint_stack();
     let key = phrase_account(true);
     release(key);
-    let residue = stack_residue();
+    let residue = stack_residue(&artifacts);
     assert!(residue.is_empty(), "{residue}");
 }
 
 #[test]
 fn signing_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
+    let artifacts = wipe_artifacts();
     let chain = chain();
     let key = from_seed(&Generated(41));
     paint_stack();
@@ -485,7 +504,7 @@ fn signing_leaves_nothing_on_the_stack_beyond_the_wiped_range() {
         format!(r#"{{"op":"idSignMessage","key":{key},"chain":{chain},"message":"68656c6c6f"}}"#);
     let signed = call(&[Part::Text(&request)]);
     assert_eq!(signed["result"]["algorithm"], "ml-dsa-65", "{signed}");
-    let residue = stack_residue();
+    let residue = stack_residue(&artifacts);
     release(key);
     assert!(residue.is_empty(), "{residue}");
 }

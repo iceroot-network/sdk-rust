@@ -11,7 +11,9 @@ use iceroot_sdk_bindings::id::{hex_encode, parse_hrp, signin};
 use iceroot_sdk_bindings::{BindingError, Result};
 use serde_json::{Value, json};
 
-use crate::dispatch::{bytes, field, number, parsed, profile, raw, secret_bytes, text};
+use crate::dispatch::{
+    bytes, field, number, parsed, profile, raw, secret_bytes, secret_text, text,
+};
 
 /// The chains and ML-DSA-65 keys of a session, by handle.
 #[derive(Default)]
@@ -80,20 +82,16 @@ impl IdState {
             "idKeyPhrase" => {
                 let p = profile(v)?;
                 let (account, index) = (number(v, "account")?, number(v, "index")?);
-                let passphrase = text(v, "passphrase")?.into();
-                // A host that holds the phrase as bytes sends them as `phraseHex`, so that it
-                // never has to make a string of them; the text form stays for hosts that cannot.
-                let key = if v.get("phraseHex").is_some() {
-                    IdKey::from_phrase_bytes(
-                        &p,
-                        &mut secret_bytes(v, "phraseHex")?,
-                        account,
-                        index,
-                        passphrase,
-                    )?
-                } else {
-                    IdKey::from_phrase(&p, text(v, "phrase")?.into(), account, index, passphrase)?
-                };
+                // A host that holds the phrase and the passphrase as bytes sends them as
+                // `phraseHex` and `passphraseHex`, so that it never makes a string of them (a JSON
+                // string with an escape is unescaped by the parser into a buffer of its own,
+                // which cannot be wiped); the text forms stay for hosts that cannot. Each secret
+                // is made, in a buffer that is wiped whatever the outcome, only after every
+                // argument that could be refused before it has been read.
+                let mut phrase = secret_text(v, "phrase")?;
+                let mut passphrase = secret_text(v, "passphrase")?;
+                let key =
+                    IdKey::from_phrase_secrets(&p, &mut phrase, account, index, &mut passphrase)?;
                 self.insert_key(key, text(v, "hrp")?)
             }
             "idKeySeed" => {

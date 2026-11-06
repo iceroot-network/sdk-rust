@@ -48,6 +48,17 @@ pub(crate) fn secret_bytes(v: &Value, name: &str) -> Result<Zeroizing<Vec<u8>>> 
         .map_err(|_| BindingError::argument(format!("{name} must be hex")))?;
     Ok(out)
 }
+/// The bytes of the secret text `name`, sent as hex in `<name>Hex` or else as text in `<name>`; in a
+/// buffer of its own that is wiped when it is dropped. Text is copied into a buffer of its final
+/// size.
+pub(crate) fn secret_text(v: &Value, name: &str) -> Result<Zeroizing<Vec<u8>>> {
+    let hex_name = format!("{name}Hex");
+    if v.get(&hex_name).is_some() {
+        secret_bytes(v, &hex_name)
+    } else {
+        Ok(Zeroizing::new(text(v, name)?.as_bytes().to_vec()))
+    }
+}
 pub(crate) fn raw(v: &Value, name: &str) -> Result<String> {
     Ok(field(v, name)?.to_string())
 }

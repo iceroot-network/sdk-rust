@@ -202,3 +202,47 @@ fn a_phrase_given_as_bytes_makes_the_same_chain_key() {
     );
     assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
 }
+
+#[test]
+fn a_passphrase_given_as_bytes_makes_the_same_chain_key() {
+    let mut session = Session::default();
+    let phrase = format!("{}art", "abandon ".repeat(23));
+    let passphrase = "caf\u{e9} & \"x\" <y>\n\u{fdfa}";
+    let request = |fields: Value| {
+        let mut request =
+            json!({"op":"idKeyPhrase","profile":profile(),"account":0,"index":1,"hrp":"tice"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        request
+    };
+    let text = call(
+        &mut session,
+        request(json!({"phrase":phrase,"passphrase":passphrase})),
+    );
+    let both_bytes = call(
+        &mut session,
+        request(json!({"phraseHex":hex::encode(&phrase),"passphraseHex":hex::encode(passphrase)})),
+    );
+    let mixed = call(
+        &mut session,
+        request(json!({"phrase":phrase,"passphraseHex":hex::encode(passphrase)})),
+    );
+    let none = call(
+        &mut session,
+        request(json!({"phrase":phrase,"passphrase":""})),
+    );
+    assert!(text["result"]["publicKey"].is_string(), "{text}");
+    for other in [&both_bytes, &mixed] {
+        assert_eq!(
+            text["result"]["publicKey"], other["result"]["publicKey"],
+            "{other}"
+        );
+        assert_eq!(text["result"]["address"], other["result"]["address"]);
+    }
+    assert_ne!(text["result"]["publicKey"], none["result"]["publicKey"]);
+    // The passphrase is required in one form or the other.
+    let missing = call(&mut session, request(json!({"phrase":phrase})));
+    assert_eq!(missing["error"]["code"], "InvalidArgument", "{missing}");
+}

@@ -54,10 +54,43 @@ impl IdKey {
         passphrase: String,
     ) -> Result<IdKey> {
         let passphrase = Zeroizing::new(passphrase);
+        IdKey::from_bytes(profile, phrase, account, index, &passphrase)
+    }
+
+    /// As [`IdKey::from_phrase_bytes`], with the passphrase as UTF-8 bytes too. Both slices are
+    /// overwritten with zeros whatever the outcome, and no text but the one the derivation reads is
+    /// made of the passphrase: a host that cannot wipe a string passes it this way.
+    pub fn from_phrase_secrets(
+        profile: &Profile,
+        phrase: &mut [u8],
+        account: u32,
+        index: u32,
+        passphrase: &mut [u8],
+    ) -> Result<IdKey> {
+        let text = core::str::from_utf8(passphrase)
+            .map(|text| Zeroizing::new(text.to_owned()))
+            .map_err(|_| BindingError::argument("the passphrase is not UTF-8"));
+        passphrase.zeroize();
+        match text {
+            Ok(passphrase) => IdKey::from_bytes(profile, phrase, account, index, &passphrase),
+            Err(error) => {
+                phrase.zeroize();
+                Err(error)
+            }
+        }
+    }
+
+    fn from_bytes(
+        profile: &Profile,
+        phrase: &mut [u8],
+        account: u32,
+        index: u32,
+        passphrase: &str,
+    ) -> Result<IdKey> {
         let result = Mnemonic::parse_utf8(phrase)
             .map_err(BindingError::from)
             .and_then(|mnemonic| {
-                IdKey::from_mnemonic(profile, &mnemonic, account, index, &passphrase)
+                IdKey::from_mnemonic(profile, &mnemonic, account, index, passphrase)
             });
         phrase.zeroize();
         result

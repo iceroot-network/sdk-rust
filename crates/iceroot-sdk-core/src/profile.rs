@@ -443,8 +443,8 @@ impl Profile {
         self
     }
 
-    /// The same profile with the chain id `chain_id` pinned (see [`parse_chain_id`]), for a
-    /// profile in the IceRoot formats. Anything else is refused with [`Error::InvalidProfile`].
+    /// The same profile with the chain id `chain_id` pinned (see [`parse_chain_id`]). A value that
+    /// is not a chain id is refused with [`Error::InvalidProfile`].
     pub fn with_chain_id(mut self, chain_id: &str) -> Result<Profile, Error> {
         let number = parse_chain_id(chain_id).ok_or(Error::InvalidProfile {
             reason: CHAIN_ID_REASON,
@@ -454,8 +454,8 @@ impl Profile {
     }
 
     /// The same profile with the genesis hash `genesis_hash` pinned (64 hex digits, in either
-    /// case, kept in lower case), for a profile in the IceRoot formats. Anything else is refused
-    /// with [`Error::InvalidProfile`].
+    /// case, kept in lower case). A value that is not a genesis hash is refused with
+    /// [`Error::InvalidProfile`].
     pub fn with_genesis_hash(mut self, genesis_hash: &str) -> Result<Profile, Error> {
         let hash = parse_genesis_hash(genesis_hash).ok_or(Error::InvalidProfile {
             reason: GENESIS_HASH_REASON,

@@ -38,8 +38,8 @@ pub(crate) fn from_hex(text: &str, what: &str) -> Result<Vec<u8>> {
 /// is overwritten with zeros when the command ends, whatever the outcome.
 ///
 /// The IPC message that carried it is the webview's and Tauri's, and neither wipes it: a secret
-/// that never needs to enter the webview should not (open keys from a keystore with
-/// `key_from_keystore` instead of decrypting the phrase into the page).
+/// that never needs to enter the webview should not (seal a phrase with `keystore_encrypt` and
+/// keep it out of the page afterwards).
 pub struct Secret(Zeroizing<Vec<u8>>);
 
 impl Secret {

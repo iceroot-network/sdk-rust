@@ -185,8 +185,8 @@ pub enum Error {
         /// What is wrong.
         reason: String,
     },
-    /// A network profile is incomplete or malformed, such as a network hash to pin that is not 64
-    /// hex digits.
+    /// A network profile is incomplete or malformed: a relay or indexer URL that is not usable, or
+    /// a chain id or genesis hash to pin that is not valid.
     #[error("invalid profile: {reason}")]
     InvalidProfile {
         /// What is wrong.

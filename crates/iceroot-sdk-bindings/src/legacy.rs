@@ -278,6 +278,13 @@ mod tests {
     }
 
     #[test]
+    fn plain_message_signing_refuses_the_text_of_a_proof() {
+        // The core refuses the text of a proof by a copy of its title; the two must agree.
+        let text = format!("{}\nVersion: 1", ownership::TITLE);
+        assert!(iceroot_sdk::message::plain_text(text.as_bytes()).is_err());
+    }
+
+    #[test]
     fn refusals_keep_the_package_code_and_reason() {
         let refused = ownership_call("account", "ice1qqqq", "", 0.0).unwrap_err();
         assert_eq!(refused.code(), "InvalidProof");

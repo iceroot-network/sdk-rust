@@ -27,6 +27,10 @@ getrandom.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+# In a browser, a worker or Node, randomness comes from crypto.getRandomValues.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
 [dev-dependencies]
 heartwood-crypto = { workspace = true, features = ["fixed-aux"] }
 iceroot-sdk-legacy = { path = ".", features = ["fixed-aux"] }

@@ -18,8 +18,9 @@ links = "tauri-plugin-iceroot"
 [features]
 default = []
 # Test seams of the plugin's test build: ownership proofs with fixed auxiliary randomness, the
-# keystore vectors' salts and nonces, and the vote library's constants, as commands. The SDK's TypeScript tests use them to compare the plugin with native Rust byte for
-# byte. No build that ships may enable it.
+# keystore vectors' salts and nonces, and the vote library's constants, as commands. The SDK's
+# TypeScript tests use them to compare the plugin with native Rust byte for byte. No build that
+# ships may enable it.
 test-seams = ["iceroot-sdk-bindings/fixed-aux", "iceroot-sdk-bindings/keystore-testing"]
 
 [dependencies]

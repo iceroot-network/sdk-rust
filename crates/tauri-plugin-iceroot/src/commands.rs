@@ -246,9 +246,10 @@ pub(crate) async fn proof_key_from_passphrase<R: Runtime>(
     state: State<'_, Iceroot>,
     passphrase: Secret,
 ) -> Result<ProofKeyInfo> {
+    // The page the call came from is read first: a key made after the page went away is dropped.
+    let page = page_of(&state, &webview);
     let mut passphrase = passphrase;
     let key = ProofKey::from_passphrase(passphrase.bytes_mut())?;
-    let page = page_of(&state, &webview);
     let address = key.address()?;
     let public_key = key.public_key()?;
     Ok(ProofKeyInfo {

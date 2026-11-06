@@ -19,7 +19,9 @@
     clippy::indexing_slicing
 )]
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iceroot_sdk_ffi as _;
 use serde_json::Value;
@@ -120,6 +122,50 @@ const NODE5_CHAIN_CODE: [u8; 32] = [
     192, 99, 73, 209, 116, 142, 239, 226, 29, 64, 4, 40, 27, 37, 178, 77, 68, 12, 224, 231, 230,
     67, 41, 177, 122, 77, 96, 31, 51, 198, 222, 235,
 ];
+
+/// The allocator of the test binary: the system's, except that a block grown by `realloc` is always
+/// moved (the allocator is allowed to), and that while [`WATCH`] is set a block that is freed
+/// still holding the text of an answer `{"result":"<words>"}` is counted in [`LEFT`]. A buffer that
+/// grows while an answer is written into it must not leave the text behind in the block it left.
+struct Watching;
+
+static WATCH: AtomicBool = AtomicBool::new(false);
+static LEFT: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the block holds `"result":"` followed by at least 100 bytes of lower-case letters and
+/// spaces: the text of a phrase.
+fn holds_phrase(block: *const u8, size: usize) -> bool {
+    const KEY: &[u8] = br#""result":""#;
+    // SAFETY: the block is the live allocation being freed.
+    let bytes = unsafe { core::slice::from_raw_parts(block, size) };
+    bytes.windows(KEY.len()).enumerate().any(|(at, window)| {
+        window == KEY
+            && bytes[at + KEY.len()..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_lowercase() || **byte == b' ')
+                .count()
+                >= 100
+    })
+}
+
+// SAFETY: every method defers to the system allocator, with the same layout and pointer.
+unsafe impl GlobalAlloc for Watching {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        if WATCH.load(Ordering::Relaxed) && holds_phrase(block, layout.size()) {
+            LEFT.fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe { System.dealloc(block, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Watching = Watching;
 
 /// Bytes that are never held whole: a masked constant or a formula.
 trait Source {
@@ -341,6 +387,81 @@ fn thirty_two_released_account_seeds_leave_no_copy_in_memory() {
             copies(seed)
         );
     }
+}
+
+/// Bytes held masked in memory the test owns: a value learnt from an answer, never held whole.
+/// It lives on the stack, in an array: a heap buffer would take the place of a block freed by
+/// the call and hide a copy left in it.
+struct Learnt {
+    masked: [u8; 512],
+    length: usize,
+}
+
+impl Source for Learnt {
+    fn len(&self) -> usize {
+        self.length
+    }
+    fn byte(&self, at: usize) -> u8 {
+        self.masked[at] ^ MASK[at % MASK.len()]
+    }
+}
+
+/// Asks for a new recovery phrase and returns it masked, as the host would read it from the answer
+/// before it clears the buffers and wipes the stack. The test never holds the phrase whole: it
+/// reads it from the answer's own buffer, `{"result":"<phrase>"}`, into a masked copy.
+fn generated_phrase() -> Learnt {
+    const HEAD: usize = r#"{"result":""#.len();
+    const TAIL: usize = r#""}"#.len();
+    let request = br#"{"op":"phraseGenerate"}"#;
+    let frame = 0u8;
+    CALLER.set(std::hint::black_box(&frame) as *const u8 as usize);
+    unsafe {
+        WATCH.store(true, Ordering::Relaxed);
+        let buffer = sdk_alloc(request.len() as u32) as usize;
+        assert_ne!(buffer, 0, "no input buffer");
+        for (at, byte) in request.iter().enumerate() {
+            core::ptr::write_volatile((buffer + at) as *mut u8, *byte);
+        }
+        let result = sdk_call();
+        let (pointer, size) = ((result >> 32) as usize, (result & 0xffff_ffff) as usize);
+        assert!(size > HEAD + TAIL, "no phrase in the answer");
+        let length = size - HEAD - TAIL;
+        assert!(length <= 512, "a phrase of {length} bytes");
+        let mut masked = [0u8; 512];
+        for (at, byte) in masked.iter_mut().take(length).enumerate() {
+            *byte = read(pointer + HEAD + at) ^ MASK[at % MASK.len()];
+        }
+        sdk_clear();
+        sdk_wipe_stack();
+        WATCH.store(false, Ordering::Relaxed);
+        Learnt { masked, length }
+    }
+}
+
+#[test]
+fn a_generated_phrase_leaves_no_copy_in_memory_once_the_buffers_are_cleared() {
+    // The calls the Go package's test makes before it asks for a phrase: a chain, a key made and
+    // released, then thirty-two keys made and released in the reverse order. The heap has been used
+    // and freed, and the blocks the answer grew out of are not reused by what follows.
+    let _chain = chain();
+    release(from_seed(&Generated(49)));
+    let seeds: Vec<Generated> = (50..82).map(Generated).collect();
+    let keys: Vec<u64> = seeds.iter().map(|seed| from_seed(seed)).collect();
+    for key in keys.iter().rev() {
+        release(*key);
+    }
+    let phrase = generated_phrase();
+    assert!(phrase.len() > 100, "no phrase was read from the answer");
+    assert_eq!(
+        LEFT.load(Ordering::Relaxed),
+        0,
+        "a block that held the answer was freed without being wiped"
+    );
+    let copies = find(&phrase, Form::Raw);
+    assert!(
+        copies.is_empty(),
+        "the generated phrase remains after the buffers are cleared: {copies:?}"
+    );
 }
 
 /// What the derivation from a phrase handles on the way to the account's seed, and the seed.

@@ -61,6 +61,38 @@ pub(crate) fn parsed(s: String) -> Result<Value> {
 pub(crate) fn profile(v: &Value) -> Result<Profile> {
     b::profile::from_json(&raw(v, "profile")?)
 }
+/// What the host gets when an answer cannot be written: it never happens, as the answer is JSON.
+const FAILED: &str = r#"{"error":{"code":"InvalidArgument","message":"the answer could not be written","details":{}}}"#;
+
+/// A buffer an answer is written into. When it is full it moves to a larger block and wipes the
+/// block it leaves: a vector that grows leaves the bytes it held, in whole, in the freed block, and
+/// an answer can be a recovery phrase.
+#[derive(Default)]
+struct Growing(Vec<u8>);
+
+impl std::io::Write for Growing {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.write_all(data)?;
+        Ok(data.len())
+    }
+    fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        if self.0.capacity() - self.0.len() < data.len() {
+            let wanted = (self.0.len() + data.len())
+                .max(self.0.capacity().saturating_mul(2))
+                .max(256);
+            let mut larger = Vec::with_capacity(wanted);
+            larger.extend_from_slice(&self.0);
+            self.0.zeroize();
+            self.0 = larger;
+        }
+        self.0.extend_from_slice(data);
+        Ok(())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn wipe(v: &mut Value) {
     match v {
         Value::String(s) => s.zeroize(),
@@ -89,9 +121,20 @@ impl Session {
                 json!({"error":{"code":e.code(),"message":e.message(),"details":e.details()}})
             }
         };
-        let output = envelope.to_string();
+        let mut out = Growing::default();
+        let written = serde_json::to_writer(&mut out, &envelope);
         wipe(&mut envelope);
-        output
+        match (written, String::from_utf8(out.0)) {
+            (Ok(()), Ok(output)) => output,
+            (_, Ok(mut output)) => {
+                output.zeroize();
+                FAILED.to_owned()
+            }
+            (_, Err(error)) => {
+                error.into_bytes().zeroize();
+                FAILED.to_owned()
+            }
+        }
     }
 
     fn dispatch(&mut self, v: &Value) -> Result<Value> {

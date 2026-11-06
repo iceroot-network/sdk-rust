@@ -29,7 +29,10 @@
 //! phrase of the vector copy. A live run (`ICEROOT_E2E_MODE=live`) also needs `ICEROOT_E2E_RELAY`,
 //! `ICEROOT_E2E_CHAIN_ID` and `ICEROOT_E2E_GENESIS_HASH`;
 //! `ICEROOT_E2E_FUNDER_RUST` (the address index of the funding account, default 0),
-//! `ICEROOT_E2E_TX_TIMEOUT_SECONDS`, `ICEROOT_E2E_POLL_MS` and `ICEROOT_E2E_MAX_HEIGHT` are optional.
+//! `ICEROOT_E2E_TX_TIMEOUT_SECONDS`, `ICEROOT_E2E_POLL_MS` and `ICEROOT_E2E_MAX_HEIGHT` are optional;
+//! `ICEROOT_E2E_MAX_HEIGHT` may lower the bound of the short run (107) and raises it only with
+//! `ICEROOT_E2E_ROUNDS_EXCEPTION`. `ICEROOT_E2E_RUN_ID` is set by the TypeScript repository's run: the
+//! results carry it, and only the `typescript-*.json` files that carry it are verified.
 //! The test fails when a step failed; the verdict on the whole run is the TypeScript repository's
 //! `test/e2e/summary.mjs`.
 
@@ -97,16 +100,19 @@ struct Report {
     cases: BTreeMap<u32, Vec<Value>>,
     flags: Vec<&'static str>,
     live: bool,
+    /// The id of the run that started this test; every file it writes carries it.
+    run_id: Option<String>,
     failed: usize,
     tips: Vec<Value>,
 }
 
 impl Report {
-    fn new(live: bool) -> Report {
+    fn new(live: bool, run_id: Option<String>) -> Report {
         Report {
             cases: BTreeMap::new(),
             flags: Vec::new(),
             live,
+            run_id,
             failed: 0,
             tips: Vec::new(),
         }
@@ -202,6 +208,7 @@ impl Report {
         let report = json!({
             "runner": "rust",
             "label": "rust",
+            "runId": self.run_id,
             "mode": if self.live { "live" } else { "dry" },
             "cases": cases,
             "counts": { "PASS": counts.0, "FAIL": counts.1, "NOT RUN": counts.2 },
@@ -235,6 +242,33 @@ fn var(name: &str) -> Option<String> {
     std::env::var(format!("ICEROOT_E2E_{name}"))
         .ok()
         .filter(|value| !value.is_empty())
+}
+
+/// The last height a run may see: the bound of two rounds of 53 blocks from the genesis.
+const BOUND_HEIGHT: u64 = 1 + 2 * 53;
+
+/// The last height from `ICEROOT_E2E_MAX_HEIGHT`: it may lower the bound, and raise it only when the
+/// run names its exception (`ICEROOT_E2E_ROUNDS_EXCEPTION`), as the TypeScript side checks too.
+fn bound_from(max_height: Option<&str>, exception: Option<&str>) -> Result<u64, String> {
+    let Some(text) = max_height else {
+        return Ok(BOUND_HEIGHT);
+    };
+    let height: u64 = text
+        .parse()
+        .map_err(|_| format!("ICEROOT_E2E_MAX_HEIGHT is a whole number, not {text:?}"))?;
+    if height > BOUND_HEIGHT && exception.is_none_or(|name| name.trim().is_empty()) {
+        return Err(format!(
+            "ICEROOT_E2E_MAX_HEIGHT {height} is above the bound of the short run ({BOUND_HEIGHT}); \
+             a larger bound needs a named exception in ICEROOT_E2E_ROUNDS_EXCEPTION"
+        ));
+    }
+    Ok(height)
+}
+
+/// Whether a TypeScript artifact belongs to the run `run_id`. A test started by hand has no run id and
+/// reads every artifact it finds; a run reads only its own.
+fn belongs_to_run(artifact: &Value, run_id: Option<&str>) -> bool {
+    run_id.is_none_or(|id| artifact["runId"].as_str() == Some(id))
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -310,9 +344,13 @@ async fn the_reduced_native_run() {
     let timeout =
         Duration::from_secs(var("TX_TIMEOUT_SECONDS").map_or(120, |v| v.parse().unwrap()));
     let poll = Duration::from_millis(var("POLL_MS").map_or(2500, |v| v.parse().unwrap()));
-    let max_height: u64 = var("MAX_HEIGHT").map_or(107, |v| v.parse().unwrap());
+    let max_height: u64 = bound_from(
+        var("MAX_HEIGHT").as_deref(),
+        var("ROUNDS_EXCEPTION").as_deref(),
+    )
+    .unwrap_or_else(|problem| panic!("{problem}"));
 
-    let mut report = Report::new(live);
+    let mut report = Report::new(live, var("RUN_ID"));
     let fixture_phrase = Mnemonic::parse(&phrase_text).unwrap();
     let relay_url = var("RELAY").unwrap_or_else(|| "http://127.0.0.1:1/api".to_owned());
     let profile = id_profile(&chain_id, &genesis, vec![relay_url.clone()]);
@@ -672,6 +710,17 @@ async fn the_reduced_native_run() {
         })
         .unwrap_or_default();
     artifacts.sort();
+    // Only the artifacts of this run: a file an earlier run left is not verified here. A file that
+    // cannot be read as JSON stays in, so that the step below fails on it.
+    let found = artifacts.len();
+    let run_id = var("RUN_ID");
+    artifacts.retain(|path| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_none_or(|artifact| belongs_to_run(&artifact, run_id.as_deref()))
+    });
+    let foreign = found - artifacts.len();
     if artifacts.is_empty() {
         report.record(
             16,
@@ -679,7 +728,7 @@ async fn the_reduced_native_run() {
             Err(Outcome::Skip(
                 "not set",
                 format!(
-                    "no typescript-*.json in {}: the TypeScript runs left nothing",
+                    "no typescript-*.json of this run in {}: the TypeScript runs left nothing ({foreign} of {found} files belong to another run)",
                     directory.display()
                 ),
             )),
@@ -831,4 +880,28 @@ async fn the_reduced_native_run() {
         "{} step(s) failed: see results-rust.json",
         report.failed
     );
+}
+
+#[test]
+fn the_bound_of_the_short_run_is_lowered_never_raised_without_the_named_exception() {
+    assert_eq!(bound_from(None, None), Ok(107));
+    assert_eq!(bound_from(Some("60"), None), Ok(60));
+    assert_eq!(bound_from(Some("107"), None), Ok(107));
+    assert!(bound_from(Some("108"), None).is_err());
+    assert!(bound_from(Some("100000"), Some("  ")).is_err());
+    assert_eq!(bound_from(Some("266"), Some("a named exception")), Ok(266));
+    assert!(bound_from(Some("many"), None).is_err());
+}
+
+#[test]
+fn only_the_artifacts_of_the_run_are_read() {
+    let ours = json!({ "runId": "run-1", "signIn": {} });
+    let earlier = json!({ "runId": "run-0", "signIn": {} });
+    let unmarked = json!({ "signIn": {} });
+    assert!(belongs_to_run(&ours, Some("run-1")));
+    assert!(!belongs_to_run(&earlier, Some("run-1")));
+    assert!(!belongs_to_run(&unmarked, Some("run-1")));
+    // A test started by hand has no run and reads what it finds.
+    assert!(belongs_to_run(&unmarked, None));
+    assert!(belongs_to_run(&earlier, None));
 }

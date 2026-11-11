@@ -244,6 +244,10 @@ pub struct TransactionDetails {
     /// `tip - height + 1`; absent in the pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<u64>,
+    /// In a block of a network that enforces finality: whether the block is at or below the
+    /// finalized height of the answering process. Absent in the pool and on every other network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalized: Option<bool>,
     /// The whole transaction in hexadecimal, only when asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
@@ -334,10 +338,45 @@ pub struct Block {
     pub transactions: Vec<Transaction>,
     /// The header.
     pub metadata: BlockMetadata,
-    /// Fields a later release adds (the finality flag after finality is switched on).
+    /// Fields a later release adds.
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
+
+impl Block {
+    /// Whether the block is at or below the finalized height of the answering process
+    /// ([`BlockMetadata::finalized`]).
+    pub fn finalized(&self) -> Option<bool> {
+        self.metadata.finalized()
+    }
+}
+
+impl BlockMetadata {
+    /// The `finalized` member of the header's description: whether the block is at or below the
+    /// finalized height of the answering process. `None` when the answer does not carry it,
+    /// which is every answer of a network that does not enforce finality: a client never reads
+    /// that as `false`.
+    pub fn finalized(&self) -> Option<bool> {
+        self.other.get(FINALIZED).and_then(Value::as_bool)
+    }
+}
+
+impl Transaction {
+    /// The `finalized` member of a transaction an account submitted: `None` in the pool, on a
+    /// block-level transaction and on a network that does not enforce finality.
+    pub fn finalized(&self) -> Option<bool> {
+        match &self.metadata {
+            TransactionMetadata::Transaction(details) => details.finalized,
+            TransactionMetadata::Block(_) => None,
+        }
+    }
+}
+
+/// The name of the member that says a block is final.
+pub(super) const FINALIZED: &str = "finalized";
+
+/// The name of the status member that holds the finalized height.
+pub(super) const FINALIZED_HEIGHT: &str = "finalized_height";
 
 /// A peer, listed only when the operator switched peer disclosure on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,9 +424,26 @@ pub struct StatusMetadata {
     pub round: u64,
     /// The active validator seats.
     pub seats: u32,
-    /// Fields a later release adds (`finalized_height` after finality is switched on).
+    /// Fields a later release adds.
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+impl StatusMetadata {
+    /// The `finalized_height` member: the finalized height of the answering process at the tip,
+    /// on a network that enforces finality. `None` when the answer does not carry it, which is
+    /// every answer of a network that does not enforce finality: it is never read as 0. The
+    /// figure can step back after a branch switch above it.
+    pub fn finalized_height(&self) -> Option<u64> {
+        self.other.get(FINALIZED_HEIGHT).and_then(Value::as_u64)
+    }
+}
+
+impl Status {
+    /// The finalized height of the answer ([`StatusMetadata::finalized_height`]).
+    pub fn finalized_height(&self) -> Option<u64> {
+        self.metadata.finalized_height()
+    }
 }
 
 /// `/network/status`.

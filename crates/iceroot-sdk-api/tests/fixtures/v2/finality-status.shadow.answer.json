@@ -1,0 +1,15 @@
+{
+  "block_identifier": {
+    "index": 300,
+    "hash": "0909090909090909090909090909090909090909090909090909090909090909"
+  },
+  "timestamp": 1767228000000,
+  "mode": "shadow",
+  "finalized_height": 190,
+  "expected_max_height_prevoted": 195,
+  "anchor": 100,
+  "window_lag": 110,
+  "fields_from": true,
+  "fields_from_height": 1,
+  "counters": null
+}

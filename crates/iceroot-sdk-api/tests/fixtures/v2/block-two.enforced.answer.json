@@ -1,0 +1,85 @@
+{
+  "block": {
+    "block_identifier": {
+      "index": 2,
+      "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe"
+    },
+    "parent_block_identifier": {
+      "index": 1,
+      "hash": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb"
+    },
+    "timestamp": 1767225608000,
+    "transactions": [
+      {
+        "transaction_identifier": {
+          "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe"
+        },
+        "operations": [
+          {
+            "operation_identifier": {
+              "index": 0
+            },
+            "type": "DONATION",
+            "status": "SUCCESS",
+            "account": {
+              "address": "tice1vpskycmyv4nxw6rfdf4kcmtwdac8zunnw36hvamc09a8klra0elsnp9sg8"
+            },
+            "amount": {
+              "value": "90000000000000000",
+              "currency": {
+                "symbol": "ROOT",
+                "decimals": 18,
+                "metadata": {
+                  "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              }
+            }
+          },
+          {
+            "operation_identifier": {
+              "index": 1
+            },
+            "type": "REWARD",
+            "status": "SUCCESS",
+            "account": {
+              "address": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5"
+            },
+            "amount": {
+              "value": "1710000000000000000",
+              "currency": {
+                "symbol": "ROOT",
+                "decimals": 18,
+                "metadata": {
+                  "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              }
+            }
+          }
+        ],
+        "metadata": {
+          "kind": "block",
+          "position": 0
+        }
+      }
+    ],
+    "metadata": {
+      "header_version": 1,
+      "timestamp_seconds": 8,
+      "previous_block": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb",
+      "number_of_transactions": 0,
+      "total_fee": "0",
+      "reward": "1800000000000000000",
+      "burned_fees": "0",
+      "forger_payout": "1710000000000000000",
+      "payload_length": 0,
+      "payload_root": "2e0caa6dc066de71e91e2c1087416ff53fa06bcc599e59c5b51c2587d752ff26",
+      "witness_root": "2e0caa6dc066de71e91e2c1087416ff53fa06bcc599e59c5b51c2587d752ff26",
+      "economics_hash": "0914d72117dddd72743c5db61d5371837ecd652dcbe410e33b4f3ea86318a716",
+      "producer": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5",
+      "round": 2,
+      "confirmations": 1,
+      "size": 3561,
+      "finalized": false
+    }
+  }
+}

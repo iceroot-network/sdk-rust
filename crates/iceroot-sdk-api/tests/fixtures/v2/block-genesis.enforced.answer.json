@@ -1,0 +1,110 @@
+{
+  "block": {
+    "block_identifier": {
+      "index": 1,
+      "hash": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb"
+    },
+    "parent_block_identifier": {
+      "index": 1,
+      "hash": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb"
+    },
+    "timestamp": 1767225600000,
+    "transactions": [
+      {
+        "transaction_identifier": {
+          "hash": "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c"
+        },
+        "operations": [
+          {
+            "operation_identifier": {
+              "index": 0
+            },
+            "type": "GENESIS_ISSUE",
+            "status": "SUCCESS",
+            "account": {
+              "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry"
+            },
+            "amount": {
+              "value": "60000000000000000000000000",
+              "currency": {
+                "symbol": "ROOT",
+                "decimals": 18,
+                "metadata": {
+                  "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              }
+            }
+          },
+          {
+            "operation_identifier": {
+              "index": 1
+            },
+            "type": "GENESIS_ISSUE",
+            "status": "SUCCESS",
+            "account": {
+              "address": "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye"
+            },
+            "amount": {
+              "value": "40000000000000000000000000",
+              "currency": {
+                "symbol": "ROOT",
+                "decimals": 18,
+                "metadata": {
+                  "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              }
+            }
+          }
+        ],
+        "metadata": {
+          "kind": "transaction",
+          "position": 0,
+          "format": 1,
+          "type_group": 0,
+          "type": 0,
+          "type_name": "GENESIS_ISSUE",
+          "nonce": "0",
+          "sender": "tice1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6mcvt",
+          "fee": "0",
+          "memo": "",
+          "size": 197,
+          "body": {
+            "asset_id": "0000000000000000000000000000000000000000000000000000000000000000",
+            "records": [
+              {
+                "recipient": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry",
+                "amount": "60000000000000000000000000"
+              },
+              {
+                "recipient": "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye",
+                "amount": "40000000000000000000000000"
+              }
+            ]
+          },
+          "witness": [],
+          "confirmations": 2,
+          "finalized": true
+        }
+      }
+    ],
+    "metadata": {
+      "header_version": 1,
+      "timestamp_seconds": 0,
+      "previous_block": "73d16725844d5b7a7233fa854731dacfffe49b0dfee39812dd0cf33f2c8258a1",
+      "number_of_transactions": 1,
+      "total_fee": "0",
+      "reward": "0",
+      "burned_fees": "0",
+      "forger_payout": "0",
+      "payload_length": 197,
+      "payload_root": "2bf9d540c9d43a9da618c8e53ab37a2add3df64051583801f040e55cff7d2bfd",
+      "witness_root": "db920c1a1c9e99fc4d1e51a6cd040f30cd2f3d57a104290f25d0f44c0f51468a",
+      "economics_hash": "16c34a9ffb5218718e4dae5870aab6ea41d53ed8bd3820391f7af75178779d06",
+      "producer": "tice1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6mcvt",
+      "round": 1,
+      "confirmations": 2,
+      "size": 453,
+      "finalized": true
+    }
+  }
+}

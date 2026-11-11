@@ -33,6 +33,7 @@
 //! transport waits and sends the same [`Call`] again.
 
 mod error;
+mod finality;
 mod indexer;
 mod name_facts;
 mod records;
@@ -42,6 +43,11 @@ mod submit;
 mod types;
 
 pub use error::{ChainMismatch, Error, ErrorCode, IndexerProblem, NodeError};
+pub use finality::{
+    ElectionChange, ElectionEntry, ElectionFinality, ElectionRanking, FinalityConfiguration,
+    FinalityCounters, FinalityElection, FinalityMode, FinalityStatus, FinalityValidator,
+    FinalityValues, Jail, PendingChange, PendingRole, ValidatorFinality,
+};
 pub use indexer::*;
 pub use name_facts::NameFacts;
 pub use records::{

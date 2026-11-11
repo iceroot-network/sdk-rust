@@ -1,0 +1,21 @@
+{
+  "block_identifier": {
+    "index": 2,
+    "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe"
+  },
+  "timestamp": 1767225608000,
+  "enforced": true,
+  "seated": false,
+  "seated_rank": null,
+  "ranking_rank": 3,
+  "eligible": false,
+  "jailed": {
+    "until_round": 40,
+    "withheld_until_round": 60,
+    "evidence_height": 12
+  },
+  "pending_change": {
+    "election_height": 30,
+    "role": "leaving"
+  }
+}

@@ -37,8 +37,9 @@
 //! [`IndexerSession::configuration`] and [`IndexerSession::accept_configuration`], which hold it to
 //! the ceremony the indexer was accepted with. The pool and live-state operations (`mempool`,
 //! `mempoolTransaction`, `accountDetails`, `submit`, `validatorList`, `validator`,
-//! `validatorVoters`, `roundValidators`, `name`) are the relay's: the indexer answers them
-//! `not_supported`, so a session refuses them at the call.
+//! `validatorVoters`, `roundValidators`, `name`) and the finality routes (`finalityStatus`,
+//! `finalityStall`, `finalityValidator`, `finalityElection`, `finalityConfiguration`) are the
+//! relay's: the indexer answers them `not_supported`, so a session refuses them at the call.
 //!
 //! A `validator` is `{ name }` or `{ address }`; `block` is `{ index?, hash? }`; `page` is
 //! `{ offset, limit }`; `currency` is `"ROOT"` (or 64 zeros); heights are numbers or decimal strings.
@@ -75,8 +76,9 @@ const SHARED: [&str; 9] = [
     "asset",
 ];
 
-/// The operations of the relay's pool and live state, which the indexer does not serve.
-const RELAY_ONLY: [&str; 9] = [
+/// The operations of the relay's pool and live state and of its finality routes, which the indexer
+/// does not serve.
+const RELAY_ONLY: [&str; 14] = [
     "mempool",
     "mempoolTransaction",
     "accountDetails",
@@ -86,6 +88,11 @@ const RELAY_ONLY: [&str; 9] = [
     "validatorVoters",
     "roundValidators",
     "name",
+    "finalityStatus",
+    "finalityStall",
+    "finalityValidator",
+    "finalityElection",
+    "finalityConfiguration",
 ];
 
 enum Held {

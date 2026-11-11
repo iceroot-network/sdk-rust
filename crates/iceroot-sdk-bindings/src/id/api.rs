@@ -34,6 +34,14 @@
 //! | `roundValidators` | `round?` | `RoundAnswer` |
 //! | `name` | `name` | `NameAnswer` |
 //! | `assetList`, `asset` | `page?` / `assetId` (`ROOT` or 64 hex digits) | `AssetPage`, `AssetAnswer` |
+//! | `finalityStatus`, `finalityStall`, `finalityConfiguration` | | `FinalityStatus`, `FinalityStall`, `FinalityConfiguration` |
+//! | `finalityValidator` | `name` or `address` | `FinalityValidator` |
+//! | `finalityElection` | `page?` | `FinalityElection` |
+//!
+//! The finality routes are the relay's (the indexer answers them `not_supported`). Their answers,
+//! and the `finalized` member of a block and of a transaction and the `finalized_height` member of
+//! the network status, are only there on a network that enforces finality: a network that does not
+//! has none of them, and nothing here supplies one.
 //!
 //! Blocks and hashes are `{ index, hash }` with the hash in 64 hexadecimal digits; heights in
 //! arguments are numbers or decimal strings.
@@ -45,8 +53,8 @@
 use iceroot_sdk::Profile;
 use iceroot_sdk::api::v2::{
     AccountDetails, Api, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Currency, Error,
-    FeeQuery, Hash32, IndexerProblem, Paging, PartialBlockIdentifier, Submission, Transaction,
-    Unchecked, ValidatorId, ValidatorStatus, network_list,
+    FeeQuery, FinalityConfiguration, Hash32, IndexerProblem, Paging, PartialBlockIdentifier,
+    Submission, Transaction, Unchecked, ValidatorId, ValidatorStatus, network_list,
 };
 use iceroot_sdk::api::{Request, Response};
 use iceroot_sdk_id::relay;
@@ -331,6 +339,21 @@ impl Session {
     }
 }
 
+/// `profile` with the finality capability read from `configuration`, the answer to
+/// `finalityConfiguration` in JSON: on exactly when the answer says the network enforces finality,
+/// off for the shadow mode and for a network without finality, and off again when a later answer
+/// says so. The capability is never assumed from anything else. Provisional, like the rule it
+/// carries: it moves with the decision on where the fact is read.
+pub fn profile_with_finality(profile: &Profile, configuration: &str) -> Result<Profile> {
+    let configuration: FinalityConfiguration =
+        serde_json::from_str(configuration).map_err(|error| {
+            BindingError::argument(format!(
+                "the configuration is not an answer of finalityConfiguration: {error}"
+            ))
+        })?;
+    Ok(profile.clone().with_finality(&configuration))
+}
+
 /// Prepares the node API operation `operation` with `args` on a checked client: the operations of
 /// [`Session::prepare`], which an indexer's session shares for the routes it has in common with a
 /// relay.
@@ -379,6 +402,11 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
         "name" => erase(api.name(text("name")?)?),
         "assetList" => erase(api.asset_list(page()?)),
         "asset" => erase(api.asset(asset(text("assetId")?)?)),
+        "finalityStatus" => erase(api.finality_status()),
+        "finalityStall" => erase(api.finality_stall()),
+        "finalityConfiguration" => erase(api.finality_configuration()),
+        "finalityValidator" => erase(api.finality_validator(&validator_id(&args)?)?),
+        "finalityElection" => erase(api.finality_election(page()?)),
         other => {
             return Err(BindingError::argument(format!(
                 "no node API operation is named {other:?}"
@@ -417,6 +445,9 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
         "roundValidators" => &["round"],
         "name" => &["name"],
         "asset" => &["assetId"],
+        "finalityStatus" | "finalityStall" | "finalityConfiguration" => &[],
+        "finalityValidator" => &["name", "address"],
+        "finalityElection" => &["page"],
         other => {
             return Err(BindingError::argument(format!(
                 "no node API operation is named {other:?}"

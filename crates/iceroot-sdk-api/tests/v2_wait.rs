@@ -443,3 +443,40 @@ fn the_loop_of_the_guide_runs_to_the_end_on_a_relay_that_has_the_block() {
         ]
     );
 }
+
+#[test]
+fn a_finalized_height_that_does_not_move_keeps_the_wait_asking_for_the_status() {
+    let host = Host { api: api() };
+    let mut wait = WaitFinal::in_block_of(hash(TX), tip());
+    host.in_block(
+        &mut wait,
+        tip(),
+        &ok("block-transaction.pending.answer.json"),
+    );
+    // The same finalized height (1, below the block at 2) again and again: the machine has no
+    // clock and no deadline, so it asks again each time and neither ends nor calls the
+    // transaction final.
+    for _ in 0..50 {
+        assert_eq!(
+            host.status(&mut wait, &ok("network-status.enforced.answer.json")),
+            Next::Ask(Want::Status)
+        );
+        assert_eq!(wait.progress().finalized_height, Some(1));
+        assert_eq!(wait.progress().block, Some(tip()));
+    }
+    // The chain's stall answer is shown apart and changes nothing in what is asked.
+    let stalled: FinalityStall =
+        serde_json::from_slice(&bytes("finality-stall.stalled.answer.json")).unwrap();
+    wait.stall(&Ok(stalled));
+    assert!(wait.progress().stall.unwrap().is_stalled());
+    assert_eq!(
+        host.status(&mut wait, &ok("network-status.enforced.answer.json")),
+        Next::Ask(Want::Status)
+    );
+    assert_eq!(wait.next(), Next::Ask(Want::Status));
+    // When the height does move to the block, the transaction is read again.
+    assert_eq!(
+        host.status(&mut wait, &ok("network-status.enforced-two.answer.json")),
+        Next::Ask(Want::InBlock(tip()))
+    );
+}

@@ -46,8 +46,9 @@ mod types;
 pub use error::{ChainMismatch, Error, ErrorCode, IndexerProblem, NodeError};
 pub use finality::{
     ElectionChange, ElectionEntry, ElectionFinality, ElectionRanking, FinalityConfiguration,
-    FinalityCounters, FinalityElection, FinalityMode, FinalityStatus, FinalityValidator,
-    FinalityValues, Jail, PendingChange, PendingRole, ValidatorFinality,
+    FinalityCounters, FinalityElection, FinalityMode, FinalityStall, FinalityStatus,
+    FinalityValidator, FinalityValues, Jail, PendingChange, PendingRole, StallLevel, StallState,
+    ValidatorFinality,
 };
 pub use indexer::*;
 pub use name_facts::NameFacts;

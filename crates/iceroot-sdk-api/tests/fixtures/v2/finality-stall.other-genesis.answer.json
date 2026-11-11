@@ -1,0 +1,11 @@
+{
+  "block_identifier": {
+    "index": 1,
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "timestamp": 1767225608000,
+  "enforced": true,
+  "level": "ok",
+  "rounds_since_progress": 1,
+  "last_finalized_at": 1
+}

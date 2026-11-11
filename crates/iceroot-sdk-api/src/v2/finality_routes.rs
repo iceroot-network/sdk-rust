@@ -10,7 +10,9 @@
 use serde_json::{Value, json};
 
 use super::error::Error;
-use super::finality::{FinalityConfiguration, FinalityElection, FinalityStatus, FinalityValidator};
+use super::finality::{
+    FinalityConfiguration, FinalityElection, FinalityStall, FinalityStatus, FinalityValidator,
+};
 use super::records::ValidatorId;
 use super::routes::{Api, Call, Paging, check_page, check_stamp, read};
 use super::types::{Block, FINALIZED, FINALIZED_HEIGHT, Status, Transaction, TransactionMetadata};
@@ -49,6 +51,23 @@ impl Api {
                     ));
                 }
                 Ok(status)
+            },
+        )
+    }
+
+    /// `/finality/stall`: the stall rule's level at the tip. On a network that does not enforce
+    /// finality the answer says so ([`StallState::NotEnforced`](super::StallState)) and is not an
+    /// error. Served by the relay.
+    pub fn finality_stall(&self) -> Call<FinalityStall> {
+        let body = Value::Object(self.common());
+        Call::new(
+            "/finality/stall",
+            &body,
+            self.context(),
+            |response, context| {
+                let stall: FinalityStall = read(response)?;
+                check_stamp(context, &stall.block_identifier)?;
+                Ok(stall)
             },
         )
     }

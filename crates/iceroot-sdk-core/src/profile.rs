@@ -15,6 +15,7 @@
 use std::fmt;
 
 use iceroot_sdk_api::Relay;
+use iceroot_sdk_api::v2::FinalityConfiguration;
 
 use crate::error::Error;
 
@@ -234,6 +235,15 @@ impl Capabilities {
     /// Whether the set has `capability`.
     pub const fn has(self, capability: Capability) -> bool {
         self.0 & capability.bit() != 0
+    }
+
+    /// The same set with `capability` switched on (`on`) or off.
+    pub const fn with(self, capability: Capability, on: bool) -> Capabilities {
+        if on {
+            Capabilities(self.0 | capability.bit())
+        } else {
+            Capabilities(self.0 & !capability.bit())
+        }
     }
 
     /// The capabilities in the set, in declaration order.
@@ -459,6 +469,29 @@ impl Profile {
         })?;
         self.chain.genesis_hash = Some(hash.iter().map(|byte| format!("{byte:02x}")).collect());
         Ok(self)
+    }
+
+    /// The same profile with the finality capability read from the relay's answer to
+    /// `/finality/configuration` ([`Api::finality_configuration`](iceroot_sdk_api::v2::Api::finality_configuration)):
+    /// on exactly when the network's milestone values enforce finality (`rules_from`), off on a
+    /// network that only runs the shadow mode and on one that does not lift the finality fields.
+    /// The capability is never assumed: a profile that has not been given an answer keeps it
+    /// off, and a later answer that says the network does not enforce finality switches it off
+    /// again.
+    ///
+    /// Provisional: for now the fact is read from the relay's answer, which a relay can get
+    /// wrong (a wrong answer can only hide the capability or show `finalized`, which a client
+    /// believes a relay about in any case). A later release may read it from the network's own
+    /// description instead and, where both are known and differ, report the description's value
+    /// together with the difference.
+    pub fn with_finality(self, configuration: &FinalityConfiguration) -> Profile {
+        let capabilities = self
+            .capabilities
+            .with(Capability::Finality, configuration.enforced());
+        Profile {
+            capabilities,
+            ..self
+        }
     }
 
     /// The profile id: `id-devnet` or a custom id.

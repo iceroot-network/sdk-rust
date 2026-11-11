@@ -133,6 +133,161 @@ pub struct FinalityStatus {
     pub other: Map<String, Value>,
 }
 
+/// The level of the stall rule at the tip's round.
+///
+/// This is the chain's own state, the progress of finality. It is not the state of a connection
+/// to a relay, which a client shows separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StallLevel {
+    /// Finality advances as it should.
+    Ok,
+    /// No advance for the alert number of rounds.
+    Stalled,
+    /// No advance for the pause number of rounds.
+    Paused,
+}
+
+/// What `/finality/stall` says: nothing on a network that does not enforce finality, else the
+/// level and the figures it rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallState {
+    /// The network does not enforce finality: there is no stall to report, and repeating the
+    /// request does not change that.
+    NotEnforced,
+    /// The network enforces finality.
+    Enforced {
+        /// The level of the stall rule.
+        level: StallLevel,
+        /// The rounds from the round of the last advance of the finalized height to the tip's
+        /// round.
+        rounds_since_progress: u64,
+        /// The height of the last block whose application advanced the finalized height.
+        last_finalized_at: u64,
+    },
+}
+
+impl StallState {
+    /// The level, `None` on a network that does not enforce finality.
+    pub const fn level(&self) -> Option<StallLevel> {
+        match self {
+            StallState::NotEnforced => None,
+            StallState::Enforced { level, .. } => Some(*level),
+        }
+    }
+
+    /// Whether finality has stopped advancing for the alert number of rounds or more (`Stalled`
+    /// or `Paused`). False on a network that does not enforce finality.
+    pub const fn is_stalled(&self) -> bool {
+        matches!(
+            self,
+            StallState::Enforced {
+                level: StallLevel::Stalled | StallLevel::Paused,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StallWire {
+    block_identifier: BlockIdentifier,
+    timestamp: u64,
+    enforced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<StallLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rounds_since_progress: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_finalized_at: Option<u64>,
+    #[serde(flatten)]
+    other: Map<String, Value>,
+}
+
+/// `/finality/stall`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StallWire", into = "StallWire")]
+pub struct FinalityStall {
+    /// The tip the answer is of.
+    pub block_identifier: BlockIdentifier,
+    /// The tip's time in milliseconds since 1970.
+    pub timestamp: u64,
+    /// The stall rule's state.
+    pub state: StallState,
+    /// Members a later release adds.
+    pub other: Map<String, Value>,
+}
+
+impl FinalityStall {
+    /// Whether the network enforces finality.
+    pub const fn enforced(&self) -> bool {
+        matches!(self.state, StallState::Enforced { .. })
+    }
+}
+
+impl TryFrom<StallWire> for FinalityStall {
+    type Error = String;
+
+    fn try_from(wire: StallWire) -> Result<Self, String> {
+        let state = match (
+            wire.enforced,
+            wire.level,
+            wire.rounds_since_progress,
+            wire.last_finalized_at,
+        ) {
+            (false, None, None, None) => StallState::NotEnforced,
+            (true, Some(level), Some(rounds_since_progress), Some(last_finalized_at)) => {
+                StallState::Enforced {
+                    level,
+                    rounds_since_progress,
+                    last_finalized_at,
+                }
+            }
+            (false, ..) => {
+                return Err("a network that does not enforce finality has no stall members".into());
+            }
+            (true, ..) => {
+                return Err(
+                    "a network that enforces finality gives the level and both figures".into(),
+                );
+            }
+        };
+        Ok(FinalityStall {
+            block_identifier: wire.block_identifier,
+            timestamp: wire.timestamp,
+            state,
+            other: wire.other,
+        })
+    }
+}
+
+impl From<FinalityStall> for StallWire {
+    fn from(stall: FinalityStall) -> Self {
+        let (enforced, level, rounds_since_progress, last_finalized_at) = match stall.state {
+            StallState::NotEnforced => (false, None, None, None),
+            StallState::Enforced {
+                level,
+                rounds_since_progress,
+                last_finalized_at,
+            } => (
+                true,
+                Some(level),
+                Some(rounds_since_progress),
+                Some(last_finalized_at),
+            ),
+        };
+        StallWire {
+            block_identifier: stall.block_identifier,
+            timestamp: stall.timestamp,
+            enforced,
+            level,
+            rounds_since_progress,
+            last_finalized_at,
+            other: stall.other,
+        }
+    }
+}
+
 /// The jail of a validator, while it lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Jail {

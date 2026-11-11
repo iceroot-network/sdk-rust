@@ -17,9 +17,9 @@ use std::path::PathBuf;
 use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{
     Api, BlockAnswer, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Error, ErrorCode,
-    FinalityConfiguration, FinalityElection, FinalityMode, FinalityStatus, FinalityValidator,
-    Hash32, Paging, PartialBlockIdentifier, PendingRole, Status, TransactionAnswer, Unchecked,
-    ValidatorId,
+    FinalityConfiguration, FinalityElection, FinalityMode, FinalityStall, FinalityStatus,
+    FinalityValidator, Hash32, Paging, PartialBlockIdentifier, PendingRole, StallLevel, StallState,
+    Status, TransactionAnswer, Unchecked, ValidatorId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -155,6 +155,49 @@ fn the_finality_status_follows_the_example_of_the_specification() {
     let read: FinalityStatus = serde_json::from_value(extended.clone()).unwrap();
     assert_eq!(read.other["next_thing"], json!({ "a": 1 }));
     assert_eq!(serde_json::to_value(&read).unwrap(), extended);
+}
+
+#[test]
+fn the_stall_state_has_the_three_levels_and_the_unenforced_answer_is_not_one_of_them() {
+    for (name, level, rounds) in [
+        ("ok", StallLevel::Ok, 1),
+        ("stalled", StallLevel::Stalled, 12),
+        ("paused", StallLevel::Paused, 40),
+    ] {
+        let stall: FinalityStall = loses_nothing(&format!("finality-stall.{name}.answer.json"));
+        assert!(stall.enforced());
+        assert_eq!(
+            stall.state,
+            StallState::Enforced {
+                level,
+                rounds_since_progress: rounds,
+                last_finalized_at: 1
+            }
+        );
+        assert_eq!(stall.state.level(), Some(level));
+        assert_eq!(stall.state.is_stalled(), level != StallLevel::Ok);
+    }
+    let none: FinalityStall = loses_nothing("finality-stall.not-enforced.answer.json");
+    assert!(!none.enforced());
+    assert_eq!(none.state, StallState::NotEnforced);
+    assert_eq!(none.state.level(), None);
+    assert!(!none.state.is_stalled());
+
+    // An answer that says one thing and shows the other is refused.
+    assert!(refused::<FinalityStall>(
+        value("finality-stall.not-enforced.answer.json"),
+        |answer| answer["level"] = json!("ok")
+    ));
+    assert!(refused::<FinalityStall>(
+        value("finality-stall.ok.answer.json"),
+        |answer| {
+            answer.as_object_mut().unwrap().remove("last_finalized_at");
+        }
+    ));
+    assert!(refused::<FinalityStall>(
+        value("finality-stall.ok.answer.json"),
+        |answer| answer["level"] = json!("broken")
+    ));
 }
 
 #[test]
@@ -381,6 +424,36 @@ fn a_finality_answer_of_another_genesis_is_not_believed() {
             .decode(&answer("finality-configuration.other-genesis.answer.json")),
         Err(Error::WrongChain(_))
     ));
+}
+
+#[test]
+fn a_stall_answer_of_another_genesis_is_not_believed() {
+    assert!(matches!(
+        api()
+            .finality_stall()
+            .decode(&answer("finality-stall.other-genesis.answer.json")),
+        Err(Error::WrongChain(_))
+    ));
+}
+
+#[test]
+fn the_stall_is_asked_for_and_read() {
+    let api = api();
+    let call = api.finality_stall();
+    sends(&call, "/finality/stall", "request-common.json");
+    let stalled = call
+        .decode(&answer("finality-stall.stalled.answer.json"))
+        .unwrap();
+    assert_eq!(stalled.state.level(), Some(StallLevel::Stalled));
+    let none = call
+        .decode(&answer("finality-stall.not-enforced.answer.json"))
+        .unwrap();
+    assert_eq!(none.state, StallState::NotEnforced);
+    // The two do not mix.
+    assert!(is_bad(call.decode(&edited(
+        "finality-stall.not-enforced.answer.json",
+        |a| a["rounds_since_progress"] = json!(0)
+    ))));
 }
 
 #[test]

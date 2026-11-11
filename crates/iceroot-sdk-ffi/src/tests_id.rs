@@ -535,6 +535,33 @@ fn a_wait_started_in_its_block_runs_to_final_with_the_hosts_own_requests() {
 }
 
 #[test]
+fn a_wait_that_is_still_asking_is_gone_once_it_is_released() {
+    let mut session = Session::default();
+    let wait = started(&mut session, TX, Some(tip()));
+    // It is asking for the transaction in its block: the request is served while the handle is held.
+    let held = call(
+        &mut session,
+        json!({"op":"idFinalityWaitRequest","wait":wait}),
+    );
+    assert_eq!(held["result"]["target"], "/block/transaction", "{held}");
+    call(
+        &mut session,
+        json!({"op":"idFinalityWaitRelease","wait":wait}),
+    );
+    let gone = call(
+        &mut session,
+        json!({"op":"idFinalityWaitRequest","wait":wait}),
+    );
+    assert_eq!(gone["error"]["code"], "InvalidArgument", "{gone}");
+    assert!(
+        gone["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("released or unknown")),
+        "{gone}"
+    );
+}
+
+#[test]
 fn a_wait_from_the_pool_says_when_it_needs_the_block_and_a_network_without_finality_ends_it() {
     let mut session = Session::default();
     let wait = started(&mut session, TX, None);

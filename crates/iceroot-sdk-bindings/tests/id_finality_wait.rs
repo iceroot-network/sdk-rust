@@ -119,6 +119,28 @@ fn in_block(block: Value) -> Value {
     json!({ "next": "ask", "want": "inBlock", "block": block })
 }
 
+/// The body of the request the wait names next, as the host sends it.
+fn body_of(wait: &mut FinalityWait, session: &Session) -> (String, Value) {
+    let sent = json_of(&wait.request(session).unwrap());
+    let target = sent["target"].as_str().unwrap().to_owned();
+    (target, json_of(sent["body"].as_str().unwrap()))
+}
+
+#[test]
+fn the_requests_of_the_wait_name_the_transaction_and_never_ask_for_its_raw_bytes() {
+    let session = session();
+    let mut pool = FinalityWait::new(TX).unwrap();
+    let (target, body) = body_of(&mut pool, &session);
+    assert_eq!(target, "/mempool/transaction");
+    assert_eq!(body["transaction_identifier"]["hash"], TX);
+    assert!(body.get("include_raw").is_none(), "{body}");
+    let mut in_block = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+    let (target, body) = body_of(&mut in_block, &session);
+    assert_eq!(target, "/block/transaction");
+    assert_eq!(body["transaction_identifier"]["hash"], TX);
+    assert!(body.get("include_raw").is_none(), "{body}");
+}
+
 #[test]
 fn a_transaction_is_waited_for_from_the_pool_to_a_final_block_with_the_hosts_own_sleeping() {
     let session = session();

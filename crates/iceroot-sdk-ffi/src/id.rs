@@ -1,12 +1,34 @@
-//! The chain's own formats for the Go host: message signatures and sign-in version 2.
+//! The chain's own formats for the Go host: message signatures and sign-in version 2, and the wait
+//! for a transaction to be final.
 //!
 //! A chain is loaded once and held by handle, as are the ML-DSA-65 keys; a key's secret never
 //! leaves the session. Every operation name begins with `id`.
+//!
+//! The wait for finality is held by handle too. It owns a relay's session, held to the profile's
+//! chain, and the state machine of the SDK's node API client; the host (Go) sends every request
+//! and sleeps between two of them, and the module never waits. The operations:
+//!
+//! | Operation | Arguments | Result |
+//! |---|---|---|
+//! | `idFinalityWaitStart` | `profile`, `network`, `transaction`, `block?` (`{ index, hash }`) | `{ handle, request }`: the relay's configuration request |
+//! | `idFinalityWaitConfigure` | `wait`, `status`, `headers`, `body` | the next step, once the relay's answer was read and held to the chain |
+//! | `idFinalityWaitRequest` | `wait` | the request for the step that is next |
+//! | `idFinalityWaitFeed` | `wait`, `status`, `headers`, `body` | the next step |
+//! | `idFinalityWaitRelease` | `wait` | nothing |
+//! | `idProfileFinality` | `profile`, `configuration` | `{ capabilities }`: the profile's capabilities once the relay's `finalityConfiguration` answer is read |
+//!
+//! A request is `{ method, path, query, body, target, headers }` and a step is the JSON of
+//! `iceroot_sdk_bindings::id::wait`. `headers` is a JSON array of `[name, value]` pairs and `body`
+//! is the answer's text. The step `locate` asks an indexer, which this module has no client of: the
+//! host starts the wait with the block it knows (`block`), and a transaction the pool let go of
+//! before the block was known ends the wait for the host to decide.
 
 use std::collections::BTreeMap;
 
+use iceroot_sdk_bindings::id::api::{Session as RelaySession, profile_with_finality};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::id::wait::FinalityWait;
 use iceroot_sdk_bindings::id::{hex_encode, parse_hrp, signin};
 use iceroot_sdk_bindings::{BindingError, Result};
 use serde_json::{Value, json};
@@ -20,7 +42,19 @@ use crate::dispatch::{
 pub(crate) struct IdState {
     keys: BTreeMap<u32, IdKey>,
     chains: BTreeMap<u32, IdChainHandle>,
+    waits: BTreeMap<u32, WaitEntry>,
     next: u32,
+}
+
+/// One wait for finality: the relay's session it is held to, and the wait itself.
+struct WaitEntry {
+    session: RelaySession,
+    wait: FinalityWait,
+}
+
+/// The headers of an answer as the host sent them: a JSON array of pairs, or none.
+fn headers_of(v: &Value) -> String {
+    v.get("headers").map_or_else(String::new, Value::to_string)
 }
 
 fn milliseconds(v: &Value) -> Result<f64> {
@@ -51,6 +85,12 @@ impl IdState {
                 "key is released or belongs to another session",
             )
         })
+    }
+
+    fn wait(&mut self, v: &Value) -> Result<&mut WaitEntry> {
+        self.waits
+            .get_mut(&number(v, "wait")?)
+            .ok_or_else(|| BindingError::argument("wait is released or unknown"))
     }
 
     fn insert_key(&mut self, key: IdKey, hrp: &str) -> Result<Value> {
@@ -165,7 +205,59 @@ impl IdState {
                 text(v, "publicKey")?,
                 text(v, "signature")?,
             ))),
+            "idFinalityWaitStart" => {
+                let session = RelaySession::new(&profile(v)?, text(v, "network")?)?;
+                let transaction = text(v, "transaction")?;
+                let wait = match v.get("block") {
+                    None | Some(Value::Null) => FinalityWait::new(transaction)?,
+                    Some(block) => FinalityWait::in_block_of(transaction, &block.to_string())?,
+                };
+                let request = parsed(session.configuration().request())?;
+                let handle = self.handle()?;
+                self.waits.insert(handle, WaitEntry { session, wait });
+                Ok(json!({"handle": handle, "request": request}))
+            }
+            "idFinalityWaitConfigure" => {
+                let entry = self.wait(v)?;
+                let answer = bytes_of(v, "body")?;
+                entry.session.accept_configuration(
+                    u16::try_from(number(v, "status")?)
+                        .map_err(|_| BindingError::argument("status must be an HTTP status"))?,
+                    &headers_of(v),
+                    &answer,
+                )?;
+                parsed(entry.wait.next())
+            }
+            "idFinalityWaitRequest" => {
+                let entry = self.wait(v)?;
+                parsed(entry.wait.request(&entry.session)?)
+            }
+            "idFinalityWaitFeed" => {
+                let entry = self.wait(v)?;
+                let answer = bytes_of(v, "body")?;
+                parsed(
+                    entry.wait.feed(
+                        u16::try_from(number(v, "status")?)
+                            .map_err(|_| BindingError::argument("status must be an HTTP status"))?,
+                        &headers_of(v),
+                        &answer,
+                    )?,
+                )
+            }
+            "idFinalityWaitRelease" => {
+                self.waits.remove(&number(v, "wait")?);
+                Ok(Value::Null)
+            }
+            "idProfileFinality" => {
+                let with = profile_with_finality(&profile(v)?, text(v, "configuration")?)?;
+                Ok(json!({"capabilities": iceroot_sdk_bindings::profile::capabilities(&with)}))
+            }
             _ => Err(BindingError::argument("unknown operation")),
         }
     }
+}
+
+/// The text of the answer in `name`, as the bytes the core reads.
+fn bytes_of(v: &Value, name: &str) -> Result<Vec<u8>> {
+    Ok(text(v, name)?.as_bytes().to_vec())
 }

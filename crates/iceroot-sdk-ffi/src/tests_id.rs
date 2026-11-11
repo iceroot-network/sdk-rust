@@ -407,3 +407,251 @@ fn a_key_opened_from_a_keystore_is_gone_once_released() {
         "{again}"
     );
 }
+
+// ---- the wait for a transaction to be final ----
+
+const FIN_GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
+const TIP: &str = "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe";
+const TX: &str = "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378";
+const GENESIS_TX: &str = "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c";
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../iceroot-sdk-api/tests/fixtures/v2/",
+            $name,
+            ".json"
+        ))
+    };
+}
+
+/// The profile as the Go host writes it, pinning the chain of the recorded answers.
+fn pinned_profile() -> Value {
+    json!({"id":"id-devnet","backend":"iceroot","api":{"relays":["http://127.0.0.1:4003/api"]},
+        "chain":{"chainId":"27668","genesisHash":FIN_GENESIS},"keyScheme":"slip10-mldsa65","coinType":1})
+}
+
+fn tip() -> Value {
+    json!({"index":2,"hash":TIP})
+}
+
+/// A wait for `transaction`, started (in the block `block`, when given) and held to the relay whose
+/// configuration answer was read.
+fn started(session: &mut Session, transaction: &str, block: Option<Value>) -> u64 {
+    let mut request = json!({"op":"idFinalityWaitStart","profile":pinned_profile(),
+        "network":"iceroot-devnet","transaction":transaction});
+    if let Some(block) = block {
+        request["block"] = block;
+    }
+    let start = call(session, request);
+    assert_eq!(
+        start["result"]["request"]["target"], "/network/configuration",
+        "{start}"
+    );
+    assert_eq!(start["result"]["request"]["method"], "POST");
+    let wait = start["result"]["handle"].as_u64().unwrap();
+    let configured = call(
+        session,
+        json!({"op":"idFinalityWaitConfigure","wait":wait,"status":200,"headers":[],
+            "body":fixture!("network-configuration.answer")}),
+    );
+    assert!(configured.get("error").is_none(), "{configured}");
+    wait
+}
+
+/// The request the wait names, then the answer handed back.
+fn step(session: &mut Session, wait: u64, status: u16, body: &str) -> Value {
+    let request = call(session, json!({"op":"idFinalityWaitRequest","wait":wait}));
+    assert!(request["result"]["target"].is_string(), "{request}");
+    let next = call(
+        session,
+        json!({"op":"idFinalityWaitFeed","wait":wait,"status":status,"headers":[],"body":body}),
+    );
+    next["result"].clone()
+}
+
+#[test]
+fn a_wait_started_in_its_block_runs_to_final_with_the_hosts_own_requests() {
+    let mut session = Session::default();
+    let wait = started(&mut session, TX, Some(tip()));
+    let request = call(
+        &mut session,
+        json!({"op":"idFinalityWaitRequest","wait":wait}),
+    );
+    assert_eq!(
+        request["result"]["target"], "/block/transaction",
+        "{request}"
+    );
+    let body: Value = serde_json::from_str(request["result"]["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["transaction_identifier"]["hash"], TX);
+    assert_eq!(body["block_identifier"], tip());
+    let next = call(
+        &mut session,
+        json!({"op":"idFinalityWaitFeed","wait":wait,"status":200,
+            "body":fixture!("block-transaction.pending.answer")}),
+    );
+    assert_eq!(
+        next["result"],
+        json!({"next":"ask","want":"status"}),
+        "{next}"
+    );
+    // The finalized height is below the block: the same is asked again, and the host sleeps.
+    let next = step(
+        &mut session,
+        wait,
+        200,
+        fixture!("network-status.enforced.answer"),
+    );
+    assert_eq!(next, json!({"next":"ask","want":"status"}));
+    // It reaches the block: the transaction is read again, and its own view says final.
+    let next = step(
+        &mut session,
+        wait,
+        200,
+        fixture!("network-status.enforced-two.answer"),
+    );
+    assert_eq!(next, json!({"next":"ask","want":"inBlock","block":tip()}));
+    let next = step(
+        &mut session,
+        wait,
+        200,
+        fixture!("block-transaction.pending-final.answer"),
+    );
+    assert_eq!(next, json!({"next":"final","block":tip()}));
+    let over = call(
+        &mut session,
+        json!({"op":"idFinalityWaitRequest","wait":wait}),
+    );
+    assert_eq!(over["error"]["code"], "InvalidArgument", "{over}");
+    call(
+        &mut session,
+        json!({"op":"idFinalityWaitRelease","wait":wait}),
+    );
+    let gone = call(
+        &mut session,
+        json!({"op":"idFinalityWaitRequest","wait":wait}),
+    );
+    assert_eq!(gone["error"]["code"], "InvalidArgument", "{gone}");
+}
+
+#[test]
+fn a_wait_from_the_pool_says_when_it_needs_the_block_and_a_network_without_finality_ends_it() {
+    let mut session = Session::default();
+    let wait = started(&mut session, TX, None);
+    let next = step(
+        &mut session,
+        wait,
+        200,
+        fixture!("mempool-transaction.answer"),
+    );
+    assert_eq!(next, json!({"next":"ask","want":"pool"}));
+    // The pool let it go: the block is the indexer's to say, which this module has no client of.
+    let next = step(
+        &mut session,
+        wait,
+        404,
+        fixture!("error-transaction-not-found.answer"),
+    );
+    assert_eq!(next, json!({"next":"ask","want":"locate"}));
+    let refused = call(
+        &mut session,
+        json!({"op":"idFinalityWaitRequest","wait":wait}),
+    );
+    assert_eq!(refused["error"]["code"], "InvalidArgument", "{refused}");
+
+    // A network that does not enforce finality: the answers have no finality member.
+    let wait = started(
+        &mut session,
+        GENESIS_TX,
+        Some(json!({"index":1,"hash":FIN_GENESIS})),
+    );
+    let next = step(
+        &mut session,
+        wait,
+        200,
+        fixture!("block-transaction.answer"),
+    );
+    assert_eq!(next, json!({"next":"stop","reason":"notEnforced"}));
+}
+
+#[test]
+fn a_relay_of_another_chain_is_refused_and_so_is_a_handle_that_does_not_exist() {
+    let mut session = Session::default();
+    let start = call(
+        &mut session,
+        json!({"op":"idFinalityWaitStart","profile":pinned_profile(),
+            "network":"iceroot-devnet","transaction":TX}),
+    );
+    let wait = start["result"]["handle"].as_u64().unwrap();
+    let refused = call(
+        &mut session,
+        json!({"op":"idFinalityWaitConfigure","wait":wait,"status":200,"headers":[],
+            "body":fixture!("network-configuration.other-genesis.answer")}),
+    );
+    assert_eq!(refused["error"]["code"], "WrongChain", "{refused}");
+    // Until a relay was accepted nothing is asked.
+    let unchecked = call(
+        &mut session,
+        json!({"op":"idFinalityWaitRequest","wait":wait}),
+    );
+    assert_eq!(unchecked["error"]["code"], "RelayNotChecked", "{unchecked}");
+    for op in [
+        "idFinalityWaitRequest",
+        "idFinalityWaitFeed",
+        "idFinalityWaitConfigure",
+    ] {
+        let missing = call(
+            &mut session,
+            json!({"op":op,"wait":9999,"status":200,"headers":[],"body":"{}"}),
+        );
+        assert_eq!(
+            missing["error"]["code"], "InvalidArgument",
+            "{op}: {missing}"
+        );
+    }
+    // A transaction is 64 hexadecimal digits; a status is an HTTP status.
+    let bad = call(
+        &mut session,
+        json!({"op":"idFinalityWaitStart","profile":pinned_profile(),
+            "network":"iceroot-devnet","transaction":"abc"}),
+    );
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+    let wait = started(&mut session, TX, Some(tip()));
+    let bad = call(
+        &mut session,
+        json!({"op":"idFinalityWaitFeed","wait":wait,"status":70000,"body":"{}"}),
+    );
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+}
+
+#[test]
+fn the_capability_follows_the_answer_of_the_relay() {
+    let mut session = Session::default();
+    let with = |session: &mut Session, configuration: &str| {
+        call(
+            session,
+            json!({"op":"idProfileFinality","profile":pinned_profile(),"configuration":configuration}),
+        )
+    };
+    let on = with(&mut session, fixture!("finality-configuration.answer"));
+    assert!(
+        on["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("finality")),
+        "{on}"
+    );
+    let off = with(
+        &mut session,
+        fixture!("finality-configuration.not-enforced.answer"),
+    );
+    assert!(
+        !off["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("finality")),
+        "{off}"
+    );
+    let bad = with(&mut session, "{}");
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+}

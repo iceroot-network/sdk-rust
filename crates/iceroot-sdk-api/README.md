@@ -14,6 +14,62 @@ The module `v2` is the client for the IceRoot chain's own node API: every route 
 
 Every request is a `Call<T>`: `call.request()` is the `POST` to send under the relay's base path, `call.decode(&response)` reads the answer. A rate limit is `Error::RateLimited { retry_after }` (the transport waits and sends the same call again); an error of the node's table is `Error::Node` with an `ErrorCode`. `AccountDetails::next_nonce` gives the next nonce (the node's pool count plus one); `iceroot_sdk_id::relay::fee_schedule` reads the fee floor from the configuration.
 
+## Finality (`v2`)
+
+A network either enforces finality or it does not. On one that does not, no answer carries a finality member, and the client never invents one: a missing member is `None`, never `false` or 0.
+
+| What | Where |
+|---|---|
+| Whether a block is final | `Block::finalized()` and `Transaction::finalized()` (the `finalized` member of a block's description and of a transaction in a block) |
+| The finalized height | `Status::finalized_height()` (the member of `/network/status`; it can step back after a branch switch above it) |
+| The tally's figures | `Api::finality_status()`: the mode (`shadow` or `enforced`), the finalized height, the window lag |
+| The stall | `Api::finality_stall()`: `StallState::NotEnforced`, or the level `Ok`, `Stalled` or `Paused` with the rounds since progress. It is the chain's state, apart from the state of a connection |
+| One validator | `Api::finality_validator()`: the seat, the two ranks, the jail and the pending change |
+| The election check | `Api::finality_election()`, a page of the ranking at a time (`FinalityElection::next_paging`) |
+| The rules | `Api::finality_configuration()`: whether the network enforces finality and the eight values in force |
+
+The readers hold an answer to what was asked and to the specification's figures: the lag is the tip less the finalized height, a finalized height is never above the tip, a transaction agrees with its block, a transaction of the pool has no finality member, and an answer that says the network does not enforce finality has none of the enforced members. An unknown member a later release adds is kept in `other`. The indexer does not serve the `/finality/*` routes.
+
+The finality capability of a profile is off until a relay's `/finality/configuration` says the network enforces finality: `Profile::with_finality(&configuration)` in `iceroot-sdk-core`. This is provisional: for now it is read from the relay, which can get it wrong; a later release may read it from the network's own description.
+
+### Waiting for a transaction to be final
+
+`WaitFinal` is a state machine that the host drives. It is given the transaction's id and the answers it gets; it says what to ask next and when the transaction is final. It never sleeps and holds no clock: how long to wait between requests and when to give up are the host's.
+
+```rust,no_run
+use iceroot_sdk_api::v2::wait::{Next, Want};
+use iceroot_sdk_api::v2::{Api, Hash32, WaitFinal};
+
+# fn send(_: &iceroot_sdk_api::Request) -> iceroot_sdk_api::Response { unimplemented!() }
+# fn run(api: &Api, id: Hash32) {
+let mut wait = WaitFinal::new(id);
+loop {
+    match wait.next() {
+        Next::Ask(Want::Pool) => {
+            let call = api.mempool_transaction(id, false);
+            wait.pool(&call.decode(&send(call.request())));
+        }
+        Next::Ask(Want::InBlock(block)) => {
+            let call = api.block_transaction(block, id, false);
+            wait.in_block(&call.decode(&send(call.request())));
+        }
+        Next::Ask(Want::Status) => {
+            let call = api.status();
+            wait.status(&call.decode(&send(call.request())));
+        }
+        // `Locate` needs an indexer (`search_transactions`); a host without one starts with
+        // `WaitFinal::in_block_of` when it knows the block.
+        Next::Ask(Want::Locate) => return,
+        Next::Final { block } => { let _ = block; return }
+        Next::Stop(_) => return,
+    }
+    // Sleep here, for as long as the host wants, and stop here when it has waited long enough.
+}
+# }
+```
+
+Only the transaction's own `finalized` member, read in its block, makes it final; the finalized height only says when to read it again. A block that is gone sends the machine back to look for the transaction. A network that does not enforce finality ends the wait with `Stop::NotEnforced`. A `block.finalized` notice of the indexer's event stream can be fed with `finalized_block`, and a `/finality/stall` answer with `stall`.
+
 ## Rate limit
 
 The node allows 100 requests per 60 seconds per client address and answers HTTP 429 beyond that. `RequestBudget` spends requests against a `RateLimit` before they are sent, and `Backoff` spaces retries after a 429. A `Retry-After` is honoured up to `Backoff::MAX_RETRY_AFTER` (one minute); a longer one ends the retries instead of blocking the client. Both take the time as an argument, so they work in WebAssembly as well.

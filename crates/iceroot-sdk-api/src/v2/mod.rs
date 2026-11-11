@@ -42,6 +42,7 @@ mod routes;
 mod scalar;
 mod submit;
 mod types;
+pub mod wait;
 
 pub use error::{ChainMismatch, Error, ErrorCode, IndexerProblem, NodeError};
 pub use finality::{
@@ -65,3 +66,4 @@ pub use submit::{
     Submission, SubmitAnswer,
 };
 pub use types::*;
+pub use wait::WaitFinal;

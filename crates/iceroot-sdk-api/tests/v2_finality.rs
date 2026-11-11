@@ -14,13 +14,20 @@
 use std::fs;
 use std::path::PathBuf;
 
+use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{
-    BlockAnswer, FinalityConfiguration, FinalityElection, FinalityMode, FinalityStatus,
-    FinalityValidator, PendingRole, Status, TransactionAnswer,
+    Api, BlockAnswer, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Error, ErrorCode,
+    FinalityConfiguration, FinalityElection, FinalityMode, FinalityStatus, FinalityValidator,
+    Hash32, Paging, PartialBlockIdentifier, PendingRole, Status, TransactionAnswer, Unchecked,
+    ValidatorId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+const GENESIS: &str = "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb";
+const TIP: &str = "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe";
+const POOL_TX: &str = "ab5de93e311dd1430b1c69616b8b693028ba985dcfaef649f9a8071256f3c378";
 
 fn bytes(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
@@ -277,4 +284,324 @@ fn the_configuration_has_its_eight_values_only_where_the_rules_are_enforced() {
             answer.as_object_mut().unwrap().remove("rules_from_height");
         }
     ));
+}
+
+fn hash(text: &str) -> Hash32 {
+    Hash32::from_hex(text).unwrap()
+}
+
+fn answer(name: &str) -> Response {
+    Response::new(200, bytes(name))
+}
+
+fn api() -> Api {
+    let pin = ChainPin::new(Some(27668), Some(*hash(GENESIS).as_bytes())).unwrap();
+    let relay = Unchecked::new(pin, "iceroot-devnet").unwrap();
+    let configuration: Configuration = relay
+        .configuration()
+        .decode(&answer("network-configuration.answer.json"))
+        .unwrap();
+    relay.accept(&configuration).unwrap()
+}
+
+/// The request is a POST of the fixture's body to the route.
+fn sends<T>(call: &iceroot_sdk_api::v2::Call<T>, route: &str, fixture: &str) {
+    let request = call.request();
+    assert_eq!(request.path(), route);
+    assert!(request.query().is_empty());
+    let body: Value = serde_json::from_str(request.body().unwrap()).unwrap();
+    assert_eq!(body, value(fixture), "{route}");
+}
+
+/// The answer in `name` with one plain edit, as a status 200 response.
+fn edited(name: &str, edit: impl FnOnce(&mut Value)) -> Response {
+    let mut body = value(name);
+    edit(&mut body);
+    Response::new(200, serde_json::to_vec(&body).unwrap())
+}
+
+fn is_bad(result: Result<impl std::fmt::Debug, Error>) -> bool {
+    matches!(result, Err(Error::BadResponse { .. }))
+}
+
+#[test]
+fn the_finality_status_is_asked_for_and_read_with_its_figures_held_to_the_tip() {
+    let api = api();
+    let call = api.finality_status();
+    sends(&call, "/finality/status", "request-common.json");
+    let status = call
+        .decode(&answer("finality-status.enforced.answer.json"))
+        .unwrap();
+    assert_eq!(status.mode, FinalityMode::Enforced);
+    assert_eq!(
+        status.window_lag,
+        status.block_identifier.index - status.finalized_height
+    );
+    // The specification's own example, of another tip, reads as it is written.
+    let shadow = call
+        .decode(&answer("finality-status.shadow.answer.json"))
+        .unwrap();
+    assert_eq!((shadow.finalized_height, shadow.window_lag), (190, 110));
+
+    // A lag that is not the tip less the finalized height, and a finalized height above the tip,
+    // are not figures of one tally.
+    assert!(is_bad(
+        call.decode(&edited(
+            "finality-status.enforced.answer.json",
+            |a| a["window_lag"] = json!(0)
+        ))
+    ));
+    assert!(is_bad(call.decode(&edited(
+        "finality-status.enforced.answer.json",
+        |a| {
+            a["finalized_height"] = json!(3);
+            a["window_lag"] = json!(0);
+        }
+    ))));
+    // A member of the wrong type, or one missing, is an answer of the wrong shape.
+    assert!(is_bad(
+        call.decode(&edited(
+            "finality-status.enforced.answer.json",
+            |a| a["mode"] = json!("both")
+        ))
+    ));
+}
+
+#[test]
+fn a_finality_answer_of_another_genesis_is_not_believed() {
+    // The recorded form of a relay of another chain: the block of height 1 is not the pinned one.
+    let api = api();
+    assert!(matches!(
+        api.finality_status()
+            .decode(&answer("finality-status.other-genesis.answer.json")),
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
+    ));
+    assert!(matches!(
+        api.finality_configuration()
+            .decode(&answer("finality-configuration.other-genesis.answer.json")),
+        Err(Error::WrongChain(_))
+    ));
+}
+
+#[test]
+fn the_validator_is_asked_for_by_name_or_address_and_read() {
+    let api = api();
+    let by_name = ValidatorId::Name("exampleval".into());
+    let call = api.finality_validator(&by_name).unwrap();
+    sends(
+        &call,
+        "/finality/validator",
+        "finality-validator.request.json",
+    );
+    let jailed = call
+        .decode(&answer("finality-validator.jailed.answer.json"))
+        .unwrap();
+    assert_eq!(jailed.detail.unwrap().jailed.unwrap().evidence_height, 12);
+    // By address, in either case; a bad name or address is refused before anything is sent.
+    let address = "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5";
+    let call = api
+        .finality_validator(&ValidatorId::Address(address.to_uppercase()))
+        .unwrap();
+    let body: Value = serde_json::from_str(call.request().body().unwrap()).unwrap();
+    assert_eq!(body["validator_identifier"], json!({ "address": address }));
+    assert!(matches!(
+        api.finality_validator(&ValidatorId::Name("Bad Name".into())),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        api.finality_validator(&ValidatorId::Address("tice1nope".into())),
+        Err(Error::InvalidRequest { .. })
+    ));
+}
+
+#[test]
+fn the_configuration_is_asked_for_and_read() {
+    let api = api();
+    let call = api.finality_configuration();
+    sends(&call, "/finality/configuration", "request-common.json");
+    let enforced = call
+        .decode(&answer("finality-configuration.answer.json"))
+        .unwrap();
+    assert!(enforced.enforced() && enforced.values.is_some());
+    let shadow = call
+        .decode(&answer("finality-configuration.not-enforced.answer.json"))
+        .unwrap();
+    assert!(!shadow.enforced() && shadow.values.is_none());
+}
+
+#[test]
+fn the_election_is_paged_by_the_rules_of_every_list() {
+    let api = api();
+    let first = Paging::new(0, 2).unwrap();
+    let call = api.finality_election(first);
+    sends(
+        &call,
+        "/finality/election",
+        "finality-election.request.json",
+    );
+    let page = call
+        .decode(&answer("finality-election.page.answer.json"))
+        .unwrap();
+    assert_eq!(page.next_paging(first), Some(Paging::new(2, 2).unwrap()));
+    let whole = call
+        .decode(&answer("finality-election.answer.json"))
+        .unwrap();
+    assert_eq!(whole.next_paging(first), None);
+    // A round that was not checked has no page, and a network that does not enforce has none.
+    let unchecked = call
+        .decode(&answer("finality-election.unchecked.answer.json"))
+        .unwrap();
+    assert_eq!(unchecked.next_paging(first), None);
+    let none = call
+        .decode(&answer("finality-election.not-enforced.answer.json"))
+        .unwrap();
+    assert!(!none.enforced());
+
+    // More entries than the page holds, a next offset that is not the end of the page, and a page
+    // that says more remain while holding none, all break the paging rules.
+    assert!(is_bad(
+        api.finality_election(Paging::new(0, 1).unwrap())
+            .decode(&answer("finality-election.answer.json"))
+    ));
+    assert!(is_bad(
+        call.decode(&edited(
+            "finality-election.page.answer.json",
+            |a| a["next_offset"] = json!(3)
+        ))
+    ));
+    assert!(is_bad(call.decode(&edited(
+        "finality-election.answer.json",
+        |a| a["total_count"] = json!(5)
+    ))));
+}
+
+#[test]
+fn errors_of_the_finality_routes_are_the_nodes_table() {
+    let api = api();
+    let failure = |body: &str, status: u16| {
+        Response::new(status, bytes(&format!("error-{body}.answer.json")))
+    };
+    // `unavailable` is a node that cannot say now: the host may ask again.
+    let error = api
+        .finality_status()
+        .decode(&failure("unavailable", 503))
+        .unwrap_err();
+    assert!(error.is_retryable());
+    assert!(matches!(&error, Error::Node(node) if node.code == ErrorCode::Unavailable));
+    // An indexer does not serve the routes.
+    let error = api
+        .finality_configuration()
+        .decode(&failure("not-supported", 501))
+        .unwrap_err();
+    assert!(matches!(&error, Error::Node(node) if node.code == ErrorCode::NotSupported));
+    assert!(!error.is_retryable());
+    let error = api
+        .finality_validator(&ValidatorId::Name("exampleval".into()))
+        .unwrap()
+        .decode(&failure("validator-not-found", 404))
+        .unwrap_err();
+    assert!(matches!(&error, Error::Node(node) if node.code == ErrorCode::ValidatorNotFound));
+}
+
+#[test]
+fn the_finality_members_of_the_other_readers_are_held_to_the_specification() {
+    let api = api();
+    // The recorded answers of a network without finality still read as before.
+    assert!(
+        api.status()
+            .decode(&answer("network-status.answer.json"))
+            .is_ok()
+    );
+    let status = api
+        .status()
+        .decode(&answer("network-status.enforced.answer.json"))
+        .unwrap();
+    assert_eq!(status.finalized_height(), Some(1));
+    // A finalized height above the tip, 0 and a text are not heights of the chain.
+    for bad in [json!(3), json!(0), json!("1"), json!(1.5)] {
+        assert!(
+            is_bad(api.status().decode(&edited(
+                "network-status.enforced.answer.json",
+                |a| a["metadata"]["finalized_height"] = bad.clone()
+            ))),
+            "{bad}"
+        );
+    }
+
+    let call = api.block(PartialBlockIdentifier::default(), false);
+    let enforced = call
+        .decode(&answer("block-two.enforced.answer.json"))
+        .unwrap();
+    assert_eq!(enforced.block.finalized(), Some(false));
+    assert!(is_bad(call.decode(&edited(
+        "block-two.enforced.answer.json",
+        |a| a["block"]["metadata"]["finalized"] = json!("no")
+    ))));
+    let genesis = api.block(
+        PartialBlockIdentifier {
+            index: Some(1),
+            hash: None,
+        },
+        false,
+    );
+    assert!(
+        genesis
+            .decode(&answer("block-genesis.enforced.answer.json"))
+            .is_ok()
+    );
+    // A transaction that says it is final in a block that says it is not, or the reverse, or
+    // that says anything in a block that says nothing.
+    for edit in [
+        |a: &mut Value| a["block"]["transactions"][0]["metadata"]["finalized"] = json!(false),
+        |a: &mut Value| {
+            a["block"]["metadata"]
+                .as_object_mut()
+                .unwrap()
+                .remove("finalized");
+        },
+    ] {
+        assert!(is_bad(
+            genesis.decode(&edited("block-genesis.enforced.answer.json", edit))
+        ));
+    }
+}
+
+#[test]
+fn a_transaction_is_read_in_its_block_and_never_final_in_the_pool() {
+    let api = api();
+    let genesis = BlockIdentifier {
+        index: 1,
+        hash: hash(GENESIS),
+    };
+    let id = hash("11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c");
+    let call = api.block_transaction(genesis, id, false);
+    let read = call
+        .decode(&answer("block-transaction.enforced.answer.json"))
+        .unwrap();
+    assert_eq!(read.transaction.finalized(), Some(true));
+    let plain = call
+        .decode(&answer("block-transaction.answer.json"))
+        .unwrap();
+    assert_eq!(plain.transaction.finalized(), None);
+
+    let pool = api.mempool_transaction(hash(POOL_TX), false);
+    assert!(
+        pool.decode(&answer("mempool-transaction.answer.json"))
+            .is_ok()
+    );
+    // A pool transaction that claims a finality state is not of the pool.
+    assert!(is_bad(pool.decode(&edited(
+        "mempool-transaction.answer.json",
+        |a| a["transaction"]["metadata"]["finalized"] = json!(false)
+    ))));
+    // The same member in a block is what a block's transaction carries.
+    let tip = BlockIdentifier {
+        index: 2,
+        hash: hash(TIP),
+    };
+    let call = api.block_transaction(tip, hash(POOL_TX), false);
+    let pending = call
+        .decode(&answer("block-transaction.pending.answer.json"))
+        .unwrap();
+    assert_eq!(pending.transaction.finalized(), Some(false));
 }

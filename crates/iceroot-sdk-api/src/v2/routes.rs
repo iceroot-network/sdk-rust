@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::error::{ChainMismatch, Error, from_answer};
+use super::finality_routes::{block_ok, pool_transaction_ok, status_ok};
 use super::records::Asked;
 use super::scalar::Hash32;
 use super::types::{
@@ -188,6 +189,7 @@ pub(super) struct Context {
     pub(super) estimates: Vec<FeeQuery>,
     pub(super) asked: Asked,
     pub(super) submissions: usize,
+    pub(super) pool: bool,
     pub(super) indexer: super::indexer::Asked,
 }
 
@@ -505,6 +507,7 @@ impl Api {
                     ));
                 }
                 check_stamp(context, &status.current_block_identifier)?;
+                status_ok(&status)?;
                 Ok(status)
             },
         )
@@ -597,6 +600,7 @@ impl Api {
                 if found.index == 0 || !asked_index || !asked_hash || !linked {
                     return Err(Error::bad(200, "the block is not the one asked for"));
                 }
+                block_ok(&answer.block)?;
                 Ok(answer)
             },
         )
@@ -616,7 +620,7 @@ impl Api {
             json!({ "hash": transaction }),
         );
         raw_flag(&mut body, include_raw);
-        self.transaction_call("/block/transaction", body, transaction)
+        self.transaction_call("/block/transaction", body, transaction, false)
     }
 
     /// `/mempool`: a page of the transaction ids in the pool, in order of arrival.
@@ -654,7 +658,7 @@ impl Api {
             json!({ "hash": transaction }),
         );
         raw_flag(&mut body, include_raw);
-        self.transaction_call("/mempool/transaction", body, transaction)
+        self.transaction_call("/mempool/transaction", body, transaction, true)
     }
 
     fn transaction_call(
@@ -662,15 +666,20 @@ impl Api {
         route: &str,
         body: serde_json::Map<String, Value>,
         transaction: Hash32,
+        pool: bool,
     ) -> Call<TransactionAnswer> {
         let context = Context {
             transaction: Some(transaction),
+            pool,
             ..self.context()
         };
         Call::new(route, &Value::Object(body), context, |response, context| {
             let answer: TransactionAnswer = read(response)?;
             if Some(answer.transaction.transaction_identifier.hash) != context.transaction {
                 return Err(Error::bad(200, "the transaction is not the one asked for"));
+            }
+            if context.pool {
+                pool_transaction_ok(&answer.transaction)?;
             }
             Ok(answer)
         })

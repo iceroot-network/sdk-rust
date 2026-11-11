@@ -34,6 +34,7 @@
 
 mod error;
 mod finality;
+mod finality_routes;
 mod indexer;
 mod name_facts;
 mod records;

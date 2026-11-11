@@ -108,6 +108,9 @@ pub fn fee_schedule_for_next_block(fees: &Fees) -> Result<FeeSchedule, Error> {
     let mut schedule =
         FeeSchedule::new(parameters.min_fee, parameters.witness_allowance.ml_dsa_65)?;
     for kind in OperationKind::ALL {
+        // A ROOT burn, a resignation, the genesis issue and `EVIDENCE` (on a network that enforces
+        // finality) have no surcharge key: the answer lists them with 0 and they are skipped,
+        // never read as a surcharge to apply or as an operation the schedule is missing.
         if addon_key(kind).is_none() {
             continue;
         }

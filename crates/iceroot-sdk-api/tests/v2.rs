@@ -725,6 +725,40 @@ fn types_keep_the_shapes_of_the_specification() {
         OperationType::Other("SWAP".to_owned())
     );
     assert_eq!(String::from(OperationType::NameClaim), "NAME_CLAIM");
+    // `EVIDENCE` is a name of its own, in both directions, and never `Other`.
+    assert_eq!(
+        OperationType::from("EVIDENCE".to_owned()),
+        OperationType::Evidence
+    );
+    assert_eq!(String::from(OperationType::Evidence), "EVIDENCE");
+    assert_eq!(
+        serde_json::to_value(OperationType::Evidence).unwrap(),
+        json!("EVIDENCE")
+    );
+    // Every operation name of the specification's table of `/network/fees` is a named variant.
+    for name in [
+        "GENESIS_ISSUE",
+        "EVIDENCE",
+        "SECOND_KEY_REGISTER",
+        "VALIDATOR_REGISTER",
+        "TRANSFER",
+        "VALIDATOR_RESIGN",
+        "BURN",
+        "VOTE",
+        "KEY_ROTATE",
+        "VALIDATOR_UPDATE",
+        "MULTISIG_REGISTER",
+        "NAME_REGISTER",
+        "NAME_CLAIM",
+        "SHARE_DECLARE",
+        "FEE",
+        "REWARD",
+        "DONATION",
+    ] {
+        let kind = OperationType::from(name.to_owned());
+        assert!(!matches!(kind, OperationType::Other(_)), "{name}");
+        assert_eq!(String::from(kind), name);
+    }
     assert_eq!(
         AmountValue::parse("-40562500000000000").unwrap().magnitude,
         40_562_500_000_000_000

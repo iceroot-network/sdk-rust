@@ -18,8 +18,8 @@ use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{
     Api, BlockAnswer, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Error, ErrorCode,
     FinalityConfiguration, FinalityElection, FinalityMode, FinalityStall, FinalityStatus,
-    FinalityValidator, Hash32, Paging, PartialBlockIdentifier, PendingRole, StallLevel, StallState,
-    Status, TransactionAnswer, Unchecked, ValidatorId,
+    FinalityValidator, Hash32, OperationType, Paging, PartialBlockIdentifier, PendingRole,
+    StallLevel, StallState, Status, TransactionAnswer, TransactionMetadata, Unchecked, ValidatorId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -677,4 +677,25 @@ fn a_transaction_is_read_in_its_block_and_never_final_in_the_pool() {
         .decode(&answer("block-transaction.pending.answer.json"))
         .unwrap();
     assert_eq!(pending.transaction.finalized(), Some(false));
+}
+
+#[test]
+fn an_evidence_transaction_reads_with_its_operation_type_and_no_amount() {
+    // Written from the view form of the specification: one `EVIDENCE` operation on the accused
+    // validator's account, no amount, no fee, the sender of 32 zero bytes, no witness.
+    let read: TransactionAnswer = loses_nothing("block-transaction.evidence.answer.json");
+    let transaction = read.transaction;
+    assert_eq!(transaction.operations.len(), 1);
+    assert_eq!(transaction.operations[0].kind, OperationType::Evidence);
+    assert!(transaction.operations[0].amount.is_none());
+    assert_eq!(transaction.finalized(), Some(false));
+    let TransactionMetadata::Transaction(details) = &transaction.metadata else {
+        panic!("a transaction of an account");
+    };
+    assert_eq!((details.type_group, details.type_number), (0, 1));
+    assert_eq!(
+        (details.type_name.as_str(), details.fee, details.nonce),
+        ("EVIDENCE", 0, 0)
+    );
+    assert!(details.witness.is_empty());
 }

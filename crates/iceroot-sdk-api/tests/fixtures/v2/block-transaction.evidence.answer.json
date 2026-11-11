@@ -1,0 +1,53 @@
+{
+  "transaction": {
+    "transaction_identifier": {
+      "hash": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    },
+    "operations": [
+      {
+        "operation_identifier": {
+          "index": 0
+        },
+        "type": "EVIDENCE",
+        "status": "SUCCESS",
+        "account": {
+          "address": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5"
+        }
+      }
+    ],
+    "metadata": {
+      "kind": "transaction",
+      "position": 0,
+      "format": 1,
+      "type_group": 0,
+      "type": 1,
+      "type_name": "EVIDENCE",
+      "nonce": "0",
+      "sender": "tice1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6mcvt",
+      "fee": "0",
+      "memo": "",
+      "size": 7192,
+      "body": {
+        "object": {
+          "kind": "DoubleForge",
+          "accused": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5",
+          "a": {
+            "height": 10,
+            "mhpf": 9,
+            "mhp": 8,
+            "block_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          },
+          "b": {
+            "height": 10,
+            "mhpf": 9,
+            "mhp": 8,
+            "block_id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+          }
+        }
+      },
+      "witness": [],
+      "confirmations": 3,
+      "finalized": false
+    }
+  }
+}

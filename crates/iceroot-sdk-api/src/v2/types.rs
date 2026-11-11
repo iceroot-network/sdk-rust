@@ -90,13 +90,18 @@ pub struct Amount {
     pub currency: Currency,
 }
 
-/// The type of an operation: the thirteen of the operation registry and the three the node
-/// adds. A type this SDK does not know is kept as `Other`.
+/// The type of an operation: the operations of the operation registry (`Evidence` only on a
+/// network that enforces finality) and the three the node adds. A type this SDK does not know is
+/// kept as `Other`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum OperationType {
     /// `GENESIS_ISSUE`.
     GenesisIssue,
+    /// `EVIDENCE`: proof that a validator contradicted itself, on a network that enforces
+    /// finality. It has no fee and no sender account; the account of its operation is the accused
+    /// validator's.
+    Evidence,
     /// `SECOND_KEY_REGISTER`.
     SecondKeyRegister,
     /// `VALIDATOR_REGISTER`.
@@ -131,8 +136,9 @@ pub enum OperationType {
     Other(String),
 }
 
-const TYPE_NAMES: [(&str, OperationType); 16] = [
+const TYPE_NAMES: [(&str, OperationType); 17] = [
     ("GENESIS_ISSUE", OperationType::GenesisIssue),
+    ("EVIDENCE", OperationType::Evidence),
     ("SECOND_KEY_REGISTER", OperationType::SecondKeyRegister),
     ("VALIDATOR_REGISTER", OperationType::ValidatorRegister),
     ("TRANSFER", OperationType::Transfer),

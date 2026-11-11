@@ -235,6 +235,37 @@ fn the_next_blocks_fee_floor_is_read_from_the_fee_answer() {
 }
 
 #[test]
+fn an_evidence_entry_of_an_enforcing_network_is_skipped_by_the_fee_schedule() {
+    // On a network that enforces finality the answer also lists `EVIDENCE`, with 0: it has no
+    // fee and no surcharge key, so the schedule is the one of a network without it.
+    let plain: Fees = serde_json::from_slice(&fixture("network-fees.answer.json")).unwrap();
+    let enforcing: Fees =
+        serde_json::from_slice(&fixture("network-fees.enforced.answer.json")).unwrap();
+    assert_eq!(enforcing.fees.add_on_bytes["EVIDENCE"], 0);
+    assert!(!plain.fees.add_on_bytes.contains_key("EVIDENCE"));
+    assert_eq!(
+        fee_schedule_for_next_block(&enforcing).unwrap(),
+        fee_schedule_for_next_block(&plain).unwrap()
+    );
+    // The entry is not needed either: a network without finality leaves it out.
+    let mut without = enforcing.clone();
+    without.fees.add_on_bytes.remove("EVIDENCE");
+    assert_eq!(
+        fee_schedule_for_next_block(&without).unwrap(),
+        fee_schedule_for_next_block(&enforcing).unwrap()
+    );
+    // And a surcharge written on it changes nothing: it has no surcharge key to set.
+    let mut odd = enforcing;
+    odd.fees
+        .add_on_bytes
+        .insert("EVIDENCE".to_owned(), serde_json::json!(99));
+    assert_eq!(
+        fee_schedule_for_next_block(&odd).unwrap(),
+        fee_schedule_for_next_block(&plain).unwrap()
+    );
+}
+
+#[test]
 fn the_nonce_and_the_fee_floor_come_from_the_account_and_the_pool() {
     let details: AccountDetails =
         serde_json::from_slice(&fixture("account-details.answer.json")).unwrap();

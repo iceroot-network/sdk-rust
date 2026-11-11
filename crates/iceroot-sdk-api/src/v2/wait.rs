@@ -27,6 +27,18 @@
 //! there ([`ErrorCode::BlockNotFound`] or [`ErrorCode::TransactionNotFound`]) sends the machine
 //! back to look for the transaction, in the pool and then in a new block.
 //!
+//! # A replaced block
+//!
+//! A status answer names the hash of the tip only, so the machine cannot tell from it that the
+//! block the transaction was read in has been replaced by a branch whose tip is at or above that
+//! block's height. It notices when the finalized height reaches the block, when the tip is below
+//! the block, or on a `block.finalized` notice at or above it, and then reads the transaction
+//! again: a block that is gone answers as above and the machine goes back to look for the
+//! transaction. Until then [`WaitFinal::progress`] keeps naming the block it last read. This is a
+//! delay and never a wrong answer: the transaction is final only when its own view, read in its
+//! block, says so. A host that wants to know sooner can start the wait again with
+//! [`WaitFinal::new`], which looks for the transaction from the pool.
+//!
 //! A network that does not enforce finality never says `finalized`: the machine then stops with
 //! [`Stop::NotEnforced`]. It never reads the missing member as `false` and waits, and never reads
 //! it as `true`.
@@ -81,7 +93,8 @@ pub enum Next {
 pub struct Progress {
     /// The block the transaction was found in, if it was.
     pub block: Option<BlockIdentifier>,
-    /// The last finalized height the host fed the machine.
+    /// The last finalized height the host fed the machine. A status answer replaces it, so it can
+    /// step back; a `block.finalized` notice only raises it.
     pub finalized_height: Option<u64>,
     /// The last stall state the host fed the machine. This is the chain's own state, apart from
     /// the state of any connection.

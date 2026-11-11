@@ -480,3 +480,32 @@ fn a_finalized_height_that_does_not_move_keeps_the_wait_asking_for_the_status() 
         Next::Ask(Want::InBlock(tip()))
     );
 }
+
+#[test]
+fn a_replaced_block_is_noticed_when_the_finalized_height_reaches_it_not_before() {
+    let host = Host { api: api() };
+    let mut wait = WaitFinal::in_block_of(hash(TX), tip());
+    host.in_block(
+        &mut wait,
+        tip(),
+        &ok("block-transaction.pending.answer.json"),
+    );
+    // The tip is at the block's height (the block may already be replaced by a branch of the same
+    // height): nothing in a status answer says so, the machine keeps the block it knew.
+    assert_eq!(
+        host.status(&mut wait, &ok("network-status.enforced.answer.json")),
+        Next::Ask(Want::Status)
+    );
+    assert_eq!(wait.progress().block, Some(tip()));
+    // Once the finalized height reaches the block, the reading finds the block gone and the wait
+    // goes back to look for the transaction.
+    assert_eq!(
+        host.status(&mut wait, &ok("network-status.enforced-two.answer.json")),
+        Next::Ask(Want::InBlock(tip()))
+    );
+    assert_eq!(
+        host.in_block(&mut wait, tip(), &failing("block-not-found", 404)),
+        Next::Ask(Want::Pool)
+    );
+    assert_eq!(wait.progress().block, None);
+}

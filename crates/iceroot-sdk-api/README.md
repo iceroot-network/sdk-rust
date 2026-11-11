@@ -68,7 +68,7 @@ loop {
 # }
 ```
 
-Only the transaction's own `finalized` member, read in its block, makes it final; the finalized height only says when to read it again. A block that is gone sends the machine back to look for the transaction. A network that does not enforce finality ends the wait with `Stop::NotEnforced`. A `block.finalized` notice of the indexer's event stream can be fed with `finalized_block`, and a `/finality/stall` answer with `stall`.
+Only the transaction's own `finalized` member, read in its block, makes it final; the finalized height only says when to read it again. A block that is gone sends the machine back to look for the transaction; the machine notices it when the finalized height reaches the block, when the tip is below it, or on a `block.finalized` notice, not on a status answer alone, so a replaced block can be reported late (never a wrong answer). A network that does not enforce finality ends the wait with `Stop::NotEnforced`. A `block.finalized` notice of the indexer's event stream can be fed with `finalized_block`, and a `/finality/stall` answer with `stall`.
 
 ## Rate limit
 

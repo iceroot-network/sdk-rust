@@ -41,7 +41,8 @@
 //! The finality routes are the relay's (the indexer answers them `not_supported`). Their answers,
 //! and the `finalized` member of a block and of a transaction and the `finalized_height` member of
 //! the network status, are only there on a network that enforces finality: a network that does not
-//! has none of them, and nothing here supplies one.
+//! has none of them, and nothing here supplies one. The wait for a transaction to be final is
+//! [`super::wait::FinalityWait`].
 //!
 //! Blocks and hashes are `{ index, hash }` with the hash in 64 hexadecimal digits; heights in
 //! arguments are numbers or decimal strings.
@@ -336,6 +337,15 @@ impl Session {
             return Err(unchecked());
         };
         prepare_relay(api, operation, args)
+    }
+
+    /// The checked client, for the pieces of this module's family that decode into typed answers
+    /// (the wait for finality). Refused with `RelayNotChecked` until the configuration was accepted.
+    pub(super) fn api(&self) -> Result<&Api> {
+        match &self.state {
+            State::Checked { api, .. } => Ok(api),
+            State::Unchecked(_) => Err(unchecked()),
+        }
     }
 }
 

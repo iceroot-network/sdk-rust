@@ -308,6 +308,16 @@ impl IndexerSession {
         IndexerStream::new(indexer, cursor)
     }
 
+    /// The checked client, for the pieces of this family that decode into typed answers (the wait
+    /// for finality asks the indexer where a transaction is). Refused with `RelayNotChecked` until
+    /// the indexer was accepted.
+    pub(super) fn indexer(&self) -> Result<&Indexer> {
+        match &self.held {
+            Held::Checked { indexer, .. } => Ok(indexer),
+            Held::Unchecked { .. } => Err(unchecked()),
+        }
+    }
+
     /// Prepares `operation` with its arguments `args` (a JSON object; see the module's table).
     /// Refused with `RelayNotChecked` until the indexer was accepted.
     pub fn prepare(&self, operation: &str, args: &str) -> Result<PreparedCall> {

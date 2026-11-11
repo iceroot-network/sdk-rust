@@ -27,6 +27,7 @@
 //! | [`api`] | [`api::Session`] and [`api::PreparedCall`]: the v2 requests and their decoders |
 //! | [`indexer`] | [`indexer::IndexerSession`]: the client of the indexer's routes, held to the chain by its status and configuration |
 //! | [`stream`] | [`stream::IndexerStream`]: one connection of the indexer's event stream, fed chunks of bytes |
+//! | [`wait`] | [`wait::FinalityWait`]: the wait for a transaction to be final, which the host drives |
 //! | [`facts`] | the declaration memo, the facts shown beside a name and the vote snapshot of the indexer's pages |
 //!
 //! The codes of the errors are in [`error`].
@@ -40,6 +41,7 @@ pub mod indexer;
 pub mod keys;
 pub mod signin;
 pub mod stream;
+pub mod wait;
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;

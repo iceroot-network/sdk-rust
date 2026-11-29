@@ -16,16 +16,16 @@
 //! offline; [`IdDraft::attach`] puts the entries together into the transaction Heartwood Core's
 //! decoder accepts. [`IdDraft::sign`] does the three for keys held here.
 
-use heartwood_crypto_id::transactions::builders::{BuildError, Builder};
-use heartwood_crypto_id::transactions::codec::{
+use heartwood_crypto::transactions::builders::{BuildError, Builder};
+use heartwood_crypto::transactions::codec::{
     Memo, Transaction, TransactionId, TxRules, UnsignedTransaction, WITNESS_KEY_LEN,
     WITNESS_SIGNATURE_LEN, Witness,
 };
-use heartwood_crypto_id::transactions::registry::OperationKind;
-use heartwood_crypto_id::transactions::serialiser::encode_unsigned;
-use heartwood_crypto_id::transactions::types::{Operation, ProvenKey, RotateTarget};
-use heartwood_primitives_id::signing::SigningScope;
-use heartwood_primitives_id::{AnyPublicKey, KeyRole};
+use heartwood_crypto::transactions::registry::OperationKind;
+use heartwood_crypto::transactions::serialiser::encode_unsigned;
+use heartwood_crypto::transactions::types::{Operation, ProvenKey, RotateTarget};
+use heartwood_primitives::signing::SigningScope;
+use heartwood_primitives::{AnyPublicKey, KeyRole};
 use iceroot_sdk_core::amount::Amount;
 
 use crate::address::IdAddress;
@@ -258,7 +258,7 @@ impl IdBuilder {
         Builder::new(
             self.sender.to_wire(),
             self.nonce,
-            heartwood_primitives_id::amount::Amount::new(fee),
+            heartwood_primitives::amount::Amount::new(fee),
             &self.scope,
             &self.rules,
         )
@@ -389,7 +389,7 @@ impl IdDraft {
     /// The message every member signs: the signing tag, the chain id, the genesis hash and the
     /// transaction id.
     pub fn signing_payload(&self) -> Vec<u8> {
-        heartwood_crypto_id::transactions::signer::signing_payload(&self.id, &self.scope)
+        heartwood_crypto::transactions::signer::signing_payload(&self.id, &self.scope)
             .as_bytes()
             .to_vec()
     }
@@ -477,7 +477,7 @@ impl IdTransaction {
 
     /// The fee.
     pub fn fee(&self) -> Amount {
-        from_wire(heartwood_primitives_id::amount::Amount::new(
+        from_wire(heartwood_primitives::amount::Amount::new(
             self.inner.unsigned().fee,
         ))
     }

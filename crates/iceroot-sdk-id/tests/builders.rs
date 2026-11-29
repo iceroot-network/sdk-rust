@@ -13,12 +13,12 @@
 
 mod common;
 
-use heartwood_crypto_id::transactions::codec::{Transaction, TxRules};
-use heartwood_crypto_id::transactions::registry::OperationKind;
-use heartwood_crypto_id::transactions::types::{Operation, RotateTarget};
-use heartwood_crypto_id::transactions::verifier::Authentication;
-use heartwood_primitives_id::mldsa::{self, CrossCheckPolicy, Sampling};
-use heartwood_primitives_id::{AnyPublicKey, KeyRole};
+use heartwood_crypto::transactions::codec::{Transaction, TxRules};
+use heartwood_crypto::transactions::registry::OperationKind;
+use heartwood_crypto::transactions::types::{Operation, RotateTarget};
+use heartwood_crypto::transactions::verifier::Authentication;
+use heartwood_primitives::mldsa::{self, CrossCheckPolicy, Sampling};
+use heartwood_primitives::{AnyPublicKey, KeyRole};
 use iceroot_sdk_core::amount::Amount;
 use iceroot_sdk_id::{
     BuildProblem, Error, Fee, FeeProblem, FeeSchedule, IdAddress, IdBuilder, IdTransaction,
@@ -168,7 +168,7 @@ fn an_exact_fee_must_reach_the_floor_and_an_unchecked_one_need_not() {
 
 #[test]
 fn the_schedule_reads_the_milestone_in_force() {
-    use heartwood_crypto_id::managers::Milestones;
+    use heartwood_crypto::managers::Milestones;
     use iceroot_sdk_core::profile::Hrp;
     let donation = IdAddress::from_bytes([0x61; 32]).to_text(Hrp::Tice);
     let entry = serde_json::json!({ "milestones": [{
@@ -182,7 +182,7 @@ fn the_schedule_reads_the_milestone_in_force() {
     }]});
     let milestones = Milestones::load(
         &entry.to_string(),
-        heartwood_primitives_id::address::Hrp::Tice,
+        heartwood_primitives::address::Hrp::Tice,
     )
     .unwrap();
     let schedule = FeeSchedule::from_params(milestones.at(2)).unwrap();

@@ -9,8 +9,8 @@
 //! An [`IdCeremony`] gives [`IdBuilder::for_ceremony`](crate::IdBuilder::for_ceremony) the scope
 //! to sign in. The network does not need a genesis hash for it: the ceremony comes first.
 
-use heartwood_primitives_id::address::Hrp as WireHrp;
-use heartwood_primitives_id::signing::{ChainIdentity, SigningContext, SigningScope, ceremony_id};
+use heartwood_primitives::address::Hrp as WireHrp;
+use heartwood_primitives::signing::{ChainIdentity, SigningContext, SigningScope, ceremony_id};
 use iceroot_sdk_core::profile::Hrp;
 
 use crate::address::wire_hrp;

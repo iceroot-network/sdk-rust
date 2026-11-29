@@ -1,11 +1,11 @@
 //! The errors of this crate.
 
-use heartwood_crypto_id::errors::ConfigError;
-use heartwood_crypto_id::transactions::builders::BuildError;
-use heartwood_crypto_id::transactions::codec::DecodeError;
-use heartwood_crypto_id::transactions::types::BodyError;
-use heartwood_crypto_id::validation::names::{NameError, RulesError};
-use heartwood_primitives_id::errors::{AddressError, AmountError, AssetError};
+use heartwood_crypto::errors::ConfigError;
+use heartwood_crypto::transactions::builders::BuildError;
+use heartwood_crypto::transactions::codec::DecodeError;
+use heartwood_crypto::transactions::types::BodyError;
+use heartwood_crypto::validation::names::{NameError, RulesError};
+use heartwood_primitives::errors::{AddressError, AmountError, AssetError};
 
 /// Why a path was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -249,7 +249,7 @@ pub enum Error {
     #[error("the name list is not available: {0}")]
     NameList(#[from] RulesError),
     /// Heartwood Core's builder refused the transaction; the code of the refusal is
-    /// [`heartwood_crypto_id::transactions::builders::BuildError::code`].
+    /// [`heartwood_crypto::transactions::builders::BuildError::code`].
     #[error("the transaction was refused: {0}")]
     Build(#[from] BuildError),
     /// Heartwood Core's decoder refused transaction bytes; the code of the refusal is

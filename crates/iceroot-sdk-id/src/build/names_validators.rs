@@ -6,9 +6,9 @@
 //! proof of possession. A validator's keys are made from 32-byte seeds
 //! ([`MlDsaKey::from_seed`](crate::MlDsaKey::from_seed)), never from a recovery phrase.
 
-use heartwood_crypto_id::transactions::registry::OperationKind;
-use heartwood_crypto_id::transactions::types::ProvenKey;
-use heartwood_primitives_id::KeyRole;
+use heartwood_crypto::transactions::registry::OperationKind;
+use heartwood_crypto::transactions::types::ProvenKey;
+use heartwood_primitives::KeyRole;
 
 use super::{IdBuilder, IdDraft};
 use crate::address::IdAddress;

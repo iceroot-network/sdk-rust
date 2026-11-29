@@ -13,13 +13,13 @@
 
 mod common;
 
-use heartwood_crypto_id::transactions::builders::BuildError;
-use heartwood_crypto_id::transactions::codec::{Transaction, TxRules};
-use heartwood_crypto_id::transactions::types::{Operation, ProvenKey};
-use heartwood_crypto_id::transactions::verifier::Authentication;
-use heartwood_primitives_id::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
-use heartwood_primitives_id::signing::{self, name_transfer_message};
-use heartwood_primitives_id::{AnyPublicKey, KeyRole, Name};
+use heartwood_crypto::transactions::builders::BuildError;
+use heartwood_crypto::transactions::codec::{Transaction, TxRules};
+use heartwood_crypto::transactions::types::{Operation, ProvenKey};
+use heartwood_crypto::transactions::verifier::Authentication;
+use heartwood_primitives::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
+use heartwood_primitives::signing::{self, name_transfer_message};
+use heartwood_primitives::{AnyPublicKey, KeyRole, Name};
 use iceroot_sdk_core::amount::Amount;
 use iceroot_sdk_id::{
     BuildProblem, Error, Fee, FeeSchedule, IdAddress, IdBuilder, IdCeremony, IdChain,
@@ -387,7 +387,7 @@ fn a_claim_is_refused_when_it_is_not_the_claimants_own_first_transaction() {
 
 #[test]
 fn the_name_rules_are_read_from_the_milestone() {
-    use heartwood_crypto_id::managers::Milestones;
+    use heartwood_crypto::managers::Milestones;
     let donation = IdAddress::from_bytes([0x61; 32]).to_text(iceroot_sdk_core::profile::Hrp::Tice);
     let load = |extra: serde_json::Value| {
         let mut entry = serde_json::json!({
@@ -402,7 +402,7 @@ fn the_name_rules_are_read_from_the_milestone() {
             .extend(extra.as_object().unwrap().clone());
         Milestones::load(
             &serde_json::json!({ "milestones": [entry] }).to_string(),
-            heartwood_primitives_id::address::Hrp::Tice,
+            heartwood_primitives::address::Hrp::Tice,
         )
         .unwrap()
     };

@@ -1,0 +1,29 @@
+# The byte-exact layer of the last classical release (Solar keys, Base58Check addresses, BIP340
+# signatures), copied unchanged from packages/crypto/src at commit b583b5eeee0da944bea6fb8c38021d06968d7aac
+# (tag crypto-v0.1.0). The package is renamed so that it does not share a name with the current
+# node's crate under vendor/heartwood. Only iceroot-sdk-legacy depends on it. Do not edit by hand.
+[package]
+name = "heartwood-crypto-classic"
+description = "The classical release's byte layer, for the legacy ownership proofs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = []
+legacy-schnorr = []
+genesis = []
+fixed-aux = []
+
+[dependencies]
+bs58 = { version = "0.5", default-features = false, features = ["std"] }
+getrandom = "0.4"
+indexmap = "2.14"
+ripemd = "0.2"
+secp256k1 = { version = "=0.33.1", default-features = false, features = ["std"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.11"
+thiserror = "2"
+zeroize = "1.9"

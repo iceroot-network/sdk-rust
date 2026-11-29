@@ -15,11 +15,11 @@
 
 mod common;
 
-use heartwood_crypto_id::transactions::codec::Witness;
-use heartwood_crypto_id::transactions::registry::OperationKind;
-use heartwood_crypto_id::transactions::types::AuthorizationEntry;
-use heartwood_crypto_id::transactions::types::{ProvenKey, RotateTarget};
-use heartwood_primitives_id::{AnyPublicKey, AnySignature, SchemeId};
+use heartwood_crypto::transactions::codec::Witness;
+use heartwood_crypto::transactions::registry::OperationKind;
+use heartwood_crypto::transactions::types::AuthorizationEntry;
+use heartwood_crypto::transactions::types::{ProvenKey, RotateTarget};
+use heartwood_primitives::{AnyPublicKey, AnySignature, SchemeId};
 use iceroot_sdk_core::amount::Amount;
 use iceroot_sdk_core::profile::Hrp;
 use iceroot_sdk_id::{
@@ -281,7 +281,7 @@ fn i02_the_transactions_the_sdk_builds_are_the_stored_bytes() {
         assert_eq!(text(output, "txid"), draft.id().to_hex(), "{note}");
         let unsigned = hex::decode(text(output, "u")).unwrap();
         assert_eq!(
-            heartwood_crypto_id::transactions::serialiser::encode_unsigned(draft.unsigned())
+            heartwood_crypto::transactions::serialiser::encode_unsigned(draft.unsigned())
                 .unwrap(),
             unsigned,
             "{note}"
@@ -514,7 +514,7 @@ fn i09_the_fee_floor_of_every_record() {
         let kind = OperationKind::from_name(operation.unwrap_or("TRANSFER")).unwrap();
         // A surcharge above 2^40 is not a milestone value: the schedule refuses it, and the
         // record's own verdict is the floor's overflow. A burn and a resignation have none.
-        let none = heartwood_crypto_id::utils::fee_floor::addon_key(kind).is_none();
+        let none = heartwood_crypto::utils::fee_floor::addon_key(kind).is_none();
         let schedule = match addon {
             Some(0) if none => Some(schedule),
             Some(bytes) => schedule.with_addon_bytes(kind, bytes).ok(),

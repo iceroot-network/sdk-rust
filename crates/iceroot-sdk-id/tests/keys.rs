@@ -10,14 +10,14 @@
     clippy::indexing_slicing
 )]
 
-use heartwood_crypto_id::transactions::codec::TransactionId;
-use heartwood_crypto_id::transactions::signer::{public_key_of, signing_payload};
-use heartwood_primitives_id::address::Hrp;
-use heartwood_primitives_id::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
-use heartwood_primitives_id::signing::{
+use heartwood_crypto::transactions::codec::TransactionId;
+use heartwood_crypto::transactions::signer::{public_key_of, signing_payload};
+use heartwood_primitives::address::Hrp;
+use heartwood_primitives::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
+use heartwood_primitives::signing::{
     AnySecretKey, ChainIdentity, SigningContext, SigningScope, offchain_message,
 };
-use heartwood_primitives_id::{AnyPublicKey, AnySignature, MlDsaSeed, SchemeId};
+use heartwood_primitives::{AnyPublicKey, AnySignature, MlDsaSeed, SchemeId};
 use iceroot_sdk_core::profile::Hrp as SdkHrp;
 use iceroot_sdk_id::{Error, MlDsaKey};
 use zeroize::Zeroizing;

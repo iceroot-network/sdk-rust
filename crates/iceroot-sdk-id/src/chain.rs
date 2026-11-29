@@ -14,9 +14,9 @@
 //! that no relay of another chain is believed. The signing scope of a chain is made by
 //! [`IdChain::signing_scope`]; a network without a genesis yet has none.
 
-use heartwood_crypto_id::managers::Network;
-use heartwood_primitives_id::hex;
-use heartwood_primitives_id::signing::{ChainIdentity, SigningContext, SigningScope};
+use heartwood_crypto::managers::Network;
+use heartwood_primitives::hex;
+use heartwood_primitives::signing::{ChainIdentity, SigningContext, SigningScope};
 use iceroot_sdk_core::profile::{Backend, Hrp, KeyScheme, Profile, Stage};
 
 use crate::address::IdAddress;

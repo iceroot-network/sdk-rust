@@ -12,8 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-heartwood-crypto-id.workspace = true
-heartwood-primitives-id.workspace = true
+heartwood-crypto.workspace = true
+heartwood-primitives.workspace = true
 iceroot-sdk-api.workspace = true
 iceroot-sdk-core.workspace = true
 iceroot-vote.workspace = true

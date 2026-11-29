@@ -12,7 +12,7 @@
 
 mod common;
 
-use heartwood_primitives_id::signing::offchain_message;
+use heartwood_primitives::signing::offchain_message;
 use iceroot_sdk_core::Error as CoreError;
 use iceroot_sdk_core::error::SignInProblem;
 use iceroot_sdk_core::profile::Profile;

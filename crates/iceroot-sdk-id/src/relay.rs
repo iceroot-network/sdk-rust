@@ -7,10 +7,10 @@
 //! once more (address prefix, network name), and [`fee_schedule`] reads the fee floor from the
 //! milestone the configuration states, with the same code the builders use.
 
-use heartwood_crypto_id::managers::Milestones;
-use heartwood_crypto_id::transactions::registry::OperationKind;
-use heartwood_crypto_id::utils::fee_floor::addon_key;
-use heartwood_primitives_id::address::Hrp as WireHrp;
+use heartwood_crypto::managers::Milestones;
+use heartwood_crypto::transactions::registry::OperationKind;
+use heartwood_crypto::utils::fee_floor::addon_key;
+use heartwood_primitives::address::Hrp as WireHrp;
 use iceroot_sdk_api::v2::{AccountDetails, ChainPin, Configuration, Fees, Transaction};
 use iceroot_sdk_core::profile::Profile;
 use serde_json::{Map, Value, json};

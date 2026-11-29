@@ -2,12 +2,12 @@
 
 use std::fmt;
 
-use heartwood_crypto_id::transactions::codec::{TransactionId, Witness};
-use heartwood_crypto_id::transactions::signer::sign_entry;
-use heartwood_primitives_id::errors::SigError;
-use heartwood_primitives_id::keyid::node_id;
-use heartwood_primitives_id::signing::{self, AnySecretKey, SigningMessage, SigningScope};
-use heartwood_primitives_id::{AnyPublicKey, AnySignature, KeyId, MlDsaSeed};
+use heartwood_crypto::transactions::codec::{TransactionId, Witness};
+use heartwood_crypto::transactions::signer::sign_entry;
+use heartwood_primitives::errors::SigError;
+use heartwood_primitives::keyid::node_id;
+use heartwood_primitives::signing::{self, AnySecretKey, SigningMessage, SigningScope};
+use heartwood_primitives::{AnyPublicKey, AnySignature, KeyId, MlDsaSeed};
 use zeroize::Zeroizing;
 
 use crate::address::IdAddress;

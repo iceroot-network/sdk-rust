@@ -13,10 +13,10 @@
 
 mod common;
 
-use heartwood_primitives_id::address::Hrp as WireHrp;
-use heartwood_primitives_id::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
-use heartwood_primitives_id::signing::offchain_message;
-use heartwood_primitives_id::{AnyPublicKey, SchemeId};
+use heartwood_primitives::address::Hrp as WireHrp;
+use heartwood_primitives::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
+use heartwood_primitives::signing::offchain_message;
+use heartwood_primitives::{AnyPublicKey, SchemeId};
 use iceroot_sdk_core::Profile;
 use iceroot_sdk_core::amount::{Amount, AssetId, FormatOptions};
 use iceroot_sdk_core::profile::{Hrp, IdDevnetOptions};

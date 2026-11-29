@@ -8,8 +8,8 @@
 
 use std::fmt;
 
-use heartwood_primitives_id::AnyPublicKey;
-use heartwood_primitives_id::address::{Address, Hrp as WireHrp};
+use heartwood_primitives::AnyPublicKey;
+use heartwood_primitives::address::{Address, Hrp as WireHrp};
 use iceroot_sdk_core::profile::{Hrp, Profile};
 
 use crate::error::{ChainProblem, Error};
@@ -83,7 +83,7 @@ impl fmt::Debug for IdAddress {
         write!(
             f,
             "IdAddress({})",
-            heartwood_primitives_id::hex::encode(self.0.as_bytes())
+            heartwood_primitives::hex::encode(self.0.as_bytes())
         )
     }
 }

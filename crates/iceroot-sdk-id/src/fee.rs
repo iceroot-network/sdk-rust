@@ -16,9 +16,9 @@
 
 use std::collections::BTreeMap;
 
-use heartwood_crypto_id::managers::Params;
-use heartwood_crypto_id::transactions::registry::OperationKind;
-use heartwood_crypto_id::utils::fee_floor::{FeeError, addon_key, fee_floor};
+use heartwood_crypto::managers::Params;
+use heartwood_crypto::transactions::registry::OperationKind;
+use heartwood_crypto::utils::fee_floor::{FeeError, addon_key, fee_floor};
 
 use crate::error::FeeProblem;
 

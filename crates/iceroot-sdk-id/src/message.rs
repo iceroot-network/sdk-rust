@@ -12,9 +12,9 @@
 //! signed through it. A sign-in message is signed only by [`crate::signin::sign`], which checks
 //! it first.
 
-use heartwood_primitives_id::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
-use heartwood_primitives_id::signing::{self, offchain_message};
-use heartwood_primitives_id::{AnyPublicKey, AnySignature};
+use heartwood_primitives::mldsa::{self, CrossCheckPolicy, InputKind, Sampling};
+use heartwood_primitives::signing::{self, offchain_message};
+use heartwood_primitives::{AnyPublicKey, AnySignature};
 
 use crate::chain::IdChain;
 use crate::error::Error;

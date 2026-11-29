@@ -10,8 +10,8 @@
 //!
 //! The value type is the core's [`Amount`] (128 bits). Nothing here uses floating point.
 
-use heartwood_primitives_id::amount::Amount as WireAmount;
-use heartwood_primitives_id::asset::AssetId as WireAsset;
+use heartwood_primitives::amount::Amount as WireAmount;
+use heartwood_primitives::asset::AssetId as WireAsset;
 use iceroot_sdk_core::amount::{Amount, AssetId, FormatOptions};
 
 use crate::error::Error;
@@ -70,14 +70,14 @@ pub fn parse_asset_id(text: &str) -> Result<AssetId, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heartwood_primitives_id::asset::ROOT_DECIMALS as WIRE_ROOT_DECIMALS;
+    use heartwood_primitives::asset::ROOT_DECIMALS as WIRE_ROOT_DECIMALS;
 
     #[test]
     fn root_has_the_decimals_heartwood_states() {
         assert_eq!(u32::from(ROOT_DECIMALS), WIRE_ROOT_DECIMALS);
         assert_eq!(
             ONE_ROOT.base_units(),
-            heartwood_primitives_id::asset::ONE_ROOT.units()
+            heartwood_primitives::asset::ONE_ROOT.units()
         );
     }
 }

@@ -11,13 +11,13 @@
 //! it names the recipient, the holder's nonce and an expiry height. The recipient is a fresh
 //! account and the claim is its first transaction (`IdBuilder::name_claim`).
 
-use heartwood_crypto_id::managers::Params;
-use heartwood_crypto_id::transactions::types::AuthorizationEntry;
-use heartwood_crypto_id::validation::names::{
+use heartwood_crypto::managers::Params;
+use heartwood_crypto::transactions::types::AuthorizationEntry;
+use heartwood_crypto::validation::names::{
     NameError, NameRules as Lists, check_name, check_syntax,
 };
-use heartwood_primitives_id::Name;
-use heartwood_primitives_id::signing::{SigningMessage, SigningScope, name_transfer_message};
+use heartwood_primitives::Name;
+use heartwood_primitives::signing::{SigningMessage, SigningScope, name_transfer_message};
 
 use crate::address::IdAddress;
 use crate::chain::IdChain;

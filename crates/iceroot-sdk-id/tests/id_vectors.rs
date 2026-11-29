@@ -14,9 +14,9 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use heartwood_primitives_id::address::{Address, Hrp};
-use heartwood_primitives_id::bech32m;
-use heartwood_primitives_id::{AnyPublicKey, SchemeId};
+use heartwood_primitives::address::{Address, Hrp};
+use heartwood_primitives::bech32m;
+use heartwood_primitives::{AnyPublicKey, SchemeId};
 use iceroot_sdk_id::MlDsaKey;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -205,7 +205,7 @@ fn i01_address_from_key_through_the_sdk_key_type() {
         assert_eq!(hex::encode(address.as_bytes()), text(output, "address"));
         assert_eq!(hex::encode(key_id.0), text(output, "key_id"));
         assert_eq!(
-            hex::encode(heartwood_primitives_id::keyid::node_id(
+            hex::encode(heartwood_primitives::keyid::node_id(
                 SchemeId::MlDsa65,
                 public_key.as_bytes()
             )),

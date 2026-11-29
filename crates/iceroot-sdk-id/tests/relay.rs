@@ -13,7 +13,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use heartwood_crypto_id::transactions::registry::OperationKind;
+use heartwood_crypto::transactions::registry::OperationKind;
 use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{AccountDetails, Configuration, Fees, TransactionAnswer, Unchecked};
 use iceroot_sdk_core::profile::{IdDevnetOptions, Profile};

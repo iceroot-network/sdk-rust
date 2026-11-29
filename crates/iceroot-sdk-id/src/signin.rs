@@ -11,7 +11,7 @@
 //! time, and signs nothing that fails. [`crate::message::sign`], the plain path, refuses every
 //! sign-in message of both versions, so a website cannot have one signed through it.
 
-use heartwood_primitives_id::{AnyPublicKey, AnySignature, SchemeId};
+use heartwood_primitives::{AnyPublicKey, AnySignature, SchemeId};
 use iceroot_sdk_core::error::{Error as CoreError, SignInProblem};
 use iceroot_sdk_core::signin::SignInExpected;
 use iceroot_sdk_core::signin::v2::{self, Challenge, Fields};
@@ -128,7 +128,7 @@ fn require_canonical_times(message: &str, challenge: &Challenge) -> Result<(), E
 
 /// The public key a checked challenge names, once its address is shown to be the key's.
 fn challenge_key(chain: &IdChain, challenge: &Challenge) -> Result<AnyPublicKey, Error> {
-    let bytes = heartwood_primitives_id::hex::decode(&challenge.public_key)
+    let bytes = heartwood_primitives::hex::decode(&challenge.public_key)
         .map_err(|_| problem(SignInProblem::Identity))?;
     let key = AnyPublicKey::from_bytes(SchemeId::MlDsa65, &bytes)
         .map_err(|_| problem(SignInProblem::Identity))?;

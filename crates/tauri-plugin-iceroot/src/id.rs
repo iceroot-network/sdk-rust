@@ -19,6 +19,7 @@ use iceroot_sdk::Profile;
 use iceroot_sdk_bindings::id::build::Builder;
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::id::signing::sign_checked;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -26,9 +27,6 @@ use crate::codec::Secret;
 use crate::error::{Error, Result};
 use crate::link::{self, Link, hrp_of};
 use crate::state::{HeldDraft, HeldSigned, Iceroot, Page};
-
-/// The members a preview and the transaction signed from its draft must agree on.
-const SHARED: [&str; 7] = ["id", "kind", "sender", "nonce", "fee", "memo", "operation"];
 
 /// A key the plugin holds, as the page sees it.
 #[derive(Debug, Serialize)]
@@ -243,21 +241,11 @@ pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInf
             .id_keys
             .get(&held.key)
             .ok_or_else(Error::key_released)?;
-        let signed = held.draft.sign(&[(0, key)])?;
-        signed.verify(&held.chain, None, Some(key))?;
-        let read: Value = serde_json::from_str(&signed.summary(held.draft.hrp().as_str())?)
-            .map_err(|_| Error::coded("BadResponse", "the signed transaction could not be read"))?;
-        for member in SHARED {
-            if read.get(member) != held.preview.get(member) {
-                return Err(Error::coded(
-                    "PreviewMismatch",
-                    "the signed transaction is not the one that was shown: it was not sent",
-                ));
-            }
-        }
+        let (signed, read) =
+            sign_checked(&held.draft, key, &held.chain, &held.preview).map_err(Error::from)?;
         let link = held.link;
         handles.drafts.remove(&draft);
-        Ok((signed, link, read.to_string()))
+        Ok::<_, Error>((signed, link, read.to_string()))
     })?;
     let id = signed.id();
     let number = state.add_signed(page, HeldSigned { signed, link })?;

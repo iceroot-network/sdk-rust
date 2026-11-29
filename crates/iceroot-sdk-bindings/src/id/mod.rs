@@ -40,8 +40,10 @@ pub mod facts;
 pub mod indexer;
 pub mod keys;
 pub mod signin;
+pub mod signing;
 pub mod stream;
 pub mod wait;
+pub mod wallet;
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;

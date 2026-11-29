@@ -289,6 +289,8 @@ impl Session {
             State::Unchecked(unchecked) => unchecked.configuration().decode(response)?,
             State::Checked { api, .. } => api.configuration().decode(response)?,
         };
+        // The relay's token is held to ROOT with 18 decimals before anything else of it is used.
+        super::signing::check_token(&configuration.token.symbol, configuration.token.decimals)?;
         match &mut self.state {
             State::Unchecked(unchecked) => {
                 let api = unchecked.accept(&configuration)?;

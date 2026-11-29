@@ -33,6 +33,9 @@ use crate::error::{BindingError, Result};
 /// The fewest characters of a wallet password.
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
+/// The most accounts one unlock lists.
+pub const MAX_ACCOUNTS: u32 = 20;
+
 /// What a wallet writes and what it opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
@@ -305,6 +308,35 @@ pub fn derive_any(
         &mut [],
         Some(policy.ceiling_kib),
     )
+}
+
+/// The keys at indexes `0..count` of the keystore `text`, from ONE opening of the keystore (one
+/// key derivation of the password, however many accounts), for a wallet that lists several
+/// accounts. Slow on purpose.
+pub fn derive_many(
+    profile: &Profile,
+    text: &str,
+    password: &mut [u8],
+    count: u32,
+    policy: Policy,
+) -> Result<Vec<IdKey>> {
+    let bytes = match checked(policy, text) {
+        Ok((bytes, _)) => bytes,
+        Err(error) => {
+            password.zeroize();
+            return Err(error);
+        }
+    };
+    if count == 0 || count > MAX_ACCOUNTS {
+        password.zeroize();
+        return Err(BindingError::argument(
+            "a wallet lists between 1 and 20 accounts",
+        ));
+    }
+    let mnemonic = crate::keystore::keystore_decrypt(&bytes, password, Some(policy.ceiling_kib))?;
+    (0..count)
+        .map(|index| IdKey::from_mnemonic(profile, &mnemonic, 0, index, ""))
+        .collect()
 }
 
 /// The recovery phrase of a keystore, behind its password and its address: the words for the one

@@ -1,0 +1,436 @@
+//! The module's operations on real code: the same tests run natively and, under Node, inside
+//! WebAssembly (`wasm-bindgen-test-runner`), so a secret-bearing answer is checked against the
+//! code the browser runs and not against a mock.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use iceroot_sdk::Profile;
+use iceroot_sdk::profile::IdDevnetOptions;
+use iceroot_sdk_wasm::ops;
+use serde_json::{Value, json};
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+const PHRASE: &str = include_str!("data/devnet-phrase.txt");
+const CONFIGURATION: &str = include_str!("data/configuration.json");
+const FEES: &str = include_str!("data/fees.json");
+const PASSWORD: &str = "correct horse battery";
+const GENESIS: &str = "6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0";
+/// The addresses of the genesis accounts 0, 1 and 2 of the devnet phrase (the last two are also
+/// the donation addresses of the configuration the node serves).
+const ADDRESSES: [&str; 3] = [
+    "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de",
+    "tice1xrrcjmrhxnpuf7c6sxm3g6p8gj87kfufdz22gu4ln36fefxdrmwq2cpjpk",
+    "tice1agtt88gymt5gya9zpxkrn2r664mz8psp3eaef7lwfz44u8g8tfnqmmga4p",
+];
+
+fn profile() -> String {
+    let profile = Profile::id_devnet(IdDevnetOptions {
+        chain_id: Some("27668".to_owned()),
+        genesis_hash: Some(GENESIS.to_owned()),
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    iceroot_sdk_bindings::profile::to_json(&profile)
+}
+
+fn unpinned() -> String {
+    iceroot_sdk_bindings::profile::to_json(&Profile::id_devnet(IdDevnetOptions::default()).unwrap())
+}
+
+fn bytes(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+fn parse(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn code(error: &iceroot_sdk_bindings::BindingError) -> &'static str {
+    error.code()
+}
+
+/// The keystore of the fixture phrase at the web preset, written by the module.
+fn sealed() -> Value {
+    let mut phrase = bytes(PHRASE.trim());
+    let mut password = bytes(PASSWORD);
+    parse(&ops::wallet_seal_typed(&profile(), &mut phrase, &mut password).unwrap())
+}
+
+#[test]
+fn the_fixture_phrase_gives_the_genesis_addresses_and_the_secrets_are_wiped() {
+    let mut phrase = bytes(PHRASE.trim());
+    let mut password = bytes(PASSWORD);
+    let sealed = parse(&ops::wallet_seal_typed(&profile(), &mut phrase, &mut password).unwrap());
+    // Both secrets were overwritten by the call.
+    assert!(phrase.iter().all(|byte| *byte == 0));
+    assert!(password.iter().all(|byte| *byte == 0));
+    assert_eq!(sealed["address"], ADDRESSES[0]);
+    let keystore = sealed["keystore"].as_str().unwrap();
+    assert!(keystore.starts_with("irks:"));
+    // At the web preset: 64 MiB, 4 passes, 4 lanes.
+    let header = iceroot_sdk_bindings::keystore::keystore_inspect(
+        &iceroot_sdk_bindings::keystore::keystore_dearmor(keystore).unwrap(),
+    )
+    .unwrap();
+    let header = parse(&header);
+    assert_eq!(header["memoryKib"], 64 * 1024);
+    assert_eq!(header["iterations"], 4);
+    assert_eq!(header["parallelism"], 4);
+
+    let mut password = bytes(PASSWORD);
+    let listed = ops::wallet_unlock(&profile(), keystore, &mut password, 3).unwrap();
+    assert!(password.iter().all(|byte| *byte == 0));
+    let listed = parse(&listed);
+    for (index, expected) in ADDRESSES.iter().enumerate() {
+        assert_eq!(listed[index]["address"], *expected);
+    }
+    // The answer holds handles, addresses and public keys: no word of the phrase, no password.
+    let raw = listed.to_string();
+    assert!(!raw.contains(PASSWORD));
+    for word in PHRASE.split_whitespace() {
+        if word.len() > 4 {
+            assert!(!raw.contains(word), "a recovery word is in the answer");
+        }
+    }
+    ops::lock().unwrap();
+}
+
+#[test]
+fn a_wrong_password_has_one_stable_code_and_a_short_password_is_refused_on_every_write() {
+    let sealed = sealed();
+    let keystore = sealed["keystore"].as_str().unwrap().to_owned();
+    let mut wrong = bytes("not the password!");
+    let refused = ops::wallet_unlock(&profile(), &keystore, &mut wrong, 1).unwrap_err();
+    assert_eq!(code(&refused), "WrongPasswordOrCorrupt");
+    assert!(wrong.iter().all(|byte| *byte == 0));
+
+    let short = || bytes("elevenchars");
+    // Seal (typed), change, export and restore are the writes; each refuses 11 characters.
+    let mut phrase = bytes(PHRASE.trim());
+    let refused = ops::wallet_seal_typed(&profile(), &mut phrase, &mut short()).unwrap_err();
+    assert_eq!(code(&refused), "InvalidPassword");
+    let refused =
+        ops::wallet_change_password(&profile(), &keystore, &mut bytes(PASSWORD), &mut short())
+            .unwrap_err();
+    assert_eq!(code(&refused), "InvalidPassword");
+    let refused = ops::wallet_export(&keystore, &mut short()).unwrap_err();
+    assert_eq!(code(&refused), "InvalidPassword");
+    // A restore of a web keystore moves nothing, so it needs no new password; the rule applies when
+    // it moves (a weaker keystore under a short password is refused, see the bindings' tests).
+    let kept = parse(&ops::wallet_restore(&profile(), &keystore, &mut bytes(PASSWORD)).unwrap());
+    assert_eq!(kept["moved"], false);
+    assert_eq!(kept["keystore"], keystore);
+}
+
+#[test]
+fn change_password_and_export_open_with_the_new_password_only() {
+    let sealed = sealed();
+    let keystore = sealed["keystore"].as_str().unwrap().to_owned();
+    let changed = parse(
+        &ops::wallet_change_password(
+            &profile(),
+            &keystore,
+            &mut bytes(PASSWORD),
+            &mut bytes("another long password"),
+        )
+        .unwrap(),
+    );
+    assert_eq!(changed["address"], ADDRESSES[0]);
+    let moved = changed["keystore"].as_str().unwrap().to_owned();
+    assert_ne!(moved, keystore);
+    let refused = ops::wallet_unlock(&profile(), &moved, &mut bytes(PASSWORD), 1).unwrap_err();
+    assert_eq!(code(&refused), "WrongPasswordOrCorrupt");
+    let listed = ops::wallet_unlock(&profile(), &moved, &mut bytes("another long password"), 1);
+    assert_eq!(parse(&listed.unwrap())[0]["address"], ADDRESSES[0]);
+    let exported = ops::wallet_export(&moved, &mut bytes("another long password")).unwrap();
+    assert!(exported.starts_with("irks:"));
+    ops::lock().unwrap();
+}
+
+#[test]
+fn a_new_phrase_is_shown_once_verified_and_sealed_by_its_handle() {
+    let handle = ops::phrase_new().unwrap();
+    let words = ops::phrase_words(handle).unwrap();
+    assert_eq!(words.split(|byte| *byte == b' ').count(), 24);
+    assert_eq!(
+        code(&ops::phrase_words(handle).unwrap_err()),
+        "AlreadyShown"
+    );
+    // The retyped words verify; a wrong one does not, and a typed copy is overwritten.
+    let mut typed = words.to_vec();
+    assert!(ops::phrase_verify(handle, &mut typed).unwrap());
+    assert!(typed.iter().all(|byte| *byte == 0));
+    let mut wrong = bytes(PHRASE.trim());
+    assert!(!ops::phrase_verify(handle, &mut wrong).unwrap());
+    let sealed = parse(&ops::wallet_seal(&profile(), handle, &mut bytes(PASSWORD)).unwrap());
+    // The phrase is spent by its keystore.
+    assert_eq!(code(&ops::phrase_words(handle).unwrap_err()), "KeyReleased");
+    // And the words come back only through the password: reveal gives the same 24 words.
+    let again = ops::wallet_reveal(
+        &profile(),
+        sealed["keystore"].as_str().unwrap(),
+        &mut bytes(PASSWORD),
+        0,
+        sealed["address"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(again.as_slice(), words.as_slice());
+    // Another wallet's address refuses.
+    let refused = ops::wallet_reveal(
+        &profile(),
+        sealed["keystore"].as_str().unwrap(),
+        &mut bytes(PASSWORD),
+        0,
+        ADDRESSES[1],
+    )
+    .unwrap_err();
+    assert_eq!(code(&refused), "WrongWallet");
+}
+
+/// A decoded answer for a prepared call, from a fixture body.
+fn answer(call: &str, body: &str) -> String {
+    let call = parse(call)["call"].as_u64().unwrap() as u32;
+    let decoded = ops::call_decode(call, 200, "[]", body.as_bytes()).unwrap();
+    ops::call_release(call).unwrap();
+    decoded
+}
+
+/// A link accepted against the configuration fixture, with the fee schedule and the key of
+/// account 0 held.
+fn linked(profile: &str) -> (u32, u32, u32, u32) {
+    let link = ops::link_new(profile, "devnet").unwrap();
+    let call = ops::link_configuration(link).unwrap();
+    let call = parse(&call)["call"].as_u64().unwrap() as u32;
+    ops::link_accept(link, 200, "[]", CONFIGURATION.as_bytes()).unwrap();
+    let _ = call;
+    let fees = ops::link_prepare(link, "networkFees", "{}").unwrap();
+    let fees = ops::fees_new(&answer(&fees, FEES)).unwrap();
+    let listed = parse(
+        &ops::wallet_unlock(
+            profile,
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            2,
+        )
+        .unwrap(),
+    );
+    let key = listed[0]["key"].as_u64().unwrap() as u32;
+    let other = listed[1]["key"].as_u64().unwrap() as u32;
+    (link, fees, key, other)
+}
+
+#[test]
+fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
+    let (link, fees, key, _) = linked(&profile());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let first = parse(&ops::draft_transfer(link, fees, key, "1", &outputs, Some("hello")).unwrap());
+    let second = parse(&ops::draft_transfer(link, fees, key, "2", &outputs, None).unwrap());
+    let preview = parse(first["preview"].as_str().unwrap());
+    assert_eq!(preview["sender"], ADDRESSES[0]);
+    assert_eq!(preview["nonce"], "1");
+    assert_eq!(preview["memo"], "hello");
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(preview["genesisHash"], GENESIS);
+    assert_eq!(preview["network"], "devnet");
+    assert_eq!(
+        preview["operation"]["outputs"][0]["amount"],
+        "1000000000000000000"
+    );
+    // The confirmation of the first preview does not sign the second draft.
+    let refused = ops::sign(
+        second["draft"].as_u64().unwrap() as u32,
+        first["digest"].as_str().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(code(&refused), "PreviewMismatch");
+    // A made-up digest signs nothing either.
+    let refused = ops::sign(first["draft"].as_u64().unwrap() as u32, &"0".repeat(64)).unwrap_err();
+    assert_eq!(code(&refused), "PreviewMismatch");
+
+    let signed = parse(
+        &ops::sign(
+            first["draft"].as_u64().unwrap() as u32,
+            first["digest"].as_str().unwrap(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(signed["id"], preview["id"]);
+    // The summary read back from the signed bytes agrees with what was shown, and holds no
+    // signature: nothing of the answer is long enough to be one.
+    for member in ["id", "kind", "sender", "nonce", "fee", "memo", "operation"] {
+        assert_eq!(signed["summary"][member], preview[member], "{member}");
+    }
+    let raw = signed.to_string();
+    assert!(
+        !raw.contains("\"signature\"") && !raw.contains("witness"),
+        "{raw}"
+    );
+    assert!(raw.len() < 2000);
+    // The draft was spent.
+    let refused = ops::sign(
+        first["draft"].as_u64().unwrap() as u32,
+        first["digest"].as_str().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(code(&refused), "KeyReleased");
+
+    // The submission is a request carrying the signed bytes, from the handle only.
+    let request = ops::submit_request(link, signed["signed"].as_u64().unwrap() as u32).unwrap();
+    let request = parse(&request);
+    assert!(
+        request["request"].to_string().len() > 6000,
+        "a first transaction is large"
+    );
+    let refused = ops::link_prepare(link, "submit", "{\"transactions\":[\"00\"]}").unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+    ops::lock().unwrap();
+    // After a lock every number is refused.
+    assert_eq!(code(&ops::sign(1, "x").unwrap_err()), "KeyReleased");
+}
+
+#[test]
+fn a_relay_that_is_not_root_with_eighteen_decimals_is_refused_and_an_unpinned_chain_signs_nothing()
+{
+    let link = ops::link_new(&profile(), "devnet").unwrap();
+    let eight = CONFIGURATION.replacen("\"decimals\":18", "\"decimals\":8", 1);
+    assert_ne!(eight, CONFIGURATION);
+    let refused = ops::link_accept(link, 200, "[]", eight.as_bytes()).unwrap_err();
+    assert_eq!(code(&refused), "WrongToken");
+    // Nothing else of that relay can be asked.
+    let refused = ops::link_prepare(link, "networkFees", "{}").unwrap_err();
+    assert_eq!(code(&refused), "RelayNotChecked");
+
+    // A profile that pins nothing builds no transaction.
+    let (link, fees, key, _) = linked(&unpinned());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1" }]).to_string();
+    let refused = ops::draft_transfer(link, fees, key, "1", &outputs, None).unwrap_err();
+    assert_eq!(code(&refused), "ChainNotPinned");
+    ops::lock().unwrap();
+}
+
+#[test]
+fn amounts_use_eighteen_decimals() {
+    let parsed = parse(&ops::amount_parse("0.000000000000000001").unwrap());
+    assert_eq!(parsed["baseUnits"], "1");
+    assert_eq!(ops::amount_format("1000000000000000000").unwrap(), "1");
+    assert_eq!(
+        code(&ops::amount_parse("0.0000000000000000001").unwrap_err()),
+        "InvalidAmount"
+    );
+}
+
+/// The Argon2 time of a web-preset keystore, written and opened in the same build, printed for the
+/// report (the browser's own time is measured in the wallet's tests).
+#[test]
+fn the_web_preset_is_timed() {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    let now = js_sys::Date::now;
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0)
+    };
+    let start = now();
+    let sealed = sealed();
+    let sealed_ms = now() - start;
+    let start = now();
+    ops::wallet_unlock(
+        &profile(),
+        sealed["keystore"].as_str().unwrap(),
+        &mut bytes(PASSWORD),
+        1,
+    )
+    .unwrap();
+    let unlock_ms = now() - start;
+    ops::lock().unwrap();
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    web_sys_log(&format!(
+        "ARGON2-WEB seal+reopen {sealed_ms:.0} ms, unlock {unlock_ms:.0} ms"
+    ));
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    println!("ARGON2-WEB native seal+reopen {sealed_ms:.0} ms, unlock {unlock_ms:.0} ms");
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn web_sys_log(text: &str) {
+    // Printed by the test runner as the test's output.
+    wasm_bindgen_test::console_log!("{text}");
+}
+
+// ---- keystores across builds -------------------------------------------------------------------
+
+const RUST_WEB: &str = include_str!("data/rust-web.irks");
+const RUST_MOBILE: &str = include_str!("data/rust-mobile.irks");
+const RUST_DESKTOP: &str = include_str!("data/rust-desktop.irks");
+const WASM_WEB: &str = include_str!("data/wasm-web.irks");
+
+/// Writes the pinned devnet profile the Node tests use (`tests/data/profile.json`).
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[test]
+#[ignore = "writes the profile fixture"]
+fn write_profile_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/profile.json");
+    std::fs::write(path, profile()).unwrap();
+}
+
+/// Writes the keystores of the fixture phrase at the three presets with native Rust (the
+/// keystore crate directly). Run by hand to renew the fixtures:
+/// `cargo test -p iceroot-sdk-wasm --release --test flows -- --ignored write_rust_fixtures`.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[test]
+#[ignore = "writes the byte fixtures"]
+fn write_rust_fixtures() {
+    use iceroot_sdk::keystore::{self, Payload, Preset};
+    let mnemonic = iceroot_sdk::phrase::Mnemonic::parse(PHRASE.trim()).unwrap();
+    let payload = Payload::bip39_entropy(mnemonic.entropy()).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    for (name, preset) in [
+        ("rust-web.irks", Preset::Web),
+        ("rust-mobile.irks", Preset::Mobile),
+        ("rust-desktop.irks", Preset::Desktop),
+    ] {
+        let stored = keystore::encrypt(&payload, PASSWORD, preset.params()).unwrap();
+        std::fs::write(dir.join(name), keystore::armor(&stored)).unwrap();
+    }
+}
+
+fn opens_to_the_first_address(keystore: &str) {
+    let listed = ops::wallet_unlock(&profile(), keystore.trim(), &mut bytes(PASSWORD), 1).unwrap();
+    assert_eq!(parse(&listed)[0]["address"], ADDRESSES[0]);
+    ops::lock().unwrap();
+}
+
+#[test]
+fn keystores_written_by_native_rust_at_the_web_and_mobile_presets_open_here() {
+    opens_to_the_first_address(RUST_WEB);
+    opens_to_the_first_address(RUST_MOBILE);
+}
+
+#[test]
+fn a_keystore_at_the_desktop_preset_opens_in_the_browser_up_to_its_ceiling() {
+    // 256 MiB is the browser's ceiling: opened as it is, and kept byte for byte by a restore.
+    opens_to_the_first_address(RUST_DESKTOP);
+    let kept =
+        parse(&ops::wallet_restore(&profile(), RUST_DESKTOP.trim(), &mut bytes(PASSWORD)).unwrap());
+    assert_eq!(kept["moved"], false);
+    assert_eq!(kept["keystore"], RUST_DESKTOP.trim());
+}
+
+#[test]
+fn a_keystore_written_by_the_wasm_module_opens_in_native_rust_and_in_wasm() {
+    // The committed file was written by the built module (tests/node, UPDATE_FIXTURES=1); here it
+    // is opened by whichever build runs this test, natively and in WebAssembly.
+    opens_to_the_first_address(WASM_WEB);
+    let bytes = iceroot_sdk_bindings::keystore::keystore_dearmor(WASM_WEB.trim()).unwrap();
+    let header = parse(&iceroot_sdk_bindings::keystore::keystore_inspect(&bytes).unwrap());
+    assert_eq!(header["memoryKib"], 64 * 1024);
+}

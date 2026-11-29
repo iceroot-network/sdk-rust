@@ -23,7 +23,6 @@
 //! [`phrase_words`] and [`reveal`] only, the words of a recovery phrase.
 
 use iceroot_sdk::Profile;
-use iceroot_sdk::keystore::Preset;
 use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::id::wallet::{self, Policy};
@@ -49,7 +48,7 @@ const POLICY: Policy = Policy::MOBILE;
 
 /// The parameters of every keystore this wallet writes.
 #[cfg(test)]
-const WRITTEN: Preset = POLICY.written();
+const WRITTEN: iceroot_sdk::keystore::Preset = POLICY.written();
 
 /// The most memory a keystore may ask for.
 #[cfg(test)]

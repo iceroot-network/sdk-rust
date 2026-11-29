@@ -1,0 +1,168 @@
+// The built module, as the browser's Worker uses it: loaded through the wasm-bindgen glue and
+// called with real Uint8Arrays. Run by tools/test-wasm.sh, which builds the module first and
+// names its directory in ICEROOT_WASM_DIR (the `--target nodejs` build).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const dir = process.env.ICEROOT_WASM_DIR;
+assert.ok(dir, "ICEROOT_WASM_DIR names the directory of the nodejs build");
+const require = createRequire(import.meta.url);
+// The glue makes its own instance; this keeps a reference to it, only to look at its memory.
+let instance;
+const OriginalInstance = WebAssembly.Instance;
+WebAssembly.Instance = class extends OriginalInstance {
+  constructor(module, imports) {
+    super(module, imports);
+    instance = this;
+  }
+};
+const glue = require(join(dir, "iceroot_signer.js"));
+WebAssembly.Instance = OriginalInstance;
+const wasmBytes = readFileSync(join(dir, "iceroot_signer_bg.wasm"));
+const data = (name) => readFileSync(join(here, "..", "data", name), "utf8");
+
+const PHRASE = data("devnet-phrase.txt").trim();
+const PASSWORD = "correct horse battery";
+const GENESIS = "6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0";
+const ADDRESS0 = "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de";
+const enc = (text) => new TextEncoder().encode(text);
+const dec = (bytes) => new TextDecoder().decode(bytes);
+
+// A devnet profile that pins the chain, as the SDK writes it (the same JSON the Rust tests use).
+const PROFILE = readFileSync(join(here, "..", "data", "profile.json"), "utf8").trim();
+
+test("the module exports exactly the allow-list and imports only its glue", () => {
+  const listed = readFileSync(join(here, "..", "..", "exports.txt"), "utf8")
+    .split("\n")
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => line.replace(/^runtime:/, ""))
+    .sort();
+  const module = new WebAssembly.Module(wasmBytes);
+  const exported = WebAssembly.Module.exports(module).map((entry) => entry.name).sort();
+  assert.deepEqual(exported, listed);
+  const modules = new Set(WebAssembly.Module.imports(module).map((entry) => entry.module));
+  assert.deepEqual([...modules], ["./iceroot_signer_bg.js"]);
+  const source = readFileSync(join(dir, "iceroot_signer.js"), "utf8");
+  for (const forbidden of ["eval(", "new Function", "fetch(", "XMLHttpRequest", "WebSocket", "http://", "https://", "importScripts"]) {
+    assert.ok(!source.includes(forbidden), `the glue has no ${forbidden}`);
+  }
+  // No Go ABI and no generic call.
+  for (const name of exported) assert.ok(!/^sdk_/.test(name) && name !== "call");
+});
+
+test("a typed phrase and a password are overwritten in the caller's own arrays", () => {
+  const phrase = enc(PHRASE);
+  const password = enc(PASSWORD);
+  const sealed = JSON.parse(glue.walletSealTyped(PROFILE, phrase, password));
+  assert.ok(phrase.every((byte) => byte === 0), "the phrase array was wiped");
+  assert.ok(password.every((byte) => byte === 0), "the password array was wiped");
+  assert.equal(sealed.address, ADDRESS0);
+  assert.ok(sealed.keystore.startsWith("irks:"));
+  if (process.env.UPDATE_FIXTURES) writeFileSync(join(here, "..", "data", "wasm-web.irks"), sealed.keystore);
+
+  // A wrong password has one stable name and is wiped too.
+  const wrong = enc("not the password!");
+  assert.throws(() => glue.walletUnlock(PROFILE, sealed.keystore, wrong, 1), (e) => e.name === "WrongPasswordOrCorrupt");
+  assert.ok(wrong.every((byte) => byte === 0));
+  // 11 characters: refused on seal.
+  assert.throws(() => glue.walletSealTyped(PROFILE, enc(PHRASE), enc("elevenchars")), (e) => e.name === "InvalidPassword");
+  glue.lock();
+});
+
+test("the words leave only as bytes, once, and reveal returns the same shape", () => {
+  const handle = glue.phraseNew();
+  const words = glue.phraseWords(handle);
+  assert.ok(words instanceof Uint8Array);
+  assert.equal(dec(words).split(" ").length, 24);
+  assert.throws(() => glue.phraseWords(handle), (e) => e.name === "AlreadyShown");
+  const typed = words.slice();
+  assert.equal(glue.phraseVerify(handle, typed), true);
+  assert.ok(typed.every((byte) => byte === 0));
+  const password = enc(PASSWORD);
+  const sealed = JSON.parse(glue.walletSeal(PROFILE, handle, password));
+  assert.ok(password.every((byte) => byte === 0));
+  // The page-side decoder runs on the real answer: a Uint8Array it can fill with zeros.
+  const again = glue.walletReveal(PROFILE, sealed.keystore, enc(PASSWORD), 0, sealed.address);
+  assert.ok(again instanceof Uint8Array);
+  assert.equal(dec(again), dec(words));
+  again.fill(0);
+  assert.ok(again.every((byte) => byte === 0));
+  words.fill(0);
+  // Every answer that is JSON holds no word of the phrase.
+  const raw = JSON.stringify(sealed);
+  assert.equal(raw.includes(PASSWORD), false);
+  glue.lock();
+});
+
+test("unlock answers hold handles, addresses and public keys only", () => {
+  const sealed = JSON.parse(glue.walletSealTyped(PROFILE, enc(PHRASE), enc(PASSWORD)));
+  const raw = glue.walletUnlock(PROFILE, sealed.keystore, enc(PASSWORD), 3);
+  const listed = JSON.parse(raw);
+  assert.equal(listed.length, 3);
+  assert.deepEqual(Object.keys(listed[0]).sort(), ["address", "key", "publicKey"]);
+  for (const word of PHRASE.split(/\s+/)) if (word.length > 4) assert.equal(raw.includes(word), false);
+  assert.equal(raw.includes(PASSWORD), false);
+  // An old handle number fails after lock, and a new unlock gives new numbers.
+  glue.lock();
+  assert.throws(() => glue.keyInfo(listed[0].key), (e) => e.name === "KeyReleased");
+  const again = JSON.parse(glue.walletUnlock(PROFILE, sealed.keystore, enc(PASSWORD), 1));
+  assert.notEqual(again[0].key, listed[0].key);
+  glue.lock();
+});
+
+test("after lock and wipeStack no secret is left in the instance's memory", () => {
+  const phrase = enc(PHRASE);
+  const sealed = JSON.parse(glue.walletSealTyped(PROFILE, phrase, enc(PASSWORD)));
+  const keys = JSON.parse(glue.walletUnlock(PROFILE, sealed.keystore, enc(PASSWORD), 1));
+  assert.equal(keys[0].address, ADDRESS0);
+  const revealed = glue.walletReveal(PROFILE, sealed.keystore, enc(PASSWORD), 0, ADDRESS0);
+  revealed.fill(0);
+  glue.lock();
+  glue.wipeStack();
+  const memory = Buffer.from(instance.exports.memory.buffer);
+  const entropyHex = null; // the entropy itself is not in the test's hands: the words and the password are searched
+  for (const secret of [PHRASE, PASSWORD, ...PHRASE.split(/\s+/).slice(0, 3).map((w, i, a) => a.join(" "))]) {
+    assert.equal(memory.indexOf(Buffer.from(secret)), -1, `"${secret.slice(0, 12)}..." is not in memory`);
+  }
+  void entropyHex;
+});
+
+test("the web preset is timed in the module", () => {
+  const times = [];
+  for (let run = 0; run < 3; run += 1) {
+    const sealed = JSON.parse(glue.walletSealTyped(PROFILE, enc(PHRASE), enc(PASSWORD)));
+    const start = performance.now();
+    glue.walletUnlock(PROFILE, sealed.keystore, enc(PASSWORD), 1);
+    times.push(Math.round(performance.now() - start));
+    glue.lock();
+  }
+  console.log(`ARGON2-WEB unlock in wasm under Node (ms): ${times.join(", ")}`);
+  assert.ok(times.every((ms) => ms < 5000));
+});
+
+test("a relay that is not ROOT with 18 decimals is refused through the glue", () => {
+  const network = JSON.parse(glue.linkNetworkList()).call;
+  glue.callRelease(network);
+  const link = glue.linkNew(PROFILE, "devnet");
+  const config = data("configuration.json").replace('"decimals":18', '"decimals":8');
+  assert.throws(() => glue.linkAccept(link, 200, "[]", enc(config)), (e) => e.name === "WrongToken");
+  glue.lock();
+  void GENESIS;
+});
+
+test("the memory scan sees a secret the module holds, and does not after lock", () => {
+  // A positive control for the scan above: a held phrase is found in memory, and gone after lock.
+  const handle = glue.phraseNew();
+  const words = glue.phraseWords(handle);
+  const text = Buffer.from(words);
+  words.fill(0);
+  assert.notEqual(Buffer.from(instance.exports.memory.buffer).indexOf(text), -1, "the held phrase is in memory");
+  glue.lock();
+  glue.wipeStack();
+  assert.equal(Buffer.from(instance.exports.memory.buffer).indexOf(text), -1, "and not after lock");
+});

@@ -1,0 +1,367 @@
+//! The IceRoot SDK's WebAssembly module for the browser wallet.
+//!
+//! A recovery phrase, a keystore password and an ML-DSA-65 key exist only inside this module,
+//! behind numbers (handles) the page holds. The module has no network code: a relay call is a
+//! request the host performs and an answer the host gives back. The exports below are the whole
+//! surface, an exact allow-list ([`EXPORTS`], checked against the built module by the tests); the
+//! module does not export a generic "call any operation", the Go module's ABI, or the classical
+//! formats. The logic is in [`ops`] as plain Rust.
+//!
+//! Secrets in: a phrase or password is a `Uint8Array` of UTF-8 that the call overwrites with
+//! zeros whatever the outcome (the argument is copied in and the zeros are copied back out), so
+//! the host holds no copy afterwards. Secrets out: only [`phraseWords`](phrase_words) and
+//! [`walletReveal`](wallet_reveal) return words, as a new `Uint8Array` the host overwrites after
+//! use, and the module's own copy is wiped. After every call that handled a key the host calls
+//! `wipeStack`.
+//!
+//! Errors are JavaScript `Error`s whose `name` is the SDK's stable code (`WrongPasswordOrCorrupt`,
+//! `InvalidPassword`, `ParamsOutOfRange`, `PreviewMismatch`, `WrongChain`, `WrongToken`,
+//! `NotSent`, ...) and whose `details` object carries the fields; no message holds a secret.
+
+use js_sys::Uint8Array;
+use wasm_bindgen::prelude::*;
+use zeroize::Zeroize;
+
+pub mod ops;
+
+/// The functions the built module exports: the allow-list the guard tests compare with the
+/// module's own export section (`exports.txt` adds the toolchain's own names).
+pub const EXPORTS: [&str; 35] = [
+    "phraseNew",
+    "phraseWords",
+    "phraseVerify",
+    "phraseDiscard",
+    "phraseCheck",
+    "walletSeal",
+    "walletSealTyped",
+    "walletUnlock",
+    "walletReveal",
+    "walletChangePassword",
+    "walletExport",
+    "walletRestore",
+    "keyInfo",
+    "keyRelease",
+    "lock",
+    "wipeStack",
+    "amountParse",
+    "amountFormat",
+    "linkNetworkList",
+    "linkNew",
+    "linkConfiguration",
+    "linkAccept",
+    "linkPin",
+    "linkPrepare",
+    "callDecode",
+    "callRelease",
+    "feesNew",
+    "signingFacts",
+    "draftTransfer",
+    "sign",
+    "draftRelease",
+    "submitRequest",
+    "submitOutcome",
+    "signedRelease",
+    "walletAbi",
+];
+
+/// A secret's bytes as a new `Uint8Array`, with the module's own copy wiped.
+fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
+    let out = Uint8Array::from(bytes.as_slice());
+    bytes.zeroize();
+    out
+}
+
+/// The version of the surface (changes only with the export list or a shape).
+#[wasm_bindgen(js_name = walletAbi)]
+pub fn wallet_abi() -> u32 {
+    1
+}
+
+/// A new 24-word phrase held in the module: its handle.
+#[wasm_bindgen(js_name = phraseNew)]
+pub fn phrase_new() -> Result<u32, JsValue> {
+    Ok(ops::phrase_new()?)
+}
+
+/// The words of a held phrase, once, as UTF-8 bytes to write down and overwrite.
+#[wasm_bindgen(js_name = phraseWords)]
+pub fn phrase_words(phrase: u32) -> Result<Uint8Array, JsValue> {
+    Ok(secret_out(ops::phrase_words(phrase)?))
+}
+
+/// Whether the retyped words are the held phrase's (the bytes are overwritten).
+#[wasm_bindgen(js_name = phraseVerify)]
+pub fn phrase_verify(phrase: u32, typed: &mut [u8]) -> Result<bool, JsValue> {
+    Ok(ops::phrase_verify(phrase, typed)?)
+}
+
+/// Drops a held phrase.
+#[wasm_bindgen(js_name = phraseDiscard)]
+pub fn phrase_discard(phrase: u32) -> Result<(), JsValue> {
+    Ok(ops::phrase_discard(phrase)?)
+}
+
+/// What is wrong with typed words, without repeating any (the bytes are overwritten): JSON.
+#[wasm_bindgen(js_name = phraseCheck)]
+pub fn phrase_check(typed: &mut [u8]) -> Result<String, JsValue> {
+    Ok(ops::phrase_check(typed)?)
+}
+
+/// Seals a held phrase under a password (overwritten): JSON `{ address, publicKey, keystore }`.
+#[wasm_bindgen(js_name = walletSeal)]
+pub fn wallet_seal(profile: &str, phrase: u32, password: &mut [u8]) -> Result<String, JsValue> {
+    Ok(ops::wallet_seal(profile, phrase, password)?)
+}
+
+/// Seals a typed phrase under a password (both overwritten): JSON as [`walletSeal`](wallet_seal).
+#[wasm_bindgen(js_name = walletSealTyped)]
+pub fn wallet_seal_typed(
+    profile: &str,
+    phrase: &mut [u8],
+    password: &mut [u8],
+) -> Result<String, JsValue> {
+    Ok(ops::wallet_seal_typed(profile, phrase, password)?)
+}
+
+/// Opens a keystore and holds the keys of its first `count` accounts: JSON `[{ key, address,
+/// publicKey }]`.
+#[wasm_bindgen(js_name = walletUnlock)]
+pub fn wallet_unlock(
+    profile: &str,
+    keystore: &str,
+    password: &mut [u8],
+    count: u32,
+) -> Result<String, JsValue> {
+    Ok(ops::wallet_unlock(profile, keystore, password, count)?)
+}
+
+/// The words of a keystore's phrase, behind its password and the address of the account at
+/// `index`, as UTF-8 bytes to show and overwrite.
+#[wasm_bindgen(js_name = walletReveal)]
+pub fn wallet_reveal(
+    profile: &str,
+    keystore: &str,
+    password: &mut [u8],
+    index: u32,
+    expected: &str,
+) -> Result<Uint8Array, JsValue> {
+    Ok(secret_out(ops::wallet_reveal(
+        profile, keystore, password, index, expected,
+    )?))
+}
+
+/// The keystore under a new password: JSON `{ address, publicKey, keystore }`.
+#[wasm_bindgen(js_name = walletChangePassword)]
+pub fn wallet_change_password(
+    profile: &str,
+    keystore: &str,
+    old_password: &mut [u8],
+    new_password: &mut [u8],
+) -> Result<String, JsValue> {
+    Ok(ops::wallet_change_password(
+        profile,
+        keystore,
+        old_password,
+        new_password,
+    )?)
+}
+
+/// The keystore for another wallet, at the web preset.
+#[wasm_bindgen(js_name = walletExport)]
+pub fn wallet_export(keystore: &str, password: &mut [u8]) -> Result<String, JsValue> {
+    Ok(ops::wallet_export(keystore, password)?)
+}
+
+/// Restores a wallet from a keystore: JSON `{ address, publicKey, keystore, moved }`.
+#[wasm_bindgen(js_name = walletRestore)]
+pub fn wallet_restore(
+    profile: &str,
+    keystore: &str,
+    password: &mut [u8],
+) -> Result<String, JsValue> {
+    Ok(ops::wallet_restore(profile, keystore, password)?)
+}
+
+/// The address and public key of a held key: JSON.
+#[wasm_bindgen(js_name = keyInfo)]
+pub fn key_info(key: u32) -> Result<String, JsValue> {
+    Ok(ops::key_info(key)?)
+}
+
+/// Releases a held key.
+#[wasm_bindgen(js_name = keyRelease)]
+pub fn key_release(key: u32) -> Result<(), JsValue> {
+    Ok(ops::key_release(key)?)
+}
+
+/// Wipes and forgets everything held.
+#[wasm_bindgen]
+pub fn lock() -> Result<(), JsValue> {
+    Ok(ops::lock()?)
+}
+
+/// Overwrites 64 KiB of the stack below the caller: call after every call that handled a key.
+#[wasm_bindgen(js_name = wipeStack)]
+pub fn wipe_stack() {
+    ops::wipe_stack();
+}
+
+/// A ROOT amount text as JSON `{ baseUnits, display }`.
+#[wasm_bindgen(js_name = amountParse)]
+pub fn amount_parse(text: &str) -> Result<String, JsValue> {
+    Ok(ops::amount_parse(text)?)
+}
+
+/// The ROOT text of a base-unit amount.
+#[wasm_bindgen(js_name = amountFormat)]
+pub fn amount_format(base_units: &str) -> Result<String, JsValue> {
+    Ok(ops::amount_format(base_units)?)
+}
+
+/// The request that asks a relay which network it serves: JSON `{ call, request }`.
+#[wasm_bindgen(js_name = linkNetworkList)]
+pub fn link_network_list() -> Result<String, JsValue> {
+    Ok(ops::link_network_list()?)
+}
+
+/// A link for a profile to a relay of a network: its handle.
+#[wasm_bindgen(js_name = linkNew)]
+pub fn link_new(profile: &str, network: &str) -> Result<u32, JsValue> {
+    Ok(ops::link_new(profile, network)?)
+}
+
+/// The configuration request of a link: JSON `{ call, request }`.
+#[wasm_bindgen(js_name = linkConfiguration)]
+pub fn link_configuration(link: u32) -> Result<String, JsValue> {
+    Ok(ops::link_configuration(link)?)
+}
+
+/// Accepts the relay's configuration (chain, pin and ROOT token checked): JSON.
+#[wasm_bindgen(js_name = linkAccept)]
+pub fn link_accept(link: u32, status: u16, headers: &str, body: &[u8]) -> Result<String, JsValue> {
+    Ok(ops::link_accept(link, status, headers, body)?)
+}
+
+/// The chain the relay serves: JSON or `null`.
+#[wasm_bindgen(js_name = linkPin)]
+pub fn link_pin(link: u32) -> Result<String, JsValue> {
+    Ok(ops::link_pin(link)?)
+}
+
+/// Prepares a read of the relay: JSON `{ call, request }`.
+#[wasm_bindgen(js_name = linkPrepare)]
+pub fn link_prepare(link: u32, operation: &str, args: &str) -> Result<String, JsValue> {
+    Ok(ops::link_prepare(link, operation, args)?)
+}
+
+/// Decodes a relay's answer to a held call: JSON.
+#[wasm_bindgen(js_name = callDecode)]
+pub fn call_decode(call: u32, status: u16, headers: &str, body: &[u8]) -> Result<String, JsValue> {
+    Ok(ops::call_decode(call, status, headers, body)?)
+}
+
+/// Drops a held call.
+#[wasm_bindgen(js_name = callRelease)]
+pub fn call_release(call: u32) -> Result<(), JsValue> {
+    Ok(ops::call_release(call)?)
+}
+
+/// A fee schedule from the decoded `networkFees` answer: its handle.
+#[wasm_bindgen(js_name = feesNew)]
+pub fn fees_new(fees: &str) -> Result<u32, JsValue> {
+    Ok(ops::fees_new(fees)?)
+}
+
+/// The nonce, key carriage and fee floor of an account's next transaction: JSON.
+#[wasm_bindgen(js_name = signingFacts)]
+pub fn signing_facts(
+    details: &str,
+    pending: &str,
+    fees: u32,
+    kind: &str,
+    length: u32,
+    signatures: u32,
+) -> Result<String, JsValue> {
+    Ok(ops::signing_facts(
+        details, pending, fees, kind, length, signatures,
+    )?)
+}
+
+/// Builds and previews a transfer: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftTransfer)]
+pub fn draft_transfer(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    outputs: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_transfer(
+        link,
+        fees,
+        key,
+        nonce,
+        outputs,
+        memo.as_deref(),
+    )?)
+}
+
+/// Signs the draft whose preview the holder confirmed (by its digest): JSON `{ signed, id,
+/// summary }`.
+#[wasm_bindgen]
+pub fn sign(draft: u32, digest: &str) -> Result<String, JsValue> {
+    Ok(ops::sign(draft, digest)?)
+}
+
+/// Drops a held draft.
+#[wasm_bindgen(js_name = draftRelease)]
+pub fn draft_release(draft: u32) -> Result<(), JsValue> {
+    Ok(ops::draft_release(draft)?)
+}
+
+/// The request that submits a signed transaction: JSON `{ call, request }`.
+#[wasm_bindgen(js_name = submitRequest)]
+pub fn submit_request(link: u32, signed: u32) -> Result<String, JsValue> {
+    Ok(ops::submit_request(link, signed)?)
+}
+
+/// Reads the relay's answer to a submission: JSON `{ id, broadcast }`, or `NotSent`.
+#[wasm_bindgen(js_name = submitOutcome)]
+pub fn submit_outcome(
+    signed: u32,
+    call: u32,
+    status: u16,
+    headers: &str,
+    body: &[u8],
+) -> Result<String, JsValue> {
+    Ok(ops::submit_outcome(signed, call, status, headers, body)?)
+}
+
+/// Drops a held signed transaction.
+#[wasm_bindgen(js_name = signedRelease)]
+pub fn signed_release(signed: u32) -> Result<(), JsValue> {
+    Ok(ops::signed_release(signed)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EXPORTS;
+
+    #[test]
+    fn the_allow_list_file_names_exactly_the_exports() {
+        let file = include_str!("../exports.txt");
+        let listed: Vec<&str> = file
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.starts_with("runtime:"))
+            .collect();
+        assert_eq!(listed, EXPORTS);
+        // A name once; and the functions of this file are exactly the ones this crate declares.
+        let mut sorted = listed.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), EXPORTS.len());
+        let source = include_str!("lib.rs");
+        assert_eq!(source.matches("\n#[wasm_bindgen").count(), EXPORTS.len());
+    }
+}

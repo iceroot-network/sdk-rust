@@ -61,6 +61,7 @@ The builders of the chain's transactions, the signing paths and the chain descri
 | [`tauri-plugin-iceroot`](crates/tauri-plugin-iceroot/README.md) | Tauri 2 plugin with native recovery phrases, keystores, the vote library and the legacy ownership proofs. Separate workspace. |
 | [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) | The legacy proof package: the ownership proofs of Solar addresses, pinned to the last classical release of Heartwood Core. |
 | [`iceroot-sdk-ffi`](crates/iceroot-sdk-ffi/README.md) | WebAssembly exports embedded by the Go SDK using wazero. |
+| [`iceroot-sdk-wasm`](crates/iceroot-sdk-wasm/README.md) | WebAssembly module of the browser wallet: phrase, keystore and ML-DSA-65 key behind handles, the preview-checked transfer, and prepared relay calls, with an exact export allow-list. |
 | [`iceroot-keystore`](crates/iceroot-keystore/README.md) | Password-encrypted recovery-phrase entropy with Argon2id and XChaCha20-Poly1305. |
 | [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md) | ML-DSA-65 accounts from recovery phrases, validator keys from seeds, signing, Bech32m addresses, ROOT amounts at 18 decimals, the chain identity and the builders of transfers, burns, votes and key operations with their fee floor, for the network's own chain. In development. |
 

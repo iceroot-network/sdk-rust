@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "id_key_unlock",
     "id_key_info",
     "id_key_release",
+    "wallet_lock",
     "id_link_open",
     "id_link_close",
     "id_pending_nonce",

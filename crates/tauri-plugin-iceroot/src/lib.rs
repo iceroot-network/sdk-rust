@@ -84,6 +84,7 @@ macro_rules! handler {
             commands::id_key_unlock,
             commands::id_key_info,
             commands::id_key_release,
+            commands::wallet_lock,
             commands::id_link_open,
             commands::id_link_close,
             commands::id_pending_nonce,

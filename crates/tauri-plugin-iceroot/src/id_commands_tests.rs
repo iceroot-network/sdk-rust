@@ -711,3 +711,59 @@ fn the_first_transaction_of_an_account_previews_too() {
         serde_json::from_str(&transfer(&state, &page, link, key, None).preview).unwrap();
     assert_eq!(preview["nonce"], "1");
 }
+
+#[test]
+fn a_lock_drops_the_draft_and_the_signed_transaction_and_nothing_can_be_signed_or_sent_after() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    let second = transfer(&state, &page, link, key, None);
+    state.lock_wallets("main");
+    // The signed transaction is gone: it is not sent, and the relay saw no submission.
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed))
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/transaction/submit")
+    );
+    // The second draft is gone, and so is the key.
+    assert_eq!(
+        id::sign(&state, &page, second.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    // A command that began before the lock cannot hold its result after it.
+    let outputs = json!([{"address": OTHER, "amount": "1"}]).to_string();
+    let old_page = page.clone();
+    let fresh_page = state.page("main", "main");
+    let k = id::key_from_phrase(
+        &state,
+        &fresh_page,
+        &relay.profile(),
+        secret(PHRASE.trim()),
+        0,
+        0,
+    )
+    .unwrap();
+    state.lock_wallets("main");
+    let refused = run(id::draft_transfer(
+        &state,
+        &fresh_page,
+        link,
+        k.key,
+        &outputs,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "KeyReleased");
+    drop(old_page);
+}

@@ -679,6 +679,18 @@
           "markdownDescription": "Denies the vote_call command without any pre-configured scope."
         },
         {
+          "description": "Enables the wallet_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-lock",
+          "markdownDescription": "Enables the wallet_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-lock",
+          "markdownDescription": "Denies the wallet_lock command without any pre-configured scope."
+        },
+        {
           "description": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is\n`allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
           "type": "string",
           "const": "default",

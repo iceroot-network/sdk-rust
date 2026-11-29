@@ -882,6 +882,32 @@ Denies the vote_call command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-wallet-lock`
+
+</td>
+<td>
+
+Enables the wallet_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-lock`
+
+</td>
+<td>
+
+Denies the wallet_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:test-seams`
 
 </td>

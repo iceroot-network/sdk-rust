@@ -289,7 +289,18 @@ pub(crate) struct IdKeyAddress {
     public_key: String,
 }
 
-/// Wipes a held key, and the drafts made for it (lock). Releasing a key that is gone is not an
+/// Locks the wallets of this webview: every key, draft and signed transaction it holds is wiped
+/// before the answer, and nothing a command that was still working makes afterwards is kept. The
+/// answer is the new lock generation.
+#[command]
+pub(crate) async fn wallet_lock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+) -> Result<u64> {
+    Ok(state.lock_wallets(webview.label()))
+}
+
+/// Wipes a held key, and the drafts made for it. Releasing a key that is gone is not an
 /// error.
 #[command]
 pub(crate) async fn id_key_release<R: Runtime>(

@@ -73,6 +73,14 @@ An application that keeps wallets grants the `wallet_*` commands instead of the 
 
 Only keystores written with one of the three presets (desktop, mobile, web) and holding a phrase's entropy are opened, under a 256 MiB ceiling, before any key derivation.
 
+### Feature `mobile`
+
+An application for a phone turns on the cargo feature `mobile` (off by default; the desktop build never enables it). New keystores are then written at the mobile preset (128 MiB, 3 passes, 4 lanes), the open ceiling is 128 MiB, so a desktop-preset keystore is refused with `ParamsOutOfRange` before any key derivation, and a weaker keystore (the web preset) moves up to the mobile preset, never down. `wallet_export` still writes the web preset. The keystore format does not change: the preset is a header value.
+
+### Locking from native code
+
+`iceroot::lock_all(&app)` (a function, not a command, so no page can call it) runs the same lock as `wallet_lock` for every webview: keys, drafts, signed transactions and held phrases are wiped before it returns, and a send or a reveal that was still working is refused after it. A phone's own lifecycle code (the app going to the background) calls it from Kotlin through the app's JNI, because a suspended webview cannot be counted on to run script.
+
 `init_with_source` registers a `ProfileSource`: the commands that take a profile (`id_link_open`, `wallet_unlock`, `wallet_seal_*`, `wallet_reveal`, `wallet_restore`) then take the id of a profile the application saved, and the relay, the indexer and the chain pin are the application's, never the page's. A transfer is built only on a pinned chain; the preview names that chain and is read back from the unsigned bytes; the relay is asked who it is again before a submission, and its token must be ROOT with 18 decimals. The plugin's HTTP client takes no proxy.
 
 ## What the plugin does not protect

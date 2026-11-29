@@ -28,6 +28,13 @@ test-seams = ["legacy", "iceroot-sdk-bindings/fixed-aux", "iceroot-sdk-bindings/
 # it on.
 legacy = ["iceroot-sdk-bindings/legacy"]
 
+# The phone's keystore rules: new keystores are written at the mobile preset (128 MiB, 3 passes,
+# 4 lanes), the open ceiling is 128 MiB (a desktop-preset keystore is refused before any key
+# derivation), and a weaker keystore moves up to the mobile preset, never down. The keystore
+# format is unchanged: the preset is a header value. Off by default; the desktop build never
+# enables it.
+mobile = []
+
 [dependencies]
 # The SDK's Rust core, and the boundary its bindings share: the plugin reads and writes the same
 # JSON as the WebAssembly module. The legacy module holds the ownership proofs.

@@ -768,6 +768,100 @@ fn a_lock_drops_the_draft_and_the_signed_transaction_and_nothing_can_be_signed_o
     drop(old_page);
 }
 
+#[test]
+fn a_lock_from_native_code_wipes_every_webview_and_a_send_in_flight_is_refused_after_it() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    let second = transfer(&state, &page, link, key, None);
+    // A second webview holds a key and a phrase, and a held phrase of the first is kept too.
+    let side = state.page("side", "side");
+    let side_key =
+        id::key_from_phrase(&state, &side, &relay.profile(), secret(PHRASE.trim()), 0, 0).unwrap();
+    let held = crate::wallet::phrase_new(&state, &page).unwrap();
+    let before_lock = state.page("main", "main");
+    assert_eq!(state.lock_all(), 2);
+    // Keys, drafts, the signed transaction and the phrase are gone, for both webviews.
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed))
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/transaction/submit")
+    );
+    assert_eq!(
+        id::sign(&state, &page, second.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    assert_eq!(
+        id::key_info(&state, "side", side_key.key, "tice")
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    assert_eq!(
+        state.copy_phrase("main", held).unwrap_err().code(),
+        "KeyReleased"
+    );
+    // A command that began before the lock cannot hold its result after it.
+    assert_eq!(
+        state
+            .add_id_key(
+                &before_lock,
+                IdKey::from_phrase(
+                    &relay.profile(),
+                    PHRASE.trim().to_owned(),
+                    0,
+                    0,
+                    String::new()
+                )
+                .unwrap()
+            )
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    // The same webview holds again from a new command.
+    id::key_from_phrase(
+        &state,
+        &state.page("main", "main"),
+        &relay.profile(),
+        secret(PHRASE.trim()),
+        0,
+        0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_public_native_lock_reaches_the_plugin_state_of_an_app_and_does_nothing_before_setup() {
+    let app = tauri::test::mock_builder()
+        .plugin(crate::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = tauri::Manager::state::<Iceroot>(&app);
+    let page = state.page("main", "main");
+    let held = crate::wallet::phrase_new(&state, &page).unwrap();
+    crate::lock_all(&app);
+    assert_eq!(
+        state.copy_phrase("main", held).unwrap_err().code(),
+        "KeyReleased"
+    );
+    let bare = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    crate::lock_all(&bare);
+}
+
 struct Saved(Vec<(&'static str, String)>);
 
 impl crate::ProfileSource for Saved {

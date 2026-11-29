@@ -229,6 +229,31 @@ impl Iceroot {
         lock
     }
 
+    /// Locks the wallets of every webview, as [`Iceroot::lock_wallets`] does for one: for a caller
+    /// that is not a webview (the platform's own lifecycle code). Everything is wiped before this
+    /// returns. Returns how many webviews were locked.
+    pub(crate) fn lock_all(&self) -> usize {
+        let taken: Vec<_> = {
+            let mut webviews = self.lock();
+            webviews
+                .values_mut()
+                .map(|handles| {
+                    handles.lock = handles.lock.saturating_add(1);
+                    (
+                        std::mem::take(&mut handles.phrases),
+                        std::mem::take(&mut handles.id_keys),
+                        std::mem::take(&mut handles.drafts),
+                        std::mem::take(&mut handles.signed),
+                    )
+                })
+                .collect()
+        };
+        let count = taken.len();
+        // Dropped outside the map's lock; the keys are wiped as they drop.
+        drop(taken);
+        count
+    }
+
     /// Drops everything the webview `label` holds; its keys are wiped.
     pub(crate) fn clear(&self, label: &str) {
         let removed = self.lock().remove(label);

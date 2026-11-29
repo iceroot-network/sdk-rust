@@ -6,10 +6,12 @@
 //!   asks once to be shown its words (to write them down) and seals the phrase by its number: the
 //!   phrase never comes back to native from the page.
 //! - **Policy.** A new keystore is Argon2id and XChaCha20-Poly1305 at the desktop preset (256 MiB,
-//!   3 passes, 4 lanes). A password has at least 12 characters and at most the format's cap. A
+//!   3 passes, 4 lanes), or at the mobile preset (128 MiB, 3 passes, 4 lanes) in a build with the
+//!   feature `mobile`. A password has at least 12 characters and at most the format's cap. A
 //!   keystore is opened only if its header is one of the three presets (desktop, mobile, web) and
-//!   its payload is a phrase's entropy; the memory ceiling is the desktop preset's, whatever the
-//!   page says. A keystore is never written with fewer resources than it had, except the export
+//!   its payload is a phrase's entropy; the memory ceiling is that of the preset this build
+//!   writes, whatever the page says, so a `mobile` build refuses a desktop-preset keystore before
+//!   any key derivation. A keystore is never written with fewer resources than it had, except the export
 //!   for another wallet, which is the web preset by design.
 //! - **Reopened before it is trusted.** A keystore this module writes is opened once more with the
 //!   password and must give the same address before it is returned, so the old keystore is
@@ -35,10 +37,18 @@ use crate::state::{Iceroot, Page};
 /// The fewest characters of a wallet password.
 pub(crate) const MIN_PASSWORD_CHARS: usize = 12;
 
-/// The parameters of every keystore this wallet writes.
+/// The parameters of every keystore this wallet writes: the desktop preset (256 MiB, 3 passes,
+/// 4 lanes), or the mobile preset (128 MiB, 3 passes, 4 lanes) in a build with the feature
+/// `mobile`.
+#[cfg(not(feature = "mobile"))]
 const WRITTEN: Preset = Preset::Desktop;
+/// The parameters of every keystore this wallet writes (feature `mobile`).
+#[cfg(feature = "mobile")]
+const WRITTEN: Preset = Preset::Mobile;
 
-/// The most memory a keystore may ask for: the desktop preset's, the largest preset.
+/// The most memory a keystore may ask for: what this build writes (the desktop preset's, or with
+/// the feature `mobile` the mobile preset's, so a phone is never asked for more memory than it
+/// writes).
 fn ceiling_kib() -> u32 {
     WRITTEN.params().memory_kib()
 }
@@ -88,6 +98,12 @@ fn checked(text: &str) -> Result<(Vec<u8>, Header)> {
     let header = keystore::inspect(&bytes).map_err(iceroot_sdk_bindings::BindingError::from)?;
     let params = header.params();
     let known = Preset::ALL.iter().any(|preset| preset.params() == params);
+    if params.memory_kib() > ceiling_kib() {
+        return Err(Error::coded(
+            "ParamsOutOfRange",
+            "this keystore was made for a computer with more memory than this device uses, so it was not opened",
+        ));
+    }
     if header.payload_kind() != PayloadKind::Bip39Entropy || !known {
         return Err(Error::coded(
             "ParamsOutOfRange",
@@ -237,7 +253,7 @@ pub(crate) fn export(text: &str, password: Secret) -> Result<String> {
 }
 
 /// Restores a wallet from a keystore file and its password: its first address and public key, and
-/// the keystore moved to the desktop preset when it is weaker (never to less memory). A moved
+/// the keystore moved to this build's preset when it is weaker (never to less memory). A moved
 /// keystore is opened again and must give the same address before it is returned; otherwise the
 /// original comes back unmoved with a refusal.
 pub(crate) fn restore(profile: &Profile, text: &str, password: Secret) -> Result<Restored> {

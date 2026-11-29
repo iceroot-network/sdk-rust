@@ -61,7 +61,7 @@ fn a_new_phrase_is_shown_once_sealed_by_its_number_and_the_password_rule_is_nati
     }
     // 12 characters of two bytes each are 12 characters.
     let sealed = seal(&profile(), &held, &secret(PASSWORD)).unwrap();
-    assert_eq!(header_of(&sealed.keystore), Preset::Desktop.params());
+    assert_eq!(header_of(&sealed.keystore), WRITTEN.params());
     assert!(sealed.address.starts_with("tice1"));
     let shown = serde_json::to_string(&sealed).unwrap();
     assert!(!shown.contains(held.phrase()) && !shown.contains(PASSWORD));
@@ -76,7 +76,7 @@ fn a_new_phrase_is_shown_once_sealed_by_its_number_and_the_password_rule_is_nati
 #[test]
 fn a_typed_phrase_is_sealed_at_the_desktop_preset_and_opens_only_to_its_own_address() {
     let sealed = seal_typed(&profile(), secret(PHRASE.trim()), &secret(PASSWORD)).unwrap();
-    assert_eq!(header_of(&sealed.keystore), Preset::Desktop.params());
+    assert_eq!(header_of(&sealed.keystore), WRITTEN.params());
     // The keystore opens to that address, at that index, with that password.
     let key = derive(
         &profile(),
@@ -167,7 +167,7 @@ fn a_weaker_keystore_moves_up_and_is_opened_again_a_kept_one_and_an_export_move_
     let web = keystore_at(Preset::Web.params());
     let restored = restore(&profile(), &web, secret(PASSWORD)).unwrap();
     assert!(restored.moved);
-    assert_eq!(header_of(&restored.keystore), Preset::Desktop.params());
+    assert_eq!(header_of(&restored.keystore), WRITTEN.params());
     // The moved keystore opens to the address restore reported.
     derive(
         &profile(),
@@ -177,7 +177,7 @@ fn a_weaker_keystore_moves_up_and_is_opened_again_a_kept_one_and_an_export_move_
         &restored.address,
     )
     .unwrap();
-    // A desktop keystore is kept byte for byte.
+    // A keystore at this build's preset is kept byte for byte.
     let again = restore(&profile(), &restored.keystore, secret(PASSWORD)).unwrap();
     assert!(!again.moved);
     assert_eq!(again.keystore, restored.keystore);
@@ -207,8 +207,87 @@ fn a_keystore_is_written_only_under_a_password_of_at_least_twelve_characters() {
             .code(),
         "InvalidPassword"
     );
-    // At the desktop preset nothing moves, so restore only reads.
-    let strong =
-        keystore::armor(&keystore::encrypt(&payload, short, Preset::Desktop.params()).unwrap());
+    // At this build's preset nothing moves, so restore only reads.
+    let strong = keystore::armor(&keystore::encrypt(&payload, short, WRITTEN.params()).unwrap());
     assert!(!restore(&profile(), &strong, secret(short)).unwrap().moved);
+}
+
+/// The desktop build opens a mobile or web keystore and keeps a desktop one; the mobile build's
+/// rules are in the tests below.
+#[cfg(not(feature = "mobile"))]
+#[test]
+fn the_desktop_build_writes_the_desktop_preset_and_opens_the_mobile_one() {
+    assert_eq!(WRITTEN, Preset::Desktop);
+    assert_eq!(ceiling_kib(), 256 * 1024);
+    let mobile = keystore_at(Preset::Mobile.params());
+    let restored = restore(&profile(), &mobile, secret(PASSWORD)).unwrap();
+    assert!(restored.moved);
+    assert_eq!(header_of(&restored.keystore), Preset::Desktop.params());
+}
+
+/// A new keystore is the mobile preset, the ceiling is its memory, a desktop-preset keystore is
+/// refused before any key derivation by every command that opens one, and nothing it holds moves.
+#[cfg(feature = "mobile")]
+#[test]
+fn the_mobile_build_writes_the_mobile_preset_and_refuses_a_desktop_keystore_before_any_derivation()
+{
+    assert_eq!(WRITTEN, Preset::Mobile);
+    assert_eq!(ceiling_kib(), 128 * 1024);
+    let sealed = seal_typed(&profile(), secret(PHRASE.trim()), &secret(PASSWORD)).unwrap();
+    assert_eq!(header_of(&sealed.keystore), Preset::Mobile.params());
+    // The desktop preset is a known preset and the right password, and still refused: with a wrong
+    // password the code is the params refusal, so nothing was derived.
+    let desktop = keystore_at(Preset::Desktop.params());
+    for refused in [
+        derive(&profile(), &desktop, secret("wrong password!"), 0, "x")
+            .err()
+            .unwrap(),
+        reveal(&profile(), &desktop, secret("wrong password!"), 0, "x").unwrap_err(),
+        export(&desktop, secret(PASSWORD)).unwrap_err(),
+        restore(&profile(), &desktop, secret(PASSWORD)).unwrap_err(),
+    ] {
+        assert_eq!(refused.code(), "ParamsOutOfRange");
+        assert!(!refused.message().contains(PASSWORD));
+    }
+}
+
+/// A web keystore opens and moves UP to the mobile preset and is reopened; a mobile keystore is
+/// kept byte for byte; the export for another wallet stays the web preset, whatever this build
+/// writes.
+#[cfg(feature = "mobile")]
+#[test]
+fn the_mobile_build_moves_a_web_keystore_up_never_down_and_exports_at_the_web_preset() {
+    let web = keystore_at(Preset::Web.params());
+    let restored = restore(&profile(), &web, secret(PASSWORD)).unwrap();
+    assert!(restored.moved);
+    assert_eq!(header_of(&restored.keystore), Preset::Mobile.params());
+    derive(
+        &profile(),
+        &restored.keystore,
+        secret(PASSWORD),
+        0,
+        &restored.address,
+    )
+    .unwrap();
+    let kept = restore(&profile(), &restored.keystore, secret(PASSWORD)).unwrap();
+    assert!(!kept.moved);
+    assert_eq!(kept.keystore, restored.keystore);
+    let exported = export(&restored.keystore, secret(PASSWORD)).unwrap();
+    assert_eq!(header_of(&exported), Preset::Web.params());
+    assert_eq!(
+        restore(&profile(), &exported, secret(PASSWORD))
+            .unwrap()
+            .address,
+        restored.address
+    );
+    // The words behind a mobile keystore are the real phrase (real code, not a mock).
+    let words = reveal(
+        &profile(),
+        &restored.keystore,
+        secret(PASSWORD),
+        0,
+        &restored.address,
+    )
+    .unwrap();
+    assert_eq!(&*words.0, PHRASE.trim());
 }

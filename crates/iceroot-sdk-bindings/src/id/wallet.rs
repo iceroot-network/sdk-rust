@@ -369,24 +369,47 @@ pub fn reveal(
 /// every platform opens. The one place a keystore is written with less than it had, and only for
 /// the copy that leaves.
 pub fn export(text: &str, password: &mut [u8], policy: Policy) -> Result<String> {
+    let result = export_inner(text, password, policy);
+    password.zeroize();
+    result
+}
+
+fn export_inner(text: &str, password: &[u8], policy: Policy) -> Result<String> {
     // A keystore is only written under a password this wallet accepts for a new one.
-    if let Err(error) = new_password(password) {
-        password.zeroize();
-        return Err(error);
-    }
-    let bytes = match checked(policy, text) {
-        Ok((bytes, _)) => bytes,
-        Err(error) => {
-            password.zeroize();
-            return Err(error);
-        }
-    };
+    new_password(password)?;
+    let (bytes, _) = checked(policy, text)?;
+    let held = Zeroizing::new(password.to_vec());
+    let mut original_password = held.clone();
+    let original = crate::keystore::keystore_decrypt(
+        &bytes,
+        &mut original_password,
+        Some(policy.ceiling_kib),
+    )?;
+    let mut copy = held.clone();
     let moved = crate::keystore::keystore_reencrypt_with_bounds(
         &bytes,
-        password,
+        &mut copy,
         &params_json(Preset::Web.params()),
         Some(policy.ceiling_kib),
     )?;
+    // The file that leaves is opened again with the same password: it must carry the web
+    // preset and the same phrase before it is returned.
+    let header = keystore::inspect(&moved).map_err(BindingError::from)?;
+    if header.params() != Preset::Web.params() || header.payload_kind() != PayloadKind::Bip39Entropy
+    {
+        return Err(BindingError::new(
+            "WrongPasswordOrCorrupt",
+            "the exported keystore was not written with the web settings, so it was not returned",
+        ));
+    }
+    let mut again = held.clone();
+    let reopened = crate::keystore::keystore_decrypt(&moved, &mut again, Some(policy.ceiling_kib))?;
+    if reopened.phrase() != original.phrase() {
+        return Err(BindingError::new(
+            "WrongPasswordOrCorrupt",
+            "the exported keystore did not open to the same phrase, so it was not returned",
+        ));
+    }
     Ok(keystore::armor(&moved))
 }
 

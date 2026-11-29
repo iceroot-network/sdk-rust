@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createHmac, pbkdf2Sync } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +36,29 @@ const dec = (bytes) => new TextDecoder().decode(bytes);
 
 // A devnet profile that pins the chain, as the SDK writes it (the same JSON the Rust tests use).
 const PROFILE = readFileSync(join(here, "..", "data", "profile.json"), "utf8").trim();
+
+
+// The secrets a phrase gives, computed here with Node's own crypto so the memory scans can look for
+// the real bytes: the BIP39 entropy, the BIP39 seed and the ML-DSA-65 key seed at the first
+// account's path (the derivation of iceroot-sdk-id: HMAC-SHA512 with "ML-DSA-65 seed", then hardened
+// steps m/44'/coin'/0'/0'/0').
+const WORDLIST = readFileSync(join(here, "..", "..", "..", "iceroot-sdk-core", "src", "phrase", "english.txt"), "utf8").split("\n").filter(Boolean);
+function secretsOf(phrase, coinType = 1) {
+  const words = phrase.trim().split(/\s+/);
+  const bits = words.map((word) => WORDLIST.indexOf(word).toString(2).padStart(11, "0")).join("");
+  const entropy = Buffer.alloc((words.length * 11 * 32) / 33 / 8);
+  for (let index = 0; index < entropy.length; index += 1) entropy[index] = parseInt(bits.slice(index * 8, index * 8 + 8), 2);
+  const seed = pbkdf2Sync(phrase.trim().normalize("NFKD"), "mnemonic", 2048, 64, "sha512");
+  const node = (i) => ({ key: i.subarray(0, 32), chain: i.subarray(32) });
+  let at = node(createHmac("sha512", "ML-DSA-65 seed").update(seed).digest());
+  for (const step of [44, coinType, 0, 0, 0]) {
+    const index = Buffer.alloc(4);
+    index.writeUInt32BE((step + 0x80000000) >>> 0);
+    at = node(createHmac("sha512", at.chain).update(Buffer.concat([Buffer.from([0]), at.key, index])).digest());
+  }
+  return { entropy, seed, keySeed: Buffer.from(at.key) };
+}
+const inMemory = (needle) => Buffer.from(instance.exports.memory.buffer).indexOf(needle) !== -1;
 
 test("the module exports exactly the allow-list and imports only its glue", () => {
   const listed = readFileSync(join(here, "..", "..", "exports.txt"), "utf8")
@@ -116,20 +140,63 @@ test("unlock answers hold handles, addresses and public keys only", () => {
 });
 
 test("after lock and wipeStack no secret is left in the instance's memory", () => {
+  const secrets = secretsOf(PHRASE);
+  assert.equal(secrets.entropy.length, 32);
   const phrase = enc(PHRASE);
   const sealed = JSON.parse(glue.walletSealTyped(PROFILE, phrase, enc(PASSWORD)));
   const keys = JSON.parse(glue.walletUnlock(PROFILE, sealed.keystore, enc(PASSWORD), 1));
   assert.equal(keys[0].address, ADDRESS0);
+  // Positive control: the unlocked key holds its 32-byte seed, and the scan sees it while it is held.
+  glue.wipeStack();
+  assert.ok(inMemory(secrets.keySeed), "the unlocked key's seed is in memory while the key is held");
   const revealed = glue.walletReveal(PROFILE, sealed.keystore, enc(PASSWORD), 0, ADDRESS0);
   revealed.fill(0);
   glue.lock();
   glue.wipeStack();
   const memory = Buffer.from(instance.exports.memory.buffer);
-  const entropyHex = null; // the entropy itself is not in the test's hands: the words and the password are searched
-  for (const secret of [PHRASE, PASSWORD, ...PHRASE.split(/\s+/).slice(0, 3).map((w, i, a) => a.join(" "))]) {
-    assert.equal(memory.indexOf(Buffer.from(secret)), -1, `"${secret.slice(0, 12)}..." is not in memory`);
-  }
-  void entropyHex;
+  const words = PHRASE.trim().split(/\s+/);
+  const secretsToFind = [
+    ["the phrase", Buffer.from(PHRASE.trim())],
+    ["the password", Buffer.from(PASSWORD)],
+    ["the first three words", Buffer.from(words.slice(0, 3).join(" "))],
+    ["the entropy", secrets.entropy],
+    ["the BIP39 seed", secrets.seed],
+    ["the ML-DSA key seed", secrets.keySeed],
+  ];
+  for (const [what, needle] of secretsToFind) assert.equal(memory.indexOf(needle), -1, `${what} is not in memory after lock`);
+});
+
+test("the entropy is found while a phrase is held and not after it is discarded or locked", () => {
+  const handle = glue.phraseNew();
+  const words = glue.phraseWords(handle);
+  const secrets = secretsOf(dec(words));
+  words.fill(0);
+  assert.ok(inMemory(secrets.entropy), "the held phrase's entropy is in memory");
+  glue.phraseDiscard(handle);
+  glue.wipeStack();
+  assert.equal(inMemory(secrets.entropy), false, "and gone once the phrase is discarded");
+  const again = glue.phraseNew();
+  const secondWords = glue.phraseWords(again);
+  const second = secretsOf(dec(secondWords));
+  secondWords.fill(0);
+  assert.ok(inMemory(second.entropy));
+  glue.lock();
+  glue.wipeStack();
+  assert.equal(inMemory(second.entropy), false, "and gone after lock");
+});
+
+test("the scan sees a seed-sized secret left in the heap, so its silence about the BIP39 seed means something", () => {
+  // The BIP39 seed is made and wiped inside one call and never held, so nothing of it can be found
+  // after a call. To show the scan would find such a value, the seed is planted: as the text of a
+  // refused argument, whose copy the glue leaves in the heap without wiping it (it is no secret to
+  // the module). The module's own wipe of its secrets is shown by the other tests.
+  const { seed } = secretsOf(PHRASE);
+  const planted = seed.toString("hex");
+  assert.throws(() => glue.walletUnlock(planted, planted, enc(PASSWORD), 1));
+  assert.ok(inMemory(Buffer.from(planted)), "a 128-character secret text left in the heap is found");
+  assert.equal(inMemory(seed), false, "the raw BIP39 seed was never in memory");
+  glue.lock();
+  glue.wipeStack();
 });
 
 test("the web preset is timed in the module", () => {

@@ -122,11 +122,34 @@ fn a_wrong_password_has_one_stable_code_and_a_short_password_is_refused_on_every
     assert_eq!(code(&refused), "InvalidPassword");
     let refused = ops::wallet_export(&keystore, &mut short()).unwrap_err();
     assert_eq!(code(&refused), "InvalidPassword");
-    // A restore of a web keystore moves nothing, so it needs no new password; the rule applies when
-    // it moves (a weaker keystore under a short password is refused, see the bindings' tests).
+    // A restore under a password of this wallet's rule moves nothing of a web keystore. The caller
+    // stores what a restore returns, so a keystore that opens only under a short password is
+    // refused at every preset, moved or not.
     let kept = parse(&ops::wallet_restore(&profile(), &keystore, &mut bytes(PASSWORD)).unwrap());
     assert_eq!(kept["moved"], false);
     assert_eq!(kept["keystore"], keystore);
+    for preset in [
+        iceroot_sdk::keystore::Preset::Web,
+        iceroot_sdk::keystore::Preset::Mobile,
+    ] {
+        let params = format!(
+            "{{\"memoryKib\":{},\"iterations\":{},\"parallelism\":{}}}",
+            preset.params().memory_kib(),
+            preset.params().iterations(),
+            preset.params().parallelism()
+        );
+        let weak = iceroot_sdk_bindings::keystore::keystore_encrypt(
+            &mut bytes(PHRASE.trim()),
+            &mut short(),
+            &params,
+        )
+        .unwrap();
+        let weak = iceroot_sdk_bindings::keystore::keystore_armor(&weak);
+        let mut password = short();
+        let refused = ops::wallet_restore(&profile(), &weak, &mut password).unwrap_err();
+        assert_eq!(code(&refused), "InvalidPassword");
+        assert!(password.iter().all(|byte| *byte == 0));
+    }
 }
 
 #[test]
@@ -291,6 +314,22 @@ fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
     );
     let refused = ops::link_prepare(link, "submit", "{\"transactions\":[\"00\"]}").unwrap_err();
     assert_eq!(code(&refused), "InvalidArgument");
+
+    // A relay's answer that holds no verdict for this transaction is not a refusal of it: the
+    // outcome stays unknown (`NoVerdict`), and the signed transaction is kept to be looked up.
+    let held = request["call"].as_u64().unwrap() as u32;
+    let other = "ab".repeat(32);
+    let none =
+        format!(r#"{{"accepted":[{{"hash":"{other}"}}],"broadcast":[],"excess":[],"invalid":[]}}"#);
+    let silent = ops::submit_outcome(
+        signed["signed"].as_u64().unwrap() as u32,
+        held,
+        200,
+        "[]",
+        none.as_bytes(),
+    )
+    .unwrap_err();
+    assert_eq!(code(&silent), "NoVerdict", "{silent:?}");
     ops::lock().unwrap();
     // After a lock every number is refused.
     assert_eq!(code(&ops::sign(1, "x").unwrap_err()), "KeyReleased");

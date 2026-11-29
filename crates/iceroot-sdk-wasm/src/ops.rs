@@ -402,6 +402,13 @@ pub fn wallet_restore(profile: &str, keystore: &str, password: &mut [u8]) -> Res
             return Err(error);
         }
     };
+    // The browser stores what a restore returns, moved or not, so its password must be one the
+    // wallet accepts for a new keystore: checked before any key derivation. (The bindings' restore
+    // only reads a keystore that does not move, which the desktop relies on.)
+    if let Err(error) = wallet::new_password(password) {
+        password.zeroize();
+        return Err(error);
+    }
     to_json(&wallet::restore(&profile, keystore, password, POLICY)?)
 }
 
@@ -761,19 +768,30 @@ pub fn submit_outcome(
             list.iter().any(|entry| entry.hash.to_hex() == id)
         };
         if !ours(&answer.accepted) {
+            // A verdict is the node's word about THIS transaction: an `excess` entry with its id or
+            // the refusal of its position (it is the only one sent, so index 0, and when the
+            // entry names an id, this one's). An answer with neither says nothing about it, so
+            // the outcome stays unknown.
             let excess = answer
                 .excess
-                .first()
+                .iter()
+                .find(|entry| entry.transaction_identifier.hash.to_hex() == id)
                 .and_then(|entry| serde_json::to_value(entry.reason).ok())
                 .and_then(|value| value.as_str().map(str::to_owned));
-            let refusal = answer
-                .invalid
-                .first()
-                .map(|entry| entry.refusal().code().to_owned());
-            let reason = excess
-                .clone()
-                .or_else(|| refusal.clone())
-                .unwrap_or_else(|| "refused".to_owned());
+            let invalid = answer.invalid.iter().find(|entry| {
+                entry.index == 0
+                    && entry
+                        .transaction_identifier
+                        .as_ref()
+                        .is_none_or(|entry| entry.hash.to_hex() == id)
+            });
+            let refusal = invalid.map(|entry| entry.refusal().code().to_owned());
+            let Some(reason) = excess.clone().or_else(|| refusal.clone()) else {
+                return Err(BindingError::new(
+                    "NoVerdict",
+                    "the relay's answer holds no verdict for this transaction",
+                ));
+            };
             let details = match refusal {
                 Some(refusal) if excess.is_none() => {
                     json!({ "reason": reason, "refusal": refusal })

@@ -1004,3 +1004,81 @@ fn a_keystore_that_is_not_opened_gives_no_key_and_wipes_what_it_is_given() {
         "ParamsOutOfRange"
     );
 }
+
+/// The members a preview and the transaction signed from the same draft share.
+const SHARED: [&str; 7] = ["id", "kind", "sender", "nonce", "fee", "memo", "operation"];
+
+fn assert_preview_is_the_signed_transaction(draft: &Draft, signer: &IdKey) {
+    let preview: Value = serde_json::from_str(&draft.preview("tice").unwrap()).unwrap();
+    let signed = draft.sign(&[(0, signer)]).unwrap();
+    // The decoded signed bytes, read by Heartwood's decoder from the wire form.
+    let decoded = Signed::decode(&signed.bytes()).unwrap();
+    let read = read(&decoded);
+    for member in SHARED {
+        assert_eq!(preview[member], read[member], "{member}");
+    }
+    assert_eq!(preview["id"], json!(draft.id()));
+    assert_eq!(preview["feeFloor"], summary(draft)["feeFloor"]);
+    // Nothing of a signature or the signing payload is in the preview.
+    let text = preview.to_string();
+    assert!(!text.contains(&hex_encode(&draft.signing_payload())));
+    assert!(preview.get("signature").is_none() && preview.get("signingPayload").is_none());
+}
+
+#[test]
+fn the_preview_of_a_draft_is_what_the_signed_bytes_decode_to() {
+    let alice = key("preview alice");
+    let bob = key("preview bob");
+    let carol = key("preview carol");
+    // A transfer to two recipients with a memo.
+    let outputs = json!([
+        { "address": address(&bob), "amount": "1000000000000000000" },
+        { "address": address(&carol), "amount": "1" },
+    ])
+    .to_string();
+    let transfer = builder(&alice, "1", r#"{"memo":"rent"}"#)
+        .transfer(&outputs)
+        .unwrap();
+    assert_preview_is_the_signed_transaction(&transfer, &alice);
+    let preview: Value = serde_json::from_str(&transfer.preview("tice").unwrap()).unwrap();
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["memo"], "rent");
+    assert_eq!(preview["sender"], json!(address(&alice)));
+    assert_eq!(preview["operation"]["outputs"][1]["amount"], "1");
+    assert_eq!(
+        preview["operation"]["outputs"][0]["address"],
+        json!(address(&bob))
+    );
+
+    // A very large amount in base units (a trillion ROOT), where the smallest was above.
+    let largest =
+        json!([{ "address": address(&bob), "amount": "1000000000000000000000000000000" }]);
+    let big = builder(&alice, "2", "")
+        .transfer(&largest.to_string())
+        .unwrap();
+    assert_preview_is_the_signed_transaction(&big, &alice);
+
+    // A burn, a vote, a name and a declaration, where the builders exist.
+    assert_preview_is_the_signed_transaction(&builder(&alice, "3", "").burn("5").unwrap(), &alice);
+    let entries: Vec<Value> = (0..20u8)
+        .map(|i| json!({ "validator": format!("v{}", char::from(b'a' + i)), "basisPoints": 500 }))
+        .collect();
+    let vote = builder(&alice, "4", "")
+        .vote(&Value::Array(entries).to_string())
+        .unwrap();
+    assert_preview_is_the_signed_transaction(&vote, &alice);
+    let name = builder(&alice, "5", "").name_register("alice").unwrap();
+    assert_preview_is_the_signed_transaction(&name, &alice);
+    let share = builder(&alice, "6", "")
+        .share_declare(500, 7, &address(&bob))
+        .unwrap();
+    assert_preview_is_the_signed_transaction(&share, &alice);
+
+    // The address text follows the prefix asked for; a bad prefix is refused.
+    let ice: Value = serde_json::from_str(&transfer.preview("ice").unwrap()).unwrap();
+    assert!(ice["sender"].as_str().unwrap().starts_with("ice1"));
+    assert_eq!(
+        transfer.preview("btc").unwrap_err().code(),
+        "InvalidArgument"
+    );
+}

@@ -421,6 +421,36 @@ impl Builder {
     }
 }
 
+/// The fields of an operation a person reads before signing: a transfer (`{ outputs: [{ address,
+/// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`)
+/// and a share declaration; `null` for the others. Shared by [`Draft::preview`] and
+/// [`Signed::summary`], so both write the same operation from the same code.
+fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
+    let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
+    match operation {
+        Operation::Transfer(transfer) => json!({
+            "outputs": transfer.lines.iter().map(|line| json!({
+                "address": text(&line.recipient),
+                "amount": line.amount.to_string(),
+            })).collect::<Vec<_>>(),
+        }),
+        Operation::Burn(burn) => json!({ "amount": burn.amount.to_string() }),
+        Operation::Vote(vote) => json!({
+            "entries": vote.entries.iter().map(|entry| json!({
+                "validator": entry.name,
+                "basisPoints": entry.basis_points,
+            })).collect::<Vec<_>>(),
+        }),
+        Operation::NameRegister(name) => json!({ "name": name }),
+        Operation::ShareDeclare(terms) => json!({
+            "shareBasisPoints": terms.share_basis_points,
+            "intervalDays": terms.interval_days,
+            "payout": text(&terms.payout),
+        }),
+        _ => Value::Null,
+    }
+}
+
 /// A transaction built and ready to sign.
 #[derive(Debug, Clone)]
 pub struct Draft {
@@ -494,6 +524,29 @@ impl Draft {
         Ok(Signed {
             inner: self.inner.sign(&held)?,
         })
+    }
+
+    /// What signing this draft will commit to, read from the unsigned transaction and written in
+    /// the words [`Signed::summary`] uses, in JSON: `{ id, kind, sender, nonce, fee, feeFloor,
+    /// memo, operation }`, the sender and the addresses of `operation` as text with the prefix
+    /// `hrp` (`tice` or `ice`), amounts, nonce and fees decimal strings. Nothing of a signature
+    /// is in it: none exists yet. The `id` is the id the signed transaction will have, so a
+    /// preview and the transaction signed from the same draft agree on every member they share
+    /// (`id`, `kind`, `sender`, `nonce`, `fee`, `memo`, `operation`).
+    pub fn preview(&self, hrp: &str) -> Result<String> {
+        let hrp = super::parse_hrp(hrp)?;
+        let unsigned = self.inner.unsigned();
+        Ok(json!({
+            "id": hex_encode(&self.inner.id().0),
+            "kind": kind_text(unsigned.operation.kind()),
+            "sender": IdAddress::from_bytes(unsigned.sender).to_text(hrp),
+            "nonce": unsigned.nonce.to_string(),
+            "fee": unsigned.fee.to_string(),
+            "feeFloor": self.inner.fee_floor().base_units().to_string(),
+            "memo": unsigned.memo.as_str(),
+            "operation": operation_json(&unsigned.operation, hrp),
+        })
+        .to_string())
     }
 
     /// The address prefix the draft's addresses are written with.
@@ -598,29 +651,7 @@ impl Signed {
         let hrp = super::parse_hrp(hrp)?;
         let transaction = self.inner.inner();
         let unsigned = transaction.unsigned();
-        let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
-        let operation = match &unsigned.operation {
-            Operation::Transfer(transfer) => json!({
-                "outputs": transfer.lines.iter().map(|line| json!({
-                    "address": text(&line.recipient),
-                    "amount": line.amount.to_string(),
-                })).collect::<Vec<_>>(),
-            }),
-            Operation::Burn(burn) => json!({ "amount": burn.amount.to_string() }),
-            Operation::Vote(vote) => json!({
-                "entries": vote.entries.iter().map(|entry| json!({
-                    "validator": entry.name,
-                    "basisPoints": entry.basis_points,
-                })).collect::<Vec<_>>(),
-            }),
-            Operation::NameRegister(name) => json!({ "name": name }),
-            Operation::ShareDeclare(terms) => json!({
-                "shareBasisPoints": terms.share_basis_points,
-                "intervalDays": terms.interval_days,
-                "payout": text(&terms.payout),
-            }),
-            _ => Value::Null,
-        };
+        let operation = operation_json(&unsigned.operation, hrp);
         Ok(json!({
             "id": self.inner.id_hex(),
             "kind": kind_text(unsigned.operation.kind()),

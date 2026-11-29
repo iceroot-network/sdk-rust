@@ -35,6 +35,17 @@ impl Error {
         BindingError::argument(message).into()
     }
 
+    /// A refusal with its own stable code and a fixed message, which never holds a secret, a
+    /// value the page sent or text a node sent.
+    pub(crate) fn coded(code: &'static str, message: &'static str) -> Error {
+        BindingError::new(code, message).into()
+    }
+
+    /// A page that holds as many values of one kind as it may.
+    pub(crate) fn too_many(what: &'static str) -> Error {
+        BindingError::argument(format!("too many {what} are held: release some first")).into()
+    }
+
     /// A key handle that was released, or never belonged to the calling webview.
     pub(crate) fn key_released() -> Error {
         iceroot_sdk::Error::KeyReleased.into()

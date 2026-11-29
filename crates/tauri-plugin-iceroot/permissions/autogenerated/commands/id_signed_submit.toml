@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-signed-submit"
+description = "Enables the id_signed_submit command without any pre-configured scope."
+commands.allow = ["id_signed_submit"]
+
+[[permission]]
+identifier = "deny-id-signed-submit"
+description = "Denies the id_signed_submit command without any pre-configured scope."
+commands.deny = ["id_signed_submit"]

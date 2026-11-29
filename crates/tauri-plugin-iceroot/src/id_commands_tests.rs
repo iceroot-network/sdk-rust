@@ -1,0 +1,538 @@
+//! Tests of the ID chain commands' work, against a relay that answers from recorded replies
+//! (the first block of the file) and against a real development network (the last test, which
+//! runs only when asked for). Each calls the function a command calls, with the plugin's state,
+//! so what is tested is what a webview reaches.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iceroot_sdk::Profile;
+use iceroot_sdk::profile::IdDevnetOptions;
+use iceroot_sdk_bindings::id::keys::IdKey;
+use serde_json::{Value, json};
+
+use crate::codec::Secret;
+use crate::id::{self, DraftInfo};
+use crate::link;
+use crate::state::{Iceroot, Page};
+
+const PHRASE: &str =
+    include_str!("../../../vectors/heartwood/id/devnet-fixtures/devnet-phrase.txt");
+const CONFIGURATION: &str = include_str!("testdata/configuration.json");
+const FEES: &str = include_str!("testdata/fees.json");
+const OTHER: &str = "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de";
+
+fn secret(text: &str) -> Secret {
+    serde_json::from_value(json!(text.as_bytes())).unwrap()
+}
+
+/// A relay on a free loopback port that answers the routes the plugin reads from recorded
+/// replies. `submit` is what `/transaction/submit` says (status, body) once `accept` is set.
+struct Relay {
+    url: String,
+    stop: Arc<AtomicBool>,
+    seen: Arc<Mutex<Vec<String>>>,
+    /// The id the relay admits on `/transaction/submit`; none means it refuses.
+    accept: Arc<Mutex<Option<String>>>,
+    /// The nonces `/account/details` answers: (confirmed, pending).
+    nonces: Arc<Mutex<(u64, u64)>>,
+}
+
+impl Relay {
+    fn start() -> Relay {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/api", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let accept = Arc::new(Mutex::new(None));
+        let nonces = Arc::new(Mutex::new((4, 6)));
+        let (s, v, a, n) = (stop.clone(), seen.clone(), accept.clone(), nonces.clone());
+        std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut data = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let body = loop {
+                    let Ok(read) = stream.read(&mut chunk) else {
+                        break String::new();
+                    };
+                    data.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|n| n.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if rest.len() >= length || read == 0 {
+                            break rest.to_owned();
+                        }
+                    } else if read == 0 {
+                        break String::new();
+                    }
+                };
+                let head = String::from_utf8_lossy(&data).into_owned();
+                let path = head
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .trim_start_matches("/api")
+                    .to_owned();
+                v.lock().unwrap().push(path.clone());
+                let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let (status, reply) = match path.as_str() {
+                    "/network/list" => (
+                        200,
+                        json!({"network_identifiers":[{"blockchain":"iceroot","network":"devnet"}]})
+                            .to_string(),
+                    ),
+                    "/network/configuration" => (200, CONFIGURATION.to_owned()),
+                    "/network/fees" => (200, FEES.to_owned()),
+                    "/account/details" => {
+                        let (confirmed, pending) = *n.lock().unwrap();
+                        let address = request["account_identifier"]["address"]
+                            .as_str()
+                            .unwrap_or(OTHER);
+                        (
+                            200,
+                            json!({
+                                "block_identifier": {"index": 937, "hash": "7ca894f1230e48a7d342b5d96bbc25b7ac11138e5940d6c2c03317943067c7c8"},
+                                "timestamp": 1795949269000_u64,
+                                "address": address,
+                                "exists": true,
+                                "nonce": confirmed.to_string(),
+                                "mempool_nonce": pending.to_string(),
+                                "authentication": {"state": "key", "key_id": "7fda9c98370a1c40b337eba160af804c2597ee9e4b1c6398d00603f9e96bdc17"},
+                                "ever_validator": false
+                            })
+                            .to_string(),
+                        )
+                    }
+                    "/transaction/submit" => match a.lock().unwrap().clone() {
+                        Some(id) => (
+                            200,
+                            json!({
+                                "accepted": [{"hash": id}],
+                                "broadcast": [{"hash": id}],
+                                "excess": [],
+                                "invalid": []
+                            })
+                            .to_string(),
+                        ),
+                        None => (
+                            422,
+                            json!({
+                                "accepted": [],
+                                "broadcast": [],
+                                "excess": [],
+                                "invalid": []
+                            })
+                            .to_string(),
+                        ),
+                    },
+                    _ => (404, "{}".to_owned()),
+                };
+                let text = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    _ => "Unprocessable Entity",
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} {text}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        Relay {
+            url,
+            stop,
+            seen,
+            accept,
+            nonces,
+        }
+    }
+
+    fn profile(&self) -> Profile {
+        Profile::id_devnet(IdDevnetOptions {
+            relays: vec![self.url.clone()],
+            ..IdDevnetOptions::default()
+        })
+        .unwrap()
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+    tauri::async_runtime::block_on(future)
+}
+
+fn setup(relay: &Relay) -> (Iceroot, Page, u64, u64) {
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    let profile = relay.profile();
+    let key = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 0).unwrap();
+    let opened = run(id::link_open(&state, &page, &profile)).unwrap();
+    (state, page, key.key, opened.link)
+}
+
+fn transfer(state: &Iceroot, page: &Page, link: u64, key: u64, memo: Option<&str>) -> DraftInfo {
+    let outputs = json!([{"address": OTHER, "amount": "1"}]).to_string();
+    run(id::draft_transfer(state, page, link, key, &outputs, memo)).unwrap()
+}
+
+#[test]
+fn a_phrase_makes_the_same_account_as_the_sdk_and_the_page_gets_no_secret() {
+    let relay = Relay::start();
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    let profile = relay.profile();
+    let info = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 0).unwrap();
+    let direct =
+        IdKey::from_phrase(&profile, PHRASE.trim().to_owned(), 0, 0, String::new()).unwrap();
+    assert_eq!(
+        info.public_key,
+        iceroot_sdk_bindings::id::hex_encode(&direct.public_key().unwrap())
+    );
+    assert!(info.address.starts_with("tice1"));
+    let shown = serde_json::to_string(&info).unwrap();
+    for word in PHRASE.split_whitespace().take(3) {
+        assert!(!shown.contains(word));
+    }
+    // Another index is another account; a bad phrase is refused without echoing it.
+    let second = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 1).unwrap();
+    assert_ne!(second.address, info.address);
+    let bad = id::key_from_phrase(&state, &page, &profile, secret("not a phrase at all"), 0, 0)
+        .unwrap_err();
+    assert!(!bad.to_string().contains("not a phrase at all"));
+}
+
+#[test]
+fn key_info_gives_the_address_for_a_prefix_and_refuses_a_released_key() {
+    let relay = Relay::start();
+    let (state, _page, key, _link) = setup(&relay);
+    let (address, public) = id::key_info(&state, "main", key, "tice").unwrap();
+    let (ice, same) = id::key_info(&state, "main", key, "ice").unwrap();
+    assert!(address.starts_with("tice1") && ice.starts_with("ice1"));
+    assert_eq!(public, same);
+    assert!(id::key_info(&state, "main", key, "btc").is_err());
+    assert_eq!(
+        id::key_info(&state, "other", key, "tice")
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    state.release_id_key("main", key);
+    assert_eq!(
+        id::key_info(&state, "main", key, "tice")
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    // Releasing again is not an error.
+    state.release_id_key("main", key);
+}
+
+#[test]
+fn a_keystore_opens_to_a_held_key_and_a_wrong_password_holds_nothing() {
+    let relay = Relay::start();
+    let profile = relay.profile();
+    let mut phrase = PHRASE.trim().as_bytes().to_vec();
+    let mut password = b"correct horse battery".to_vec();
+    let params = json!({"memoryKib": 64 * 1024, "iterations": 4, "parallelism": 4}).to_string();
+    let keystore =
+        iceroot_sdk_bindings::keystore::keystore_encrypt(&mut phrase, &mut password, &params)
+            .unwrap();
+    let key = id::derive_from_keystore(
+        &profile,
+        &keystore,
+        secret("correct horse battery"),
+        0,
+        0,
+        None,
+    )
+    .unwrap();
+    let direct =
+        IdKey::from_phrase(&profile, PHRASE.trim().to_owned(), 0, 0, String::new()).unwrap();
+    assert_eq!(key.public_key().unwrap(), direct.public_key().unwrap());
+    let wrong = id::derive_from_keystore(
+        &profile,
+        &keystore,
+        secret("wrong horse battery"),
+        0,
+        0,
+        None,
+    )
+    .unwrap_err();
+    assert!(!wrong.to_string().contains("wrong horse"));
+    // A keystore that asks for more memory than the caller allows is refused before the work.
+    assert!(
+        id::derive_from_keystore(
+            &profile,
+            &keystore,
+            secret("correct horse battery"),
+            0,
+            0,
+            Some(1024)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_link_reads_the_chain_and_a_relay_of_another_chain_is_refused() {
+    let relay = Relay::start();
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    let opened = run(link::open(&state, &page, &relay.profile())).unwrap();
+    let value = serde_json::to_value(&opened).unwrap();
+    assert_eq!(value["network"], "devnet");
+    assert_eq!(value["chainId"], "27668");
+    assert_eq!(value["hrp"], "tice");
+    assert_eq!(value["pinned"], false);
+    // A profile that pins another chain id is refused, and nothing is held.
+    let pinned = Profile::id_devnet(IdDevnetOptions {
+        relays: vec![relay.url.clone()],
+        chain_id: Some("1".to_owned()),
+        genesis_hash: Some("00".repeat(32)),
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    let refused = run(link::open(&state, &page, &pinned)).unwrap_err();
+    assert_eq!(refused.code(), "WrongChain");
+    state.release_link("main", value["link"].as_u64().unwrap());
+    assert_eq!(
+        run(id::pending_nonce(
+            &state,
+            "main",
+            value["link"].as_u64().unwrap(),
+            OTHER
+        ))
+        .unwrap_err()
+        .code(),
+        "KeyReleased"
+    );
+}
+
+#[test]
+fn the_pending_nonce_counts_the_relays_pool() {
+    let relay = Relay::start();
+    let (state, _page, _key, link) = setup(&relay);
+    assert_eq!(
+        run(id::pending_nonce(&state, "main", link, OTHER)).unwrap(),
+        "7"
+    );
+    *relay.nonces.lock().unwrap() = (9, 9);
+    assert_eq!(
+        run(id::pending_nonce(&state, "main", link, OTHER)).unwrap(),
+        "10"
+    );
+    // Another webview cannot use the link, and a bad address is refused before any request.
+    assert!(run(id::pending_nonce(&state, "other", link, OTHER)).is_err());
+    let before = relay.seen.lock().unwrap().len();
+    assert!(run(id::pending_nonce(&state, "main", link, "not-an-address")).is_err());
+    assert_eq!(relay.seen.lock().unwrap().len(), before);
+}
+
+#[test]
+fn a_transfer_is_previewed_signed_and_read_back_as_the_same_transaction() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let draft = transfer(&state, &page, link, key, Some("rent"));
+    let preview: Value = serde_json::from_str(&draft.preview).unwrap();
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["nonce"], "7");
+    assert_eq!(preview["memo"], "rent");
+    assert_eq!(preview["network"], "devnet");
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(preview["operation"]["outputs"][0]["amount"], "1");
+    assert_eq!(preview["operation"]["outputs"][0]["address"], OTHER);
+    assert!(preview["fee"].is_string() && preview["feeFloor"].is_string());
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    let summary: Value = serde_json::from_str(&signed.summary).unwrap();
+    for member in ["id", "kind", "sender", "nonce", "fee", "memo", "operation"] {
+        assert_eq!(summary[member], preview[member], "{member}");
+    }
+    assert_eq!(signed.id, preview["id"].as_str().unwrap());
+    // The draft is spent, and nothing of a signature reaches the page.
+    assert_eq!(
+        id::sign(&state, &page, draft.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    let text = format!("{} {}", draft.preview, signed.summary);
+    assert!(
+        !text.contains("\"signature\"")
+            && !text.contains("signingPayload")
+            && !text.contains("witness")
+    );
+}
+
+#[test]
+fn a_draft_cannot_be_signed_once_its_key_or_link_is_gone_or_by_another_webview() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let one = transfer(&state, &page, link, key, None);
+    state.release_id_key("main", key);
+    assert_eq!(
+        id::sign(&state, &page, one.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    let relay2 = Relay::start();
+    let (state, page, key, link) = setup(&relay2);
+    let two = transfer(&state, &page, link, key, None);
+    state.release_link("main", link);
+    assert_eq!(
+        id::sign(&state, &page, two.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    let three = {
+        let outputs = json!([{"address": OTHER, "amount": "1"}]).to_string();
+        run(id::draft_transfer(&state, &page, link, key, &outputs, None))
+            .unwrap_err()
+            .code()
+            .to_owned()
+    };
+    assert_eq!(three, "KeyReleased");
+}
+
+#[test]
+fn a_signed_transaction_that_does_not_match_its_preview_is_refused() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let draft = transfer(&state, &page, link, key, Some("a"));
+    // The held preview is changed after it was shown: signing must refuse.
+    state.with("main", |handles| {
+        let held = handles.drafts.get_mut(&draft.draft).unwrap();
+        held.preview["memo"] = json!("b");
+    });
+    assert_eq!(
+        id::sign(&state, &page, draft.draft).unwrap_err().code(),
+        "PreviewMismatch"
+    );
+}
+
+#[test]
+fn a_submission_the_relay_does_not_admit_is_not_sent_and_the_signed_transaction_is_kept() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let draft = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    let refused = run(id::submit(&state, &page, signed.signed));
+    assert!(refused.is_err());
+    // Kept: it can be sent again, and this time the relay admits it.
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    let sent = run(id::submit(&state, &page, signed.signed)).unwrap();
+    assert_eq!(sent.id, signed.id);
+    assert!(sent.broadcast);
+    // Spent on success.
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed))
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+}
+
+#[test]
+fn the_state_never_shows_what_it_holds() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let draft = transfer(&state, &page, link, key, None);
+    let shown = format!("{state:?}");
+    assert!(!shown.contains(&draft.preview) && !shown.contains(OTHER));
+}
+
+/// Sends one valid transfer on a development network through the code the commands call. Run
+/// with `-- --ignored --nocapture` and `ICEROOT_RELAY` (the relay's API URL), `ICEROOT_FUNDED_SEED`
+/// (a development key's seed, 64 hex digits) and `ICEROOT_FUNDED_ADDRESS`.
+#[test]
+#[ignore = "needs a development network: see the doc comment"]
+fn live_a_valid_transfer_is_accepted_on_a_development_network() {
+    let relay_url = std::env::var("ICEROOT_RELAY").expect("ICEROOT_RELAY");
+    let seed = std::env::var("ICEROOT_FUNDED_SEED").expect("ICEROOT_FUNDED_SEED");
+    let expected = std::env::var("ICEROOT_FUNDED_ADDRESS").expect("ICEROOT_FUNDED_ADDRESS");
+    let profile = Profile::id_devnet(IdDevnetOptions {
+        relays: vec![relay_url],
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    let mut bytes: Vec<u8> = (0..seed.len() / 2)
+        .map(|i| u8::from_str_radix(&seed[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let funded = IdKey::from_seed(&mut bytes).unwrap();
+    let held = id::hold_key(&state, &page, funded, &profile).unwrap();
+    assert_eq!(
+        held.address, expected,
+        "the seed does not give the funded address"
+    );
+    let opened = run(id::link_open(&state, &page, &profile)).unwrap();
+    // A fresh throwaway recipient, made natively.
+    let recipient = id::hold_key(&state, &page, IdKey::generate().unwrap(), &profile).unwrap();
+    let nonce = run(id::pending_nonce(
+        &state,
+        "main",
+        opened.link,
+        &held.address,
+    ))
+    .unwrap();
+    let outputs =
+        json!([{"address": recipient.address, "amount": "1000000000000000000"}]).to_string();
+    let draft = run(id::draft_transfer(
+        &state,
+        &page,
+        opened.link,
+        held.key,
+        &outputs,
+        Some("live test"),
+    ))
+    .unwrap();
+    let preview: Value = serde_json::from_str(&draft.preview).unwrap();
+    assert_eq!(preview["nonce"], json!(nonce));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    let sent = run(id::submit(&state, &page, signed.signed)).unwrap();
+    println!(
+        "LIVE tx {} broadcast {} nonce {nonce}",
+        sent.id, sent.broadcast
+    );
+    // The next pending nonce moved on, then wait for the recipient to hold the amount.
+    let next = run(id::pending_nonce(
+        &state,
+        "main",
+        opened.link,
+        &held.address,
+    ))
+    .unwrap();
+    assert_eq!(
+        next.parse::<u64>().unwrap(),
+        nonce.parse::<u64>().unwrap() + 1
+    );
+    println!("LIVE next nonce {next}");
+}

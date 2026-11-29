@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-link-close"
+description = "Enables the id_link_close command without any pre-configured scope."
+commands.allow = ["id_link_close"]
+
+[[permission]]
+identifier = "deny-id-link-close"
+description = "Denies the id_link_close command without any pre-configured scope."
+commands.deny = ["id_link_close"]

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-key-from-phrase"
+description = "Enables the id_key_from_phrase command without any pre-configured scope."
+commands.allow = ["id_key_from_phrase"]
+
+[[permission]]
+identifier = "deny-id-key-from-phrase"
+description = "Denies the id_key_from_phrase command without any pre-configured scope."
+commands.deny = ["id_key_from_phrase"]

@@ -41,6 +41,10 @@ use tauri::{Manager, RunEvent, Runtime, WindowEvent};
 mod codec;
 mod commands;
 mod error;
+mod id;
+#[cfg(test)]
+mod id_commands_tests;
+mod link;
 #[cfg(feature = "test-seams")]
 mod seams;
 mod state;
@@ -49,7 +53,8 @@ pub use crate::codec::Secret;
 pub use crate::error::{Error, Result};
 pub use crate::state::Iceroot;
 
-/// The plugin's commands, with the test seams' in the test build.
+/// The plugin's commands, with the legacy proofs' under the feature `legacy` and the test
+/// seams' in the test build.
 macro_rules! handler {
     ($($seam:path),* $(,)?) => {
         tauri::generate_handler![
@@ -67,10 +72,26 @@ macro_rules! handler {
             commands::keystore_dearmor,
             commands::keystore_check_params,
             commands::keystore_is_weaker,
+            #[cfg(feature = "legacy")]
             commands::ownership_call,
+            #[cfg(feature = "legacy")]
             commands::proof_key_from_passphrase,
+            #[cfg(feature = "legacy")]
             commands::proof_key_sign,
+            #[cfg(feature = "legacy")]
             commands::proof_key_release,
+            commands::id_key_from_phrase,
+            commands::id_key_unlock,
+            commands::id_key_info,
+            commands::id_key_release,
+            commands::id_link_open,
+            commands::id_link_close,
+            commands::id_pending_nonce,
+            commands::id_draft_transfer,
+            commands::id_draft_sign,
+            commands::id_draft_release,
+            commands::id_signed_submit,
+            commands::id_signed_release,
             $($seam,)*
         ]
     };

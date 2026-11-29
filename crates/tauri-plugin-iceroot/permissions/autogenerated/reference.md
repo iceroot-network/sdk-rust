@@ -1,7 +1,7 @@
 ## Default Permission
 
-Every command of the SDK but one: recovery phrases, the vote library, the keystore and ownership
-proofs. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
+Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership
+proofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
 `allow-keystore-decrypt`.
 
 #### This default permission set includes the following:
@@ -23,6 +23,18 @@ proofs. Reading the recovery phrase out of a keystore, which only a backup scree
 - `allow-proof-key-from-passphrase`
 - `allow-proof-key-sign`
 - `allow-proof-key-release`
+- `allow-id-key-from-phrase`
+- `allow-id-key-unlock`
+- `allow-id-key-info`
+- `allow-id-key-release`
+- `allow-id-link-open`
+- `allow-id-link-close`
+- `allow-id-pending-nonce`
+- `allow-id-draft-transfer`
+- `allow-id-draft-sign`
+- `allow-id-draft-release`
+- `allow-id-signed-submit`
+- `allow-id-signed-release`
 
 ## Permission Table
 
@@ -32,6 +44,318 @@ proofs. Reading the recovery phrase out of a keystore, which only a backup scree
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-release`
+
+</td>
+<td>
+
+Enables the id_draft_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-release`
+
+</td>
+<td>
+
+Denies the id_draft_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-sign`
+
+</td>
+<td>
+
+Enables the id_draft_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-sign`
+
+</td>
+<td>
+
+Denies the id_draft_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-transfer`
+
+</td>
+<td>
+
+Enables the id_draft_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-transfer`
+
+</td>
+<td>
+
+Denies the id_draft_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-from-phrase`
+
+</td>
+<td>
+
+Enables the id_key_from_phrase command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-from-phrase`
+
+</td>
+<td>
+
+Denies the id_key_from_phrase command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-info`
+
+</td>
+<td>
+
+Enables the id_key_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-info`
+
+</td>
+<td>
+
+Denies the id_key_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-release`
+
+</td>
+<td>
+
+Enables the id_key_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-release`
+
+</td>
+<td>
+
+Denies the id_key_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-unlock`
+
+</td>
+<td>
+
+Enables the id_key_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-unlock`
+
+</td>
+<td>
+
+Denies the id_key_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-link-close`
+
+</td>
+<td>
+
+Enables the id_link_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-link-close`
+
+</td>
+<td>
+
+Denies the id_link_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-link-open`
+
+</td>
+<td>
+
+Enables the id_link_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-link-open`
+
+</td>
+<td>
+
+Denies the id_link_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-pending-nonce`
+
+</td>
+<td>
+
+Enables the id_pending_nonce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-pending-nonce`
+
+</td>
+<td>
+
+Denies the id_pending_nonce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-signed-release`
+
+</td>
+<td>
+
+Enables the id_signed_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-signed-release`
+
+</td>
+<td>
+
+Denies the id_signed_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-signed-submit`
+
+</td>
+<td>
+
+Enables the id_signed_submit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-signed-submit`
+
+</td>
+<td>
+
+Denies the id_signed_submit command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

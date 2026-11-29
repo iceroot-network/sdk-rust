@@ -10,6 +10,7 @@
 //! the application's async runtime keeps serving other calls.
 
 use iceroot_sdk::Profile;
+#[cfg(feature = "legacy")]
 use iceroot_sdk_bindings::legacy::{self, ProofKey};
 use iceroot_sdk_bindings::{keystore, phrase, profile as profiles, vote};
 use serde::Serialize;
@@ -18,6 +19,8 @@ use zeroize::Zeroizing;
 
 use crate::codec::{Secret, SecretBytes, SecretText, from_hex, to_hex};
 use crate::error::{Error, Result};
+use crate::id::{self, DraftInfo, KeyInfo, SignedInfo, SubmitInfo};
+use crate::link::LinkInfo;
 use crate::state::{Iceroot, Page};
 
 /// Runs `f` on a blocking thread and waits for it.
@@ -217,8 +220,188 @@ pub(crate) async fn keystore_is_weaker(params: String, than: String) -> Result<b
     Ok(self::keystore::keystore_is_weaker(&params, &than)?)
 }
 
+// ---- the ID chain: keys that stay here -------------------------------------------------------
+
+/// The account at `account` and `index` of a recovery phrase, held by the plugin: the page gets a
+/// handle, the address and the public key. Creates an account from a phrase the holder wrote down
+/// and imports one the holder typed. The phrase is wiped when the command ends.
+#[command]
+pub(crate) async fn id_key_from_phrase<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    phrase: Secret,
+    account: u32,
+    index: u32,
+) -> Result<KeyInfo> {
+    let page = page_of(&state, &webview);
+    let profile = self::profile(&profile)?;
+    id::key_from_phrase(&state, &page, &profile, phrase, account, index)
+}
+
+/// The account at `account` and `index` of the phrase a keystore (hex, version 1) holds, held by
+/// the plugin. The phrase is made and wiped natively; the page never receives it. `max_memory_kib`
+/// lowers the memory the keystore may ask for.
+// Each argument is one named member of the page's call, so they cannot be grouped.
+#[allow(clippy::too_many_arguments)]
+#[command]
+pub(crate) async fn id_key_unlock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+    account: u32,
+    index: u32,
+    max_memory_kib: Option<u32>,
+) -> Result<KeyInfo> {
+    let page = page_of(&state, &webview);
+    let profile = self::profile(&profile)?;
+    let stored = from_hex(&keystore, "the keystore")?;
+    let for_key = profile.clone();
+    let key = blocking(move || {
+        id::derive_from_keystore(&for_key, &stored, password, account, index, max_memory_kib)
+    })
+    .await?;
+    id::hold_key(&state, &page, key, &profile)
+}
+
+/// The address with the prefix `hrp` and the public key (hex) of a held key.
+#[command]
+pub(crate) async fn id_key_info<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    key: u64,
+    hrp: String,
+) -> Result<IdKeyAddress> {
+    let (address, public_key) = id::key_info(&state, webview.label(), key, &hrp)?;
+    Ok(IdKeyAddress {
+        address,
+        public_key,
+    })
+}
+
+/// An address and a public key.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IdKeyAddress {
+    address: String,
+    public_key: String,
+}
+
+/// Wipes a held key, and the drafts made for it (lock). Releasing a key that is gone is not an
+/// error.
+#[command]
+pub(crate) async fn id_key_release<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    key: u64,
+) -> Result<()> {
+    state.release_id_key(webview.label(), key);
+    Ok(())
+}
+
+// ---- the ID chain: the profile's relay ------------------------------------------------------
+
+/// Opens a link to the first relay of a profile (JSON) and holds it to the profile's chain.
+#[command]
+pub(crate) async fn id_link_open<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+) -> Result<LinkInfo> {
+    let page = page_of(&state, &webview);
+    let profile = self::profile(&profile)?;
+    id::link_open(&state, &page, &profile).await
+}
+
+/// Closes a link, and drops the drafts and signed transactions made on it.
+#[command]
+pub(crate) async fn id_link_close<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+) -> Result<()> {
+    state.release_link(webview.label(), link);
+    Ok(())
+}
+
+/// The nonce of the next transaction of `address`, pending transactions counted (a decimal
+/// string).
+#[command]
+pub(crate) async fn id_pending_nonce<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    address: String,
+) -> Result<String> {
+    id::pending_nonce(&state, webview.label(), link, &address).await
+}
+
+// ---- the ID chain: a transfer -----------------------------------------------------------------
+
+/// Builds a transfer from a held key's account and previews it from the unsigned bytes. `outputs`
+/// is JSON, `[{ address, amount }]`, amounts as decimal strings of base units.
+#[command]
+pub(crate) async fn id_draft_transfer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    outputs: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_transfer(&state, &page, link, key, &outputs, memo.as_deref()).await
+}
+
+/// Signs a draft after its preview was confirmed. The signature stays in the plugin.
+#[command]
+pub(crate) async fn id_draft_sign<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    draft: u64,
+) -> Result<SignedInfo> {
+    let page = page_of(&state, &webview);
+    id::sign(&state, &page, draft)
+}
+
+/// Drops a draft that was not confirmed.
+#[command]
+pub(crate) async fn id_draft_release<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    draft: u64,
+) -> Result<()> {
+    state.release_draft(webview.label(), draft);
+    Ok(())
+}
+
+/// Sends a signed transaction to its link's relay.
+#[command]
+pub(crate) async fn id_signed_submit<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    signed: u64,
+) -> Result<SubmitInfo> {
+    let page = page_of(&state, &webview);
+    id::submit(&state, &page, signed).await
+}
+
+/// Drops a signed transaction that is not to be sent.
+#[command]
+pub(crate) async fn id_signed_release<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    signed: u64,
+) -> Result<()> {
+    state.release_signed(webview.label(), signed);
+    Ok(())
+}
+
 // ---- ownership proofs -----------------------------------------------------------------------
 
+#[cfg(feature = "legacy")]
 /// One of the ownership proof functions, as the WebAssembly module's `ownershipCall`.
 #[command]
 pub(crate) async fn ownership_call(
@@ -230,6 +413,7 @@ pub(crate) async fn ownership_call(
     Ok(legacy::ownership_call(&operation, &first, &second, now_ms)?)
 }
 
+#[cfg(feature = "legacy")]
 /// A Solar key the plugin holds, as the webview sees it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,6 +423,7 @@ pub(crate) struct ProofKeyInfo {
     public_key: String,
 }
 
+#[cfg(feature = "legacy")]
 /// The Solar key of a passphrase, held by the plugin.
 #[command]
 pub(crate) async fn proof_key_from_passphrase<R: Runtime>(
@@ -259,6 +444,7 @@ pub(crate) async fn proof_key_from_passphrase<R: Runtime>(
     })
 }
 
+#[cfg(feature = "legacy")]
 /// An ownership proof (JSON) signed with a Solar key the plugin holds.
 #[command]
 pub(crate) async fn proof_key_sign<R: Runtime>(
@@ -273,6 +459,7 @@ pub(crate) async fn proof_key_sign<R: Runtime>(
     })
 }
 
+#[cfg(feature = "legacy")]
 /// Wipes a Solar key the plugin holds.
 #[command]
 pub(crate) async fn proof_key_release<R: Runtime>(

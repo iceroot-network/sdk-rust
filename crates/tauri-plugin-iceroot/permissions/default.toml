@@ -2,8 +2,8 @@
 
 [default]
 description = """
-Every command of the SDK but one: recovery phrases, the vote library, the keystore and ownership
-proofs. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
+Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership
+proofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
 `allow-keystore-decrypt`.
 """
 permissions = [
@@ -24,4 +24,16 @@ permissions = [
     "allow-proof-key-from-passphrase",
     "allow-proof-key-sign",
     "allow-proof-key-release",
+    "allow-id-key-from-phrase",
+    "allow-id-key-unlock",
+    "allow-id-key-info",
+    "allow-id-key-release",
+    "allow-id-link-open",
+    "allow-id-link-close",
+    "allow-id-pending-nonce",
+    "allow-id-draft-transfer",
+    "allow-id-draft-sign",
+    "allow-id-draft-release",
+    "allow-id-signed-submit",
+    "allow-id-signed-release",
 ]

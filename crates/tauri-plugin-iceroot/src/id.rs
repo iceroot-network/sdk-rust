@@ -1,0 +1,260 @@
+//! The work of the ID chain commands: post-quantum keys that stay here, the transfer built and
+//! previewed from the unsigned bytes, signed here and sent to the profile's relay.
+//!
+//! The commands in [`crate::commands`] are thin: each reads its arguments and calls one function
+//! of this module with the plugin's state and the page it was called from, so a native test calls
+//! exactly the code a webview reaches.
+//!
+//! What crosses to the page is a handle (a number), an address, a public key, an id and display
+//! text. A phrase or password comes in as a [`Secret`] and is wiped when the call ends; a signing
+//! payload, a signature and a witness never go out: the page cannot ask for them, and the
+//! summary of a signed transaction is built without them.
+//!
+//! The preview rule: the page shows what [`Draft::preview`] wrote from the unsigned transaction,
+//! and [`sign`] signs only the draft that preview came from, then reads the signed bytes back with
+//! the node's decoder and refuses (`PreviewMismatch`) when the id, the operation, the sender, the
+//! nonce, the fee or the memo differ from what the holder was shown.
+
+use iceroot_sdk::Profile;
+use iceroot_sdk_bindings::id::build::Builder;
+use iceroot_sdk_bindings::id::hex_encode;
+use iceroot_sdk_bindings::id::keys::IdKey;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::codec::Secret;
+use crate::error::{Error, Result};
+use crate::link::{self, Link, hrp_of};
+use crate::state::{HeldDraft, HeldSigned, Iceroot, Page};
+
+/// The members a preview and the transaction signed from its draft must agree on.
+const SHARED: [&str; 7] = ["id", "kind", "sender", "nonce", "fee", "memo", "operation"];
+
+/// A key the plugin holds, as the page sees it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeyInfo {
+    pub(crate) key: u64,
+    pub(crate) address: String,
+    pub(crate) public_key: String,
+}
+
+/// A draft the plugin holds and what the holder is to be shown before confirming it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftInfo {
+    pub(crate) draft: u64,
+    /// JSON: `{ id, kind, sender, nonce, fee, feeFloor, memo, operation, network, chainId }`,
+    /// amounts in base units as decimal strings.
+    pub(crate) preview: String,
+}
+
+/// A transaction signed here.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignedInfo {
+    pub(crate) signed: u64,
+    pub(crate) id: String,
+    /// The decoded signed bytes, in JSON (`Signed.summary`): no signature in it.
+    pub(crate) summary: String,
+}
+
+/// The node's answer to a submission.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SubmitInfo {
+    pub(crate) id: String,
+    /// Whether the relay also passed the transaction on to its peers.
+    pub(crate) broadcast: bool,
+}
+
+pub(crate) fn hold_key(
+    state: &Iceroot,
+    page: &Page,
+    key: IdKey,
+    profile: &Profile,
+) -> Result<KeyInfo> {
+    let hrp = hrp_of(profile)?;
+    let address = key.address(hrp)?;
+    let public_key = hex_encode(&key.public_key()?);
+    Ok(KeyInfo {
+        key: state.add_id_key(page, key)?,
+        address,
+        public_key,
+    })
+}
+
+/// The account at `account` and `index` of a recovery phrase, held by the plugin. This creates an
+/// account from a phrase `phrase_generate` made and the holder wrote down, and imports one the
+/// holder typed. The phrase is wiped when the call ends. No BIP39 passphrase is used.
+pub(crate) fn key_from_phrase(
+    state: &Iceroot,
+    page: &Page,
+    profile: &Profile,
+    mut phrase: Secret,
+    account: u32,
+    index: u32,
+) -> Result<KeyInfo> {
+    let key = IdKey::from_phrase_secrets(profile, phrase.bytes_mut(), account, index, &mut [])?;
+    hold_key(state, page, key, profile)
+}
+
+/// The key at `account` and `index` of the phrase a keystore holds, opened with `password` (kind
+/// 1, Argon2id): the phrase is made and wiped inside this call, and only the key comes out, to be
+/// held with [`hold_key`]. `max_memory_kib` lowers the memory the keystore may ask for. The key
+/// derivation is slow on purpose: call this off the async runtime.
+pub(crate) fn derive_from_keystore(
+    profile: &Profile,
+    keystore: &[u8],
+    mut password: Secret,
+    account: u32,
+    index: u32,
+    max_memory_kib: Option<u32>,
+) -> Result<IdKey> {
+    Ok(IdKey::from_keystore(
+        profile,
+        keystore,
+        password.bytes_mut(),
+        account,
+        index,
+        &mut [],
+        max_memory_kib,
+    )?)
+}
+
+/// The address (with the prefix `hrp`) and public key of a held key.
+pub(crate) fn key_info(
+    state: &Iceroot,
+    label: &str,
+    key: u64,
+    hrp: &str,
+) -> Result<(String, String)> {
+    let hrp = iceroot_sdk_bindings::id::parse_hrp(hrp)?;
+    state.with_id_key(label, key, |key| {
+        Ok((key.address(hrp)?, hex_encode(&key.public_key()?)))
+    })
+}
+
+/// Builds a transfer of ROOT from the held key's account: reads the account's next nonce (pending
+/// transactions counted) and the next block's fee floor from the link's relay, builds the
+/// transaction at the floor, and previews it. `outputs` is JSON, `[{ address, amount }]` with
+/// amounts as decimal strings of base units; `memo` is at most 255 bytes.
+pub(crate) async fn draft_transfer(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    outputs: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    let link = state.link(&page.label, link_number)?;
+    let sender = state.with_id_key(&page.label, key, |key| Ok(key.address(link.hrp)?))?;
+    let nonce = link.next_nonce(&sender).await?;
+    let fees = link.next_block_fees().await?;
+    let options = match memo {
+        Some(memo) => json!({ "memo": memo }).to_string(),
+        None => String::new(),
+    };
+    let builder = Builder::new(&link.chain, &fees, &sender, &nonce.to_string(), &options)?;
+    let draft = builder.transfer(outputs)?;
+    let preview = preview_of(&draft, &link)?;
+    let text = preview.to_string();
+    let number = state.add_draft(
+        page,
+        HeldDraft {
+            draft,
+            key,
+            chain: link.chain.clone(),
+            link: link_number,
+            preview,
+        },
+    )?;
+    Ok(DraftInfo {
+        draft: number,
+        preview: text,
+    })
+}
+
+fn preview_of(draft: &iceroot_sdk_bindings::id::build::Draft, link: &Link) -> Result<Value> {
+    let text = draft.preview(link.hrp.as_str())?;
+    let mut preview: Map<String, Value> = serde_json::from_str(&text)
+        .map_err(|_| Error::coded("BadResponse", "the preview could not be read"))?;
+    preview.insert("network".to_owned(), json!(link.network));
+    preview.insert("chainId".to_owned(), json!(link.chain_id));
+    Ok(Value::Object(preview))
+}
+
+/// Signs the draft with the key it was made for, after the holder confirmed its preview, and
+/// holds the signed transaction. The draft is spent. Refuses (`PreviewMismatch`) when the signed
+/// bytes do not read back as what the preview said, and (`InvalidSignature`) when the signature
+/// does not verify.
+pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInfo> {
+    let (signed, link, summary) = state.with(&page.label, |handles| {
+        let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
+        let key = handles
+            .id_keys
+            .get(&held.key)
+            .ok_or_else(Error::key_released)?;
+        let signed = held.draft.sign(&[(0, key)])?;
+        signed.verify(&held.chain, None, Some(key))?;
+        let read: Value = serde_json::from_str(&signed.summary(held.draft.hrp().as_str())?)
+            .map_err(|_| Error::coded("BadResponse", "the signed transaction could not be read"))?;
+        for member in SHARED {
+            if read.get(member) != held.preview.get(member) {
+                return Err(Error::coded(
+                    "PreviewMismatch",
+                    "the signed transaction is not the one that was shown: it was not sent",
+                ));
+            }
+        }
+        let link = held.link;
+        handles.drafts.remove(&draft);
+        Ok((signed, link, read.to_string()))
+    })?;
+    let id = signed.id();
+    let number = state.add_signed(page, HeldSigned { signed, link })?;
+    Ok(SignedInfo {
+        signed: number,
+        id,
+        summary,
+    })
+}
+
+/// Sends the signed transaction to its link's relay. On success the signed transaction is spent;
+/// on any failure it is kept, so the holder can send the same bytes again (a transaction the node
+/// already has is refused, never applied twice).
+pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<SubmitInfo> {
+    let (bytes, id, link) = state.with(&page.label, |handles| {
+        handles
+            .signed
+            .get(&signed)
+            .map(|held| (held.signed.bytes(), held.signed.id(), held.link))
+            .ok_or_else(Error::key_released)
+    })?;
+    let link = state.link(&page.label, link)?;
+    let broadcast = link.submit(&bytes, &id).await?;
+    state.release_signed(&page.label, signed);
+    Ok(SubmitInfo { id, broadcast })
+}
+
+/// The next nonce of `address` at the link's relay, pending transactions counted.
+pub(crate) async fn pending_nonce(
+    state: &Iceroot,
+    label: &str,
+    link: u64,
+    address: &str,
+) -> Result<String> {
+    let link = state.link(label, link)?;
+    let address = link.chain.parse_address(address)?;
+    let address = link.chain.address_text(&address)?;
+    Ok(link.next_nonce(&address).await?.to_string())
+}
+
+/// Opens a link to the profile's relay; see [`link::open`].
+pub(crate) async fn link_open(
+    state: &Iceroot,
+    page: &Page,
+    profile: &Profile,
+) -> Result<link::LinkInfo> {
+    link::open(state, page, profile).await
+}

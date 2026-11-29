@@ -1,4 +1,5 @@
-//! What the plugin holds for each webview: its Solar keys.
+//! What the plugin holds for each webview: its ID chain keys, the node links, drafts and signed
+//! transactions made with them, and (with the feature `legacy`) its Solar keys.
 //!
 //! Every value is held for the webview that made it and is reachable only from that webview,
 //! through an opaque number. When the webview loads a page (a navigation or a reload) or its
@@ -18,15 +19,41 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use iceroot_sdk_bindings::id::build::{Draft, Signed};
+use iceroot_sdk_bindings::id::chain::IdChainHandle;
+use iceroot_sdk_bindings::id::keys::IdKey;
+#[cfg(feature = "legacy")]
 use iceroot_sdk_bindings::legacy::ProofKey;
+use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::link::Link;
+
+/// The most drafts, signed transactions and links one page holds at once: a page that asks for
+/// more has to release some first.
+const MOST_HELD: usize = 32;
+
+/// A transaction built and shown, waiting for the holder's confirmation: the draft, the key that
+/// will sign it, and the preview the holder was shown.
+pub(crate) struct HeldDraft {
+    pub(crate) draft: Draft,
+    pub(crate) key: u64,
+    pub(crate) chain: IdChainHandle,
+    pub(crate) link: u64,
+    pub(crate) preview: Value,
+}
+
+/// A transaction signed here and not yet accepted by the node.
+pub(crate) struct HeldSigned {
+    pub(crate) signed: Signed,
+    pub(crate) link: u64,
+}
 
 /// The page a command was called from: the webview's label and the number of the page it showed
 /// when the command started. Values are held only for the page that is still there.
 #[derive(Debug, Clone)]
 pub(crate) struct Page {
-    label: String,
+    pub(crate) label: String,
     number: u64,
 }
 
@@ -37,7 +64,12 @@ pub(crate) struct Handles {
     page: u64,
     /// The label of the window the webview was in when it last asked to hold a value.
     window: Option<String>,
+    #[cfg(feature = "legacy")]
     pub(crate) proof_keys: HashMap<u64, ProofKey>,
+    pub(crate) id_keys: HashMap<u64, IdKey>,
+    pub(crate) links: HashMap<u64, Link>,
+    pub(crate) drafts: HashMap<u64, HeldDraft>,
+    pub(crate) signed: HashMap<u64, HeldSigned>,
 }
 
 /// The plugin's state: the handles of every webview.
@@ -136,6 +168,118 @@ impl Iceroot {
         drop(removed);
     }
 
+    /// Holds an ID chain key for `page` and returns its number; a page that has gone gets
+    /// `KeyReleased`, and the key is wiped.
+    pub(crate) fn add_id_key(&self, page: &Page, key: IdKey) -> Result<u64> {
+        self.hold(
+            page,
+            key,
+            |handles, id, key| drop(handles.id_keys.insert(id, key)),
+            Error::key_released,
+        )
+    }
+
+    /// Runs `f` with the ID chain key `id` of the webview `label`; `KeyReleased` when it has none.
+    pub(crate) fn with_id_key<T>(
+        &self,
+        label: &str,
+        id: u64,
+        f: impl FnOnce(&IdKey) -> Result<T>,
+    ) -> Result<T> {
+        self.with(label, |handles| match handles.id_keys.get(&id) {
+            Some(key) => f(key),
+            None => Err(Error::key_released()),
+        })
+    }
+
+    /// Drops the ID chain key `id` of the webview `label`, which wipes it, and with it every
+    /// draft made for it: a draft cannot outlive the key that will sign it.
+    pub(crate) fn release_id_key(&self, label: &str, id: u64) {
+        let removed = self.with(label, |handles| {
+            let key = handles.id_keys.remove(&id);
+            handles.drafts.retain(|_, held| held.key != id);
+            key
+        });
+        drop(removed);
+    }
+
+    /// Holds a node link for `page`.
+    pub(crate) fn add_link(&self, page: &Page, link: Link) -> Result<u64> {
+        let full = self.with(&page.label, |handles| handles.links.len() >= MOST_HELD);
+        if full {
+            return Err(Error::too_many("links"));
+        }
+        self.hold(
+            page,
+            link,
+            |handles, id, link| drop(handles.links.insert(id, link)),
+            Error::key_released,
+        )
+    }
+
+    /// A copy of the link `id` of the webview `label`; `KeyReleased` when it has none.
+    pub(crate) fn link(&self, label: &str, id: u64) -> Result<Link> {
+        self.with(label, |handles| {
+            handles
+                .links
+                .get(&id)
+                .cloned()
+                .ok_or_else(Error::key_released)
+        })
+    }
+
+    /// Drops the link `id` of the webview `label`, and the drafts and signed transactions that
+    /// belong to it.
+    pub(crate) fn release_link(&self, label: &str, id: u64) {
+        let removed = self.with(label, |handles| {
+            handles.drafts.retain(|_, held| held.link != id);
+            handles.signed.retain(|_, held| held.link != id);
+            handles.links.remove(&id)
+        });
+        drop(removed);
+    }
+
+    /// Holds a draft for `page`.
+    pub(crate) fn add_draft(&self, page: &Page, draft: HeldDraft) -> Result<u64> {
+        let full = self.with(&page.label, |handles| handles.drafts.len() >= MOST_HELD);
+        if full {
+            return Err(Error::too_many("drafts"));
+        }
+        self.hold(
+            page,
+            draft,
+            |handles, id, draft| drop(handles.drafts.insert(id, draft)),
+            Error::key_released,
+        )
+    }
+
+    /// Holds a signed transaction for `page`.
+    pub(crate) fn add_signed(&self, page: &Page, signed: HeldSigned) -> Result<u64> {
+        let full = self.with(&page.label, |handles| handles.signed.len() >= MOST_HELD);
+        if full {
+            return Err(Error::too_many("signed transactions"));
+        }
+        self.hold(
+            page,
+            signed,
+            |handles, id, signed| drop(handles.signed.insert(id, signed)),
+            Error::key_released,
+        )
+    }
+
+    /// Drops the draft `id` of the webview `label`.
+    pub(crate) fn release_draft(&self, label: &str, id: u64) {
+        let removed = self.with(label, |handles| handles.drafts.remove(&id));
+        drop(removed);
+    }
+
+    /// Drops the signed transaction `id` of the webview `label`.
+    pub(crate) fn release_signed(&self, label: &str, id: u64) {
+        let removed = self.with(label, |handles| handles.signed.remove(&id));
+        drop(removed);
+    }
+
+    #[cfg(feature = "legacy")]
     /// Holds a Solar key for `page` and returns its number; a page that has gone gets
     /// `KeyReleased`, and the key is wiped.
     pub(crate) fn add_proof_key(&self, page: &Page, key: ProofKey) -> Result<u64> {
@@ -147,6 +291,7 @@ impl Iceroot {
         )
     }
 
+    #[cfg(feature = "legacy")]
     /// Runs `f` with the Solar key `id` of the webview `label`; `KeyReleased` when it has none.
     pub(crate) fn with_proof_key<T>(
         &self,
@@ -160,6 +305,7 @@ impl Iceroot {
         })
     }
 
+    #[cfg(feature = "legacy")]
     /// Drops the Solar key `id` of the webview `label`, which wipes it.
     pub(crate) fn release_proof_key(&self, label: &str, id: u64) {
         let removed = self.with(label, |handles| handles.proof_keys.remove(&id));
@@ -173,13 +319,27 @@ impl std::fmt::Debug for Iceroot {
         let webviews = self.lock();
         let mut out = f.debug_map();
         for (label, handles) in webviews.iter() {
-            out.entry(label, &handles.proof_keys.len());
+            #[cfg(feature = "legacy")]
+            let proofs = handles.proof_keys.len();
+            #[cfg(not(feature = "legacy"))]
+            let proofs = 0;
+            out.entry(
+                label,
+                &(
+                    proofs,
+                    handles.id_keys.len(),
+                    handles.links.len(),
+                    handles.drafts.len(),
+                    handles.signed.len(),
+                ),
+            );
         }
         out.finish()
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy"))]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -224,7 +384,8 @@ mod tests {
             state.add_proof_key(&page, key("late")).unwrap_err().code(),
             "KeyReleased"
         );
-        assert!(format!("{state:?}").contains("{}"));
+        // Nothing was held: the webview shows zero of every kind.
+        assert!(format!("{state:?}").contains("(0, 0, 0, 0, 0)"));
         // The new page holds what it asks for.
         let fresh = state.page("main", "main");
         let id = state.add_proof_key(&fresh, key("fresh")).unwrap();
@@ -271,5 +432,82 @@ mod tests {
         state.clear_window("side");
         assert!(state.with_proof_key("panel", later, |_| Ok(())).is_err());
         assert!(state.with_proof_key("side", other, |_| Ok(())).is_err());
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    fn key(label: &str) -> IdKey {
+        let mut seed = [7u8; 32];
+        seed[0] = label.bytes().next().unwrap_or(0);
+        IdKey::from_seed(&mut seed).unwrap()
+    }
+
+    fn open(state: &Iceroot, label: &str, window: &str, who: &str) -> u64 {
+        state
+            .add_id_key(&state.page(label, window), key(who))
+            .unwrap()
+    }
+
+    #[test]
+    fn id_keys_belong_to_their_webview_and_go_with_its_page() {
+        let state = Iceroot::default();
+        let id = open(&state, "main", "main", "a");
+        assert!(
+            state
+                .with_id_key("main", id, |key| Ok(key.public_key()?))
+                .is_ok()
+        );
+        // Another webview cannot use it.
+        let refused = state.with_id_key("other", id, |_| Ok(())).unwrap_err();
+        assert_eq!(refused.code(), "KeyReleased");
+        // A new page of the same webview drops it.
+        state.clear("main");
+        assert!(state.with_id_key("main", id, |_| Ok(())).is_err());
+        // A released key is gone, and its number is not reused.
+        let second = open(&state, "main", "main", "b");
+        assert_ne!(second, id);
+        state.release_id_key("main", second);
+        assert!(state.with_id_key("main", second, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_command_whose_page_went_away_holds_no_key() {
+        let state = Iceroot::default();
+        let page = state.page("main", "main");
+        state.clear("main");
+        assert_eq!(
+            state.add_id_key(&page, key("late")).unwrap_err().code(),
+            "KeyReleased"
+        );
+        let fresh = state.page("main", "main");
+        let id = state.add_id_key(&fresh, key("fresh")).unwrap();
+        assert!(state.with_id_key("main", id, |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn a_destroyed_window_drops_the_keys_of_every_webview_in_it() {
+        let state = Iceroot::default();
+        let own = open(&state, "main", "main", "a");
+        let child = open(&state, "panel", "main", "b");
+        let other = open(&state, "side", "side", "c");
+        state.clear_window("main");
+        assert!(state.with_id_key("main", own, |_| Ok(())).is_err());
+        assert!(state.with_id_key("panel", child, |_| Ok(())).is_err());
+        assert!(state.with_id_key("side", other, |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn the_debug_output_counts_values_and_shows_no_key() {
+        let state = Iceroot::default();
+        let id = open(&state, "main", "main", "a");
+        let shown = format!("{state:?}");
+        assert!(shown.contains("main") && shown.contains('1'));
+        let public = state
+            .with_id_key("main", id, |key| Ok(key.identity()?))
+            .unwrap();
+        assert!(!shown.contains(&public));
     }
 }

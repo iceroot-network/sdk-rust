@@ -233,15 +233,32 @@ impl Link {
         };
         if !ours(&answer.accepted) {
             // Valid but not admitted (the pool is full, say), or refused: not sent.
-            let reason = answer
+            let excess = answer
                 .excess
                 .first()
                 .and_then(|entry| serde_json::to_value(entry.reason).ok())
                 .and_then(|value| value.as_str().map(str::to_owned));
+            // A refusal of the transaction's own: the node's stable code (`bad_nonce`,
+            // `fee_below_floor` and the like), bounded and escaped by the SDK's reader, never
+            // the node's text.
+            let refusal = answer
+                .invalid
+                .first()
+                .map(|entry| entry.refusal().code().to_owned());
+            let reason = excess
+                .clone()
+                .or_else(|| refusal.clone())
+                .unwrap_or_else(|| "refused".to_owned());
+            let details = match refusal {
+                Some(refusal) if excess.is_none() => {
+                    json!({ "reason": reason, "refusal": refusal })
+                }
+                _ => json!({ "reason": reason }),
+            };
             return Err(BindingError::with_details(
                 "NotSent",
                 "the relay did not take the transaction: it was not sent",
-                json!({ "reason": reason.unwrap_or_else(|| "refused".to_owned()) }),
+                details,
             )
             .into());
         }

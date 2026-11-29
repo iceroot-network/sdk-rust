@@ -35,6 +35,8 @@ proofs (in a build with the feature `legacy`) and the ID chain's keys, links and
 - `allow-id-draft-release`
 - `allow-id-signed-submit`
 - `allow-id-signed-release`
+- `allow-id-amount-parse`
+- `allow-id-amount-format`
 
 ## Permission Table
 
@@ -44,6 +46,58 @@ proofs (in a build with the feature `legacy`) and the ID chain's keys, links and
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`iceroot:allow-id-amount-format`
+
+</td>
+<td>
+
+Enables the id_amount_format command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-amount-format`
+
+</td>
+<td>
+
+Denies the id_amount_format command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-amount-parse`
+
+</td>
+<td>
+
+Enables the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-amount-parse`
+
+</td>
+<td>
+
+Denies the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

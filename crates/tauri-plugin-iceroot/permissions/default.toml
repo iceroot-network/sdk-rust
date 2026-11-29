@@ -36,4 +36,6 @@ permissions = [
     "allow-id-draft-release",
     "allow-id-signed-submit",
     "allow-id-signed-release",
+    "allow-id-amount-parse",
+    "allow-id-amount-format",
 ]

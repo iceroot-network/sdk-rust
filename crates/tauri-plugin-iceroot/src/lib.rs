@@ -92,6 +92,8 @@ macro_rules! handler {
             commands::id_draft_release,
             commands::id_signed_submit,
             commands::id_signed_release,
+            commands::id_amount_parse,
+            commands::id_amount_format,
             $($seam,)*
         ]
     };

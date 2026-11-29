@@ -399,6 +399,22 @@ pub(crate) async fn id_signed_release<R: Runtime>(
     Ok(())
 }
 
+// ---- the ID chain: amounts ---------------------------------------------------------------------
+
+/// The base units of the ROOT amount a person typed (`1.5`), by the SDK's own parser, and the
+/// amount written back in its canonical form. Nothing is guessed: a sign, an exponent, a group
+/// separator, a second point or more than 18 decimals is refused.
+#[command]
+pub(crate) async fn id_amount_parse(text: String) -> Result<id::AmountInfo> {
+    id::amount_parse(&text)
+}
+
+/// The ROOT text of an amount in base units (decimal digits), in the SDK's own writing.
+#[command]
+pub(crate) async fn id_amount_format(base_units: String) -> Result<String> {
+    id::amount_format(&base_units)
+}
+
 // ---- ownership proofs -----------------------------------------------------------------------
 
 #[cfg(feature = "legacy")]

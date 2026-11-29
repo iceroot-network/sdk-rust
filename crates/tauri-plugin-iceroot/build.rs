@@ -35,6 +35,8 @@ const COMMANDS: &[&str] = &[
     "id_draft_release",
     "id_signed_submit",
     "id_signed_release",
+    "id_amount_parse",
+    "id_amount_format",
 ];
 
 fn main() {

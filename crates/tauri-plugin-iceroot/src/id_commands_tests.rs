@@ -536,3 +536,47 @@ fn live_a_valid_transfer_is_accepted_on_a_development_network() {
     );
     println!("LIVE next nonce {next}");
 }
+
+#[test]
+fn amounts_are_parsed_by_the_sdk_from_one_base_unit_to_the_maximum() {
+    let one = id::amount_parse("0.000000000000000001").unwrap();
+    assert_eq!(one.base_units, "1");
+    assert_eq!(one.display, "0.000000000000000001");
+    let maximum = id::amount_parse("340282366920938463463.374607431768211455").unwrap();
+    assert_eq!(maximum.base_units, u128::MAX.to_string());
+    assert_eq!(maximum.display, "340282366920938463463.374607431768211455");
+    assert_eq!(
+        id::amount_format(&u128::MAX.to_string()).unwrap(),
+        maximum.display
+    );
+    assert_eq!(id::amount_format("1").unwrap(), one.display);
+    assert_eq!(
+        id::amount_parse("1.5").unwrap().base_units,
+        "1500000000000000000"
+    );
+    for bad in [
+        "",
+        "-1",
+        "+1",
+        "1e3",
+        "1,5",
+        "1.",
+        ".5",
+        " 1",
+        "1 ",
+        "1.2.3",
+        "0.0000000000000000001",
+        "340282366920938463463.374607431768211456",
+    ] {
+        assert!(id::amount_parse(bad).is_err(), "{bad:?} must be refused");
+    }
+    for bad in [
+        "",
+        "-1",
+        "01",
+        "1.5",
+        "340282366920938463463374607431768211456",
+    ] {
+        assert!(id::amount_format(bad).is_err(), "{bad:?} must be refused");
+    }
+}

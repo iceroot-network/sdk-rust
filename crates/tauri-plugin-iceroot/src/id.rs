@@ -68,6 +68,36 @@ pub(crate) struct SubmitInfo {
     pub(crate) broadcast: bool,
 }
 
+/// A ROOT amount in both of its texts.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AmountInfo {
+    /// Base units as decimal digits: what a transfer's `outputs` carry.
+    pub(crate) base_units: String,
+    /// The amount as ROOT, without trailing zeros: what the holder reads.
+    pub(crate) display: String,
+}
+
+/// The amount of the ROOT text `text` (at most 18 decimals; the most is 2^128 - 1 base units).
+pub(crate) fn amount_parse(text: &str) -> Result<AmountInfo> {
+    let amount = iceroot_sdk_id::amount::parse_root(text)
+        .map_err(iceroot_sdk_bindings::BindingError::from)?;
+    Ok(AmountInfo {
+        base_units: iceroot_sdk_id::amount::base_units_text(amount),
+        display: iceroot_sdk_id::amount::format_root(amount, Default::default()),
+    })
+}
+
+/// The ROOT text of the base-unit text `base_units`.
+pub(crate) fn amount_format(base_units: &str) -> Result<String> {
+    let amount = iceroot_sdk_id::amount::parse_base_units(base_units)
+        .map_err(iceroot_sdk_bindings::BindingError::from)?;
+    Ok(iceroot_sdk_id::amount::format_root(
+        amount,
+        Default::default(),
+    ))
+}
+
 pub(crate) fn hold_key(
     state: &Iceroot,
     page: &Page,

@@ -500,8 +500,14 @@ fn a_submission_the_relay_does_not_admit_is_not_sent_and_the_signed_transaction_
     let (state, page, key, link) = setup(&relay);
     let draft = transfer(&state, &page, link, key, None);
     let signed = id::sign(&state, &page, draft.draft).unwrap();
-    let refused = run(id::submit(&state, &page, signed.signed));
-    assert!(refused.is_err());
+    // A reply that says nothing about this transaction is not "not sent": it may have been taken.
+    let silent = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(silent.code(), "BadResponse");
+    // A refusal that names the transaction is "not sent", with the node's stable code.
+    *relay.refusal.lock().unwrap() = Some("fee_below_floor".to_owned());
+    let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(refused.code(), "NotSent");
+    *relay.refusal.lock().unwrap() = None;
     // Kept: it can be sent again, and this time the relay admits it.
     *relay.accept.lock().unwrap() = Some(signed.id.clone());
     let sent = run(id::submit(&state, &page, signed.signed)).unwrap();
@@ -992,8 +998,43 @@ fn a_lock_while_the_submit_waits_stops_the_wait_and_the_answer_is_not_trusted() 
     // The page is told the wallet was locked and that the node may have the transaction: never a
     // success, and it does not wait for the slow relay.
     assert_eq!(refused.code(), "KeyReleased");
+    assert_eq!(refused.details()["maybeSent"], true);
     assert!(started.elapsed() < Duration::from_millis(600));
     assert!(!state.signed_is_current(&page, signed.signed));
+}
+
+#[test]
+fn a_key_of_one_profile_is_not_used_on_the_link_of_another() {
+    let relay = Relay::start();
+    let (state, page, _key, link) = setup(&relay);
+    // A key opened for a profile with another relay address (the same chain, another wallet's profile).
+    let other = Profile::id_devnet(IdDevnetOptions {
+        relays: vec![format!("{}/", relay.url)],
+        chain_id: Some("27668".to_owned()),
+        genesis_hash: Some(GENESIS.to_owned()),
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    let foreign = id::key_from_phrase(&state, &page, &other, secret(PHRASE.trim()), 0, 0).unwrap();
+    let outputs = json!([{"address": OTHER, "amount": "1"}]).to_string();
+    let refused = run(id::draft_transfer(
+        &state,
+        &page,
+        link,
+        foreign.key,
+        &outputs,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "InvalidProfile");
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/account/details")
+    );
 }
 
 #[test]

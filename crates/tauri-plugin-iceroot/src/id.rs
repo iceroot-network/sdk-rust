@@ -108,7 +108,7 @@ pub(crate) fn hold_key(
     let address = key.address(hrp)?;
     let public_key = hex_encode(&key.public_key()?);
     Ok(KeyInfo {
-        key: state.add_id_key(page, key)?,
+        key: state.add_id_key_for(page, key, crate::link::profile_tag(profile))?,
         address,
         public_key,
     })
@@ -184,6 +184,14 @@ pub(crate) async fn draft_transfer(
         return Err(Error::coded(
             "ChainNotPinned",
             "the network's chain is not pinned: connect to it and confirm its chain first",
+        ));
+    }
+    // The key and the link must come from the same profile: a key opened for one wallet is never
+    // used on the relay of another.
+    if state.key_tag(&page.label, key)? != link.tag {
+        return Err(Error::coded(
+            "InvalidProfile",
+            "this key was not opened for this network's profile",
         ));
     }
     let sender = state.with_id_key(&page.label, key, |key| Ok(key.address(link.hrp)?))?;
@@ -296,10 +304,12 @@ pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<
     let broadcast = match sent {
         Some(result) => result?,
         None => {
-            return Err(Error::coded(
+            return Err(iceroot_sdk_bindings::BindingError::with_details(
                 "KeyReleased",
                 "the wallet was locked while the transaction was being sent: it may have reached the node, so check the activity before sending again",
-            ));
+                json!({ "maybeSent": true }),
+            )
+            .into());
         }
     };
     // A lock that ran after the reply but before this point has released the transaction already.

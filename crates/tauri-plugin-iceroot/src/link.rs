@@ -19,6 +19,7 @@ use iceroot_sdk::api::{CheckedRelay, HttpClient, Relay, V2SendError};
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::BindingError;
 use iceroot_sdk_bindings::id::chain::{FeeScheduleHandle, IdChainHandle};
+use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_id::relay;
 use serde::Serialize;
 use serde_json::json;
@@ -32,6 +33,34 @@ pub(crate) fn hrp_of(profile: &Profile) -> Result<Hrp> {
         .chain()
         .hrp
         .ok_or_else(|| Error::argument("the profile names no address prefix"))
+}
+
+/// What names a profile for the binding of a key to a link: its address prefix, its first relay
+/// and the chain it pins. A key opened for one profile is never used on a link of another.
+pub(crate) fn profile_tag(profile: &Profile) -> String {
+    let endpoints = profile.endpoints();
+    let pin = |value: Option<String>| value.unwrap_or_default();
+    format!(
+        "{}|{}|{}|{}",
+        profile
+            .chain()
+            .hrp
+            .map(|hrp| hrp.as_str().to_owned())
+            .unwrap_or_default(),
+        endpoints.relays.first().cloned().unwrap_or_default(),
+        pin(profile
+            .chain()
+            .pinned_chain_id()
+            .ok()
+            .flatten()
+            .map(|id| id.to_string())),
+        pin(profile
+            .chain()
+            .pinned_genesis_hash()
+            .ok()
+            .flatten()
+            .map(|hash| hex_encode(&hash))),
+    )
 }
 
 /// A checked relay with the chain it serves. Cheap to copy: the client is shared.
@@ -48,6 +77,8 @@ pub(crate) struct Link {
     /// word), when it pins both. A transaction is built only on a pinned chain, and its preview
     /// names these values.
     pub(crate) pin: Option<(u64, [u8; 32])>,
+    /// The profile the link was opened for ([`profile_tag`]).
+    pub(crate) tag: String,
 }
 
 impl std::fmt::Debug for Link {
@@ -211,6 +242,7 @@ pub(crate) async fn open(state: &Iceroot, page: &Page, profile: &Profile) -> Res
         chain_id: configuration.chain_id.to_string(),
         genesis_hash: configuration.genesis_hash.to_hex(),
         pin,
+        tag: profile_tag(profile),
     };
     let info = LinkInfo {
         link: 0,
@@ -319,19 +351,32 @@ impl Link {
             list.iter().any(|entry| entry.hash.to_hex() == id)
         };
         if !ours(&answer.accepted) {
-            // Valid but not admitted (the pool is full, say), or refused: not sent.
+            // Only a verdict about this very transaction says it was not sent: an excess entry with
+            // its id, or an invalid entry for its position (the only one) that names it or no one. A
+            // reply that says nothing about it (an empty verdict, or other ids) may still mean the node
+            // took it, so it counts as an answer that could not be read, never as "not sent".
+            let theirs =
+                |entry: &iceroot_sdk::api::v2::TransactionIdentifier| entry.hash.to_hex() == id;
             let excess = answer
                 .excess
-                .first()
+                .iter()
+                .find(|entry| theirs(&entry.transaction_identifier))
                 .and_then(|entry| serde_json::to_value(entry.reason).ok())
                 .and_then(|value| value.as_str().map(str::to_owned));
+            let invalid = answer.invalid.iter().find(|entry| {
+                entry.index == 0 && entry.transaction_identifier.as_ref().is_none_or(&theirs)
+            });
+            if excess.is_none() && invalid.is_none() {
+                return Err(BindingError::new(
+                    "BadResponse",
+                    "the relay's answer did not say what became of the transaction: it may have been received, so look at the activity before sending again",
+                )
+                .into());
+            }
             // A refusal of the transaction's own: the node's stable code (`bad_nonce`,
             // `fee_below_floor` and the like), bounded and escaped by the SDK's reader, never
             // the node's text.
-            let refusal = answer
-                .invalid
-                .first()
-                .map(|entry| entry.refusal().code().to_owned());
+            let refusal = invalid.map(|entry| entry.refusal().code().to_owned());
             let reason = excess
                 .clone()
                 .or_else(|| refusal.clone())

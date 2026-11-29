@@ -138,6 +138,9 @@ pub(crate) struct Handles {
     #[cfg(feature = "legacy")]
     pub(crate) proof_keys: HashMap<u64, ProofKey>,
     pub(crate) id_keys: HashMap<u64, IdKey>,
+    /// The profile each key was opened for ([`crate::link::profile_tag`]); a draft needs the same
+    /// tag on its key and on its link.
+    key_tags: HashMap<u64, String>,
     pub(crate) phrases: HashMap<u64, HeldPhrase>,
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
@@ -229,6 +232,7 @@ impl Iceroot {
 
     /// Whether the signed transaction `signed` is still held by `page` (no lock has run since the
     /// command started).
+    #[cfg(test)]
     pub(crate) fn signed_is_current(&self, page: &Page, signed: u64) -> bool {
         self.with(&page.label, |handles| {
             handles.page == page.number
@@ -376,13 +380,31 @@ impl Iceroot {
 
     /// Holds an ID chain key for `page` and returns its number; a page that has gone gets
     /// `KeyReleased`, and the key is wiped.
+    #[cfg(test)]
     pub(crate) fn add_id_key(&self, page: &Page, key: IdKey) -> Result<u64> {
+        self.add_id_key_for(page, key, String::new())
+    }
+
+    /// As [`Iceroot::add_id_key`], for the profile named by `tag`: the key can then be used only
+    /// with a link opened for that same profile.
+    pub(crate) fn add_id_key_for(&self, page: &Page, key: IdKey, tag: String) -> Result<u64> {
         self.hold(
             page,
-            key,
-            |handles, id, key| drop(handles.id_keys.insert(id, key)),
+            (key, tag),
+            |handles, id, (key, tag)| {
+                handles.key_tags.insert(id, tag);
+                drop(handles.id_keys.insert(id, key));
+            },
             Error::key_released,
         )
+    }
+
+    /// The profile tag the key `id` was opened for; `KeyReleased` when the key is gone.
+    pub(crate) fn key_tag(&self, label: &str, id: u64) -> Result<String> {
+        self.with(label, |handles| match handles.id_keys.contains_key(&id) {
+            true => Ok(handles.key_tags.get(&id).cloned().unwrap_or_default()),
+            false => Err(Error::key_released()),
+        })
     }
 
     /// Runs `f` with the ID chain key `id` of the webview `label`; `KeyReleased` when it has none.
@@ -403,6 +425,7 @@ impl Iceroot {
     pub(crate) fn release_id_key(&self, label: &str, id: u64) {
         let removed = self.with(label, |handles| {
             let key = handles.id_keys.remove(&id);
+            handles.key_tags.remove(&id);
             handles.drafts.retain(|_, held| held.key != id);
             key
         });

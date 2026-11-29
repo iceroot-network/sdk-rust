@@ -180,11 +180,8 @@ fn the_schedule_reads_the_milestone_in_force() {
         "dynamicFees.addonBytes": { "transfer": 85, "vote": 98, "multiSignature": 16 },
         "donations": [{ "address": donation, "basisPoints": 500 }],
     }]});
-    let milestones = Milestones::load(
-        &entry.to_string(),
-        heartwood_primitives::address::Hrp::Tice,
-    )
-    .unwrap();
+    let milestones =
+        Milestones::load(&entry.to_string(), heartwood_primitives::address::Hrp::Tice).unwrap();
     let schedule = FeeSchedule::from_params(milestones.at(2)).unwrap();
     assert_eq!(schedule.min_fee(), 31_250_000_000_000);
     assert_eq!(schedule.witness_allowance(), 3000);

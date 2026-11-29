@@ -281,8 +281,7 @@ fn i02_the_transactions_the_sdk_builds_are_the_stored_bytes() {
         assert_eq!(text(output, "txid"), draft.id().to_hex(), "{note}");
         let unsigned = hex::decode(text(output, "u")).unwrap();
         assert_eq!(
-            heartwood_crypto::transactions::serialiser::encode_unsigned(draft.unsigned())
-                .unwrap(),
+            heartwood_crypto::transactions::serialiser::encode_unsigned(draft.unsigned()).unwrap(),
             unsigned,
             "{note}"
         );

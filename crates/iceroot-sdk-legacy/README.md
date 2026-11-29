@@ -10,7 +10,7 @@ The package is frozen and small. It depends on `heartwood-crypto` and on nothing
 
 ## The pin
 
-The package is pinned to `crypto-v0.1.0`, the last classical release of Heartwood Core's byte-exact layer, because the proofs made so far were made with it; it does not follow later freeze tags. The IceRoot chain's releases (from `crypto-id-v1`) have no secp256k1 layer.
+The package builds on a copy of `crypto-v0.1.0`, the last classical release of Heartwood Core's byte-exact layer (`vendor/heartwood-classical`, unchanged source, renamed package), because the proofs made so far were made with it; it does not follow the node. The node's current crates (`vendor/heartwood`) have no secp256k1 layer.
 
 ## Checks
 

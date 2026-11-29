@@ -18,7 +18,7 @@ Use the public `prod` branch until the first release tag follows:
 iceroot-sdk = { git = "https://github.com/iceroot-network/sdk-rust", branch = "prod" }
 ```
 
-For a fixed revision, replace `branch = "prod"` with `rev = "<exact commit>"`. `Cargo.lock` records the resolved commit. The `v0.1.0` tag does not exist yet. Building fetches `heartwood-crypto` from [heartwood-core](https://github.com/iceroot-network/heartwood-core) over public HTTPS without a key or token. The toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
+For a fixed revision, replace `branch = "prod"` with `rev = "<exact commit>"`. `Cargo.lock` records the resolved commit. The `v0.1.0` tag does not exist yet. The node's crypto, primitives and finality crates are mirrored under `vendor/` (the commit is in `vendor/heartwood/SOURCE`), so building fetches nothing from heartwood-core. The toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
 
 The default `keystore` feature can be disabled with `default-features = false`. Enable `http` for the native async HTTP transport, or `serde` for JSON serialization of API values.
 

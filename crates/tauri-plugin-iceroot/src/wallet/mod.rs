@@ -223,6 +223,8 @@ pub(crate) fn reveal(
 /// every platform opens. The one place a keystore is written with less than it had, and only for
 /// the copy that leaves.
 pub(crate) fn export(text: &str, password: Secret) -> Result<String> {
+    // A keystore is only written under a password this wallet accepts for a new one.
+    new_password(&password)?;
     let (bytes, _) = checked(text)?;
     let mut password = password;
     let moved = iceroot_sdk_bindings::keystore::keystore_reencrypt_with_bounds(
@@ -263,6 +265,8 @@ pub(crate) fn restore(profile: &Profile, text: &str, password: Secret) -> Result
             moved: false,
         });
     }
+    // The moved keystore is written under the same rule as a new one.
+    new_password(&password)?;
     let mut copy = held.clone();
     let moved = iceroot_sdk_bindings::keystore::keystore_reencrypt_with_bounds(
         &bytes,

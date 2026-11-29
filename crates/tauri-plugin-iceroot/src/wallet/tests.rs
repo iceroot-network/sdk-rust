@@ -188,3 +188,27 @@ fn a_weaker_keystore_moves_up_and_is_opened_again_a_kept_one_and_an_export_move_
     let reopened = restore(&profile(), &exported, secret(PASSWORD)).unwrap();
     assert_eq!(reopened.address, restored.address);
 }
+
+#[test]
+fn a_keystore_is_written_only_under_a_password_of_at_least_twelve_characters() {
+    // A keystore opened with a short password (a file from another wallet) is read, never written
+    // again: not exported and not moved to a stronger preset.
+    let mnemonic = Mnemonic::parse(PHRASE.trim()).unwrap();
+    let payload = Payload::bip39_entropy(mnemonic.entropy()).unwrap();
+    let short = "short pass";
+    let weak = keystore::armor(&keystore::encrypt(&payload, short, Preset::Web.params()).unwrap());
+    assert_eq!(
+        export(&weak, secret(short)).unwrap_err().code(),
+        "InvalidPassword"
+    );
+    assert_eq!(
+        restore(&profile(), &weak, secret(short))
+            .unwrap_err()
+            .code(),
+        "InvalidPassword"
+    );
+    // At the desktop preset nothing moves, so restore only reads.
+    let strong =
+        keystore::armor(&keystore::encrypt(&payload, short, Preset::Desktop.params()).unwrap());
+    assert!(!restore(&profile(), &strong, secret(short)).unwrap().moved);
+}

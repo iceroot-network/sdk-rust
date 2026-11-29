@@ -163,6 +163,23 @@ impl Iceroot {
         }
     }
 
+    /// Whether the webview still shows `page` and no lock has run since the command started.
+    pub(crate) fn is_current(&self, page: &Page) -> bool {
+        self.with(&page.label, |handles| {
+            handles.page == page.number && handles.lock == page.lock
+        })
+    }
+
+    /// Whether the signed transaction `signed` is still held by `page` (no lock has run since the
+    /// command started).
+    pub(crate) fn signed_is_current(&self, page: &Page, signed: u64) -> bool {
+        self.with(&page.label, |handles| {
+            handles.page == page.number
+                && handles.lock == page.lock
+                && handles.signed.contains_key(&signed)
+        })
+    }
+
     /// Runs `insert` with the handles of `page` if the webview still shows it, and returns a new
     /// number for the value; otherwise the value is dropped (a key is wiped) and the refusal is
     /// `gone`.
@@ -514,6 +531,22 @@ mod tests {
         state.clear("main");
         assert!(state.with_proof_key("main", id, |_| Ok(())).is_err());
         assert_ne!(state.page("main", "main").number, fresh.number);
+    }
+
+    #[test]
+    fn a_command_that_began_before_a_lock_is_no_longer_current_after_it() {
+        let state = Iceroot::default();
+        let before = state.page("main", "main");
+        assert!(state.is_current(&before));
+        state.lock_wallets("main");
+        assert!(!state.is_current(&before));
+        assert!(state.is_current(&state.page("main", "main")));
+        // A new page of the webview ends the old one too.
+        let page = state.page("main", "main");
+        state.clear("main");
+        assert!(!state.is_current(&page));
+        // A signed transaction that is not held is never current.
+        assert!(!state.signed_is_current(&state.page("main", "main"), 99));
     }
 
     #[test]

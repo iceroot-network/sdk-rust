@@ -602,8 +602,16 @@ pub(crate) async fn wallet_reveal<R: Runtime>(
     index: u32,
     address: String,
 ) -> Result<SecretText> {
+    let page = page_of(&state, &webview);
     let profile = resolve(&state, &webview, &profile)?;
-    blocking(move || wallet::reveal(&profile, &keystore, password, index, &address)).await
+    let words =
+        blocking(move || wallet::reveal(&profile, &keystore, password, index, &address)).await?;
+    // A lock that ran while the keystore was opening leaves no words to hand over: they are
+    // dropped (and wiped) here.
+    if !state.is_current(&page) {
+        return Err(Error::key_released());
+    }
+    Ok(words)
 }
 
 /// The keystore (text) for another wallet to open, at the web preset.

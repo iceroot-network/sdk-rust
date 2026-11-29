@@ -283,6 +283,11 @@ pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<
     // The relay is asked who it is once more before it gets a transaction: the signed bytes stay
     // held when it answers as another chain.
     link.recheck().await?;
+    // A lock that ran while the relay answered released the signed transaction: nothing is sent
+    // after it. Checked again here, right before the dispatch.
+    if !state.signed_is_current(page, signed) {
+        return Err(Error::key_released());
+    }
     let broadcast = link.submit(&bytes, &id).await?;
     state.release_signed(&page.label, signed);
     Ok(SubmitInfo { id, broadcast })

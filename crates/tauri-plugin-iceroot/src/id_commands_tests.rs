@@ -527,8 +527,9 @@ fn live_a_valid_transfer_is_accepted_on_a_development_network() {
         &held.address,
     ))
     .unwrap();
-    let outputs =
-        json!([{"address": recipient.address, "amount": "1000000000000000000"}]).to_string();
+    // The amount is typed as ROOT and parsed by the SDK, as the screen does.
+    let amount = id::amount_parse("1").unwrap().base_units;
+    let outputs = json!([{"address": recipient.address, "amount": amount}]).to_string();
     let draft = run(id::draft_transfer(
         &state,
         &page,

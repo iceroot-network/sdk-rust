@@ -51,6 +51,8 @@ struct Relay {
     refusal: Arc<Mutex<Option<String>>>,
     /// What `/network/configuration` answers.
     configuration: Arc<Mutex<String>>,
+    /// A route that waits this many milliseconds before it answers.
+    slow: Arc<Mutex<Option<(String, u64)>>>,
 }
 
 impl Relay {
@@ -64,13 +66,15 @@ impl Relay {
         let nonces = Arc::new(Mutex::new((4, 6)));
         let refusal = Arc::new(Mutex::new(None));
         let configuration = Arc::new(Mutex::new(CONFIGURATION.to_owned()));
-        let (s, v, a, n, r, c) = (
+        let slow = Arc::new(Mutex::new(None));
+        let (s, v, a, n, r, c, w) = (
             stop.clone(),
             seen.clone(),
             accept.clone(),
             nonces.clone(),
             refusal.clone(),
             configuration.clone(),
+            slow.clone(),
         );
         std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
@@ -114,6 +118,15 @@ impl Relay {
                     .trim_start_matches("/api")
                     .to_owned();
                 v.lock().unwrap().push(path.clone());
+                let wait = w
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .filter(|(route, _)| *route == path)
+                    .map(|(_, ms)| ms);
+                if let Some(ms) = wait {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let (status, reply) = match path.as_str() {
                     "/network/list" => (
@@ -201,6 +214,7 @@ impl Relay {
             nonces,
             refusal,
             configuration,
+            slow,
         }
     }
 
@@ -920,4 +934,82 @@ fn a_relay_that_answers_as_another_chain_after_the_signing_is_not_handed_the_tra
     // The signed transaction is kept: when the relay is itself again it goes.
     *relay.configuration.lock().unwrap() = CONFIGURATION.to_owned();
     assert!(run(id::submit(&state, &page, signed.signed)).is_ok());
+}
+
+/// Runs `work` on this thread while another thread locks the webview `label` after `after`.
+fn lock_after<T>(state: &Iceroot, label: &str, after: Duration, work: impl FnOnce() -> T) -> T {
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(after);
+            state.lock_wallets(label);
+        });
+        work()
+    })
+}
+
+#[test]
+fn a_lock_while_the_relay_is_asked_to_confirm_stops_the_send_before_any_submit() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    // The relay is slow to answer who it is: the lock arrives while the page waits for that.
+    *relay.slow.lock().unwrap() = Some(("/network/configuration".to_owned(), 700));
+    let started = std::time::Instant::now();
+    let refused = lock_after(&state, "main", Duration::from_millis(150), || {
+        run(id::submit(&state, &page, signed.signed)).unwrap_err()
+    });
+    assert_eq!(refused.code(), "KeyReleased");
+    // The page was not held until the slow answer came.
+    assert!(started.elapsed() < Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/transaction/submit"),
+        "no submit may be made after the lock"
+    );
+    // The signed transaction is gone too.
+    assert!(!state.signed_is_current(&page, signed.signed));
+}
+
+#[test]
+fn a_lock_while_the_submit_waits_stops_the_wait_and_the_answer_is_not_trusted() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    *relay.slow.lock().unwrap() = Some(("/transaction/submit".to_owned(), 700));
+    let started = std::time::Instant::now();
+    let refused = lock_after(&state, "main", Duration::from_millis(250), || {
+        run(id::submit(&state, &page, signed.signed)).unwrap_err()
+    });
+    // The page is told the wallet was locked and that the node may have the transaction: never a
+    // success, and it does not wait for the slow relay.
+    assert_eq!(refused.code(), "KeyReleased");
+    assert!(started.elapsed() < Duration::from_millis(600));
+    assert!(!state.signed_is_current(&page, signed.signed));
+}
+
+#[test]
+fn a_secret_answer_is_handed_over_only_while_no_lock_has_run_since_the_command_began() {
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    // Nothing locked: handed over.
+    assert_eq!(state.deliver(&page, 7_u8).unwrap(), 7);
+    // A lock between the work and the answer (the reveal's last step): refused, value dropped.
+    let during = state.page("main", "main");
+    state.lock_wallets("main");
+    assert_eq!(
+        state.deliver(&during, 7_u8).unwrap_err().code(),
+        "KeyReleased"
+    );
+    // A command that begins after the lock is current again.
+    let after = state.page("main", "main");
+    assert_eq!(state.deliver(&after, 7_u8).unwrap(), 7);
 }

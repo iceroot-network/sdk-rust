@@ -282,13 +282,27 @@ pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<
     let link = state.link(&page.label, link)?;
     // The relay is asked who it is once more before it gets a transaction: the signed bytes stay
     // held when it answers as another chain.
-    link.recheck().await?;
-    // A lock that ran while the relay answered released the signed transaction: nothing is sent
-    // after it. Checked again here, right before the dispatch.
-    if !state.signed_is_current(page, signed) {
-        return Err(Error::key_released());
-    }
-    let broadcast = link.submit(&bytes, &id).await?;
+    // The send holds a switch that a lock turns on, so a lock that runs while the relay is asked, or
+    // while a request waits or is retried, stops it: nothing is sent after the lock. The switch is
+    // registered together with the check that the signed transaction is still held.
+    let cancel = state.begin_send(page, signed)?;
+    let sent = cancel
+        .run(async {
+            link.recheck().await?;
+            link.submit(&bytes, &id).await
+        })
+        .await;
+    state.end_send(&page.label, signed);
+    let broadcast = match sent {
+        Some(result) => result?,
+        None => {
+            return Err(Error::coded(
+                "KeyReleased",
+                "the wallet was locked while the transaction was being sent: it may have reached the node, so check the activity before sending again",
+            ));
+        }
+    };
+    // A lock that ran after the reply but before this point has released the transaction already.
     state.release_signed(&page.label, signed);
     Ok(SubmitInfo { id, broadcast })
 }

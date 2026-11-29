@@ -79,7 +79,11 @@ fn invalid_password(message: &'static str) -> Error {
 
 /// The password as text, refused unless it is a password this wallet accepts for a new keystore.
 fn new_password(password: &Secret) -> Result<&str> {
-    let text = password.text("the password")?;
+    password_rule(password.text("the password")?)
+}
+
+/// The password rule on a text: 12 characters at least, and within the keystore's byte cap.
+fn password_rule(text: &str) -> Result<&str> {
     if text.chars().count() < MIN_PASSWORD_CHARS {
         return Err(invalid_password("a password has at least 12 characters"));
     }
@@ -281,8 +285,11 @@ pub(crate) fn restore(profile: &Profile, text: &str, password: Secret) -> Result
             moved: false,
         });
     }
-    // The moved keystore is written under the same rule as a new one.
-    new_password(&password)?;
+    // The moved keystore is written under the same rule as a new one. The rule runs on the copy kept
+    // before `from_keystore` overwrote the password, never on the overwritten bytes.
+    password_rule(
+        std::str::from_utf8(&held).map_err(|_| Error::argument("the password is not UTF-8"))?,
+    )?;
     let mut copy = held.clone();
     let moved = iceroot_sdk_bindings::keystore::keystore_reencrypt_with_bounds(
         &bytes,

@@ -16,8 +16,10 @@
 //! until it next holds one.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
 
 use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::id::build::{Draft, Signed};
@@ -60,6 +62,59 @@ pub(crate) struct HeldSigned {
     pub(crate) link: u64,
 }
 
+/// The switch that stops a send that is waiting on the relay. A lock (or a page that goes away) turns
+/// it on; a request that has not been written yet, and every retry of one, is then never made.
+#[derive(Default)]
+pub(crate) struct Cancel {
+    stopped: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Cancel {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Runs `work` until it ends or the switch is turned on; `None` when it was stopped (the work
+    /// is dropped at its next await point, so what it had not yet sent is never sent).
+    pub(crate) async fn run<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let mut work = std::pin::pin!(work);
+        std::future::poll_fn(|cx| {
+            if self.stopped.load(Ordering::SeqCst) {
+                return Poll::Ready(None);
+            }
+            *self.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(cx.waker().clone());
+            // A lock that ran between the two looks at the switch.
+            if self.stopped.load(Ordering::SeqCst) {
+                return Poll::Ready(None);
+            }
+            work.as_mut().poll(cx).map(Some)
+        })
+        .await
+    }
+}
+
+/// The switches of the sends in flight for one page. Dropping them (a lock, a reload, a closed
+/// window) turns each one on.
+#[derive(Default)]
+pub(crate) struct Sending(HashMap<u64, Arc<Cancel>>);
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        for cancel in self.0.values() {
+            cancel.stop();
+        }
+    }
+}
+
 /// The page a command was called from: the webview's label and the number of the page it showed
 /// when the command started. Values are held only for the page that is still there.
 #[derive(Debug, Clone)]
@@ -87,6 +142,8 @@ pub(crate) struct Handles {
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
     pub(crate) signed: HashMap<u64, HeldSigned>,
+    /// The sends that wait on a relay, by the signed transaction they carry.
+    sending: Sending,
 }
 
 /// The plugin's state: the handles of every webview.
@@ -180,6 +237,41 @@ impl Iceroot {
         })
     }
 
+    /// Hands `value` to the command's caller only if no lock has run since the command started and
+    /// the page is still shown; otherwise it is dropped (and wiped) and the refusal is `KeyReleased`.
+    /// A secret answer goes through here as its last step.
+    pub(crate) fn deliver<T>(&self, page: &Page, value: T) -> Result<T> {
+        if self.is_current(page) {
+            Ok(value)
+        } else {
+            drop(value);
+            Err(Error::key_released())
+        }
+    }
+
+    /// Registers a send of the signed transaction `signed` and returns its switch, only if `page`
+    /// is current and still holds it. Registering and the check are one step under the state's
+    /// lock, so a lock either comes first (nothing is registered) or finds the send and stops it.
+    pub(crate) fn begin_send(&self, page: &Page, signed: u64) -> Result<Arc<Cancel>> {
+        self.with(&page.label, |handles| {
+            if handles.page != page.number
+                || handles.lock != page.lock
+                || !handles.signed.contains_key(&signed)
+            {
+                return Err(Error::key_released());
+            }
+            let cancel = Arc::new(Cancel::default());
+            handles.sending.0.insert(signed, cancel.clone());
+            Ok(cancel)
+        })
+    }
+
+    /// Forgets the switch of a send that ended.
+    pub(crate) fn end_send(&self, label: &str, signed: u64) {
+        let removed = self.with(label, |handles| handles.sending.0.remove(&signed));
+        drop(removed);
+    }
+
     /// Runs `insert` with the handles of `page` if the webview still shows it, and returns a new
     /// number for the value; otherwise the value is dropped (a key is wiped) and the refusal is
     /// `gone`.
@@ -215,17 +307,19 @@ impl Iceroot {
     /// a command that is still working makes afterwards is dropped too. Links stay: they hold no
     /// secret. Returns the new generation.
     pub(crate) fn lock_wallets(&self, label: &str) -> u64 {
-        let (keys, drafts, signed, lock) = self.with(label, |handles| {
+        let (keys, drafts, signed, sending, lock) = self.with(label, |handles| {
             handles.lock = handles.lock.saturating_add(1);
             drop(std::mem::take(&mut handles.phrases));
             (
                 std::mem::take(&mut handles.id_keys),
                 std::mem::take(&mut handles.drafts),
                 std::mem::take(&mut handles.signed),
+                std::mem::take(&mut handles.sending),
                 handles.lock,
             )
         });
-        drop((keys, drafts, signed));
+        // Dropping the switches stops every send that waits on a relay.
+        drop((keys, drafts, signed, sending));
         lock
     }
 
@@ -244,6 +338,7 @@ impl Iceroot {
                         std::mem::take(&mut handles.id_keys),
                         std::mem::take(&mut handles.drafts),
                         std::mem::take(&mut handles.signed),
+                        std::mem::take(&mut handles.sending),
                     )
                 })
                 .collect()

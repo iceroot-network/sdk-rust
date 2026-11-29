@@ -607,11 +607,8 @@ pub(crate) async fn wallet_reveal<R: Runtime>(
     let words =
         blocking(move || wallet::reveal(&profile, &keystore, password, index, &address)).await?;
     // A lock that ran while the keystore was opening leaves no words to hand over: they are
-    // dropped (and wiped) here.
-    if !state.is_current(&page) {
-        return Err(Error::key_released());
-    }
-    Ok(words)
+    // dropped (and wiped) here, as the last step before the answer is written.
+    state.deliver(&page, words)
 }
 
 /// The keystore (text) for another wallet to open, at the web preset.

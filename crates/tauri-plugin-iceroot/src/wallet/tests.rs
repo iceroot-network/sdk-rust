@@ -32,9 +32,13 @@ fn header_of(text: &str) -> Params {
 
 /// A keystore of the fixture phrase at `params`, written by the keystore crate directly.
 fn keystore_at(params: Params) -> String {
+    keystore_at_under(params, PASSWORD)
+}
+
+fn keystore_at_under(params: Params, password: &str) -> String {
     let mnemonic = Mnemonic::parse(PHRASE.trim()).unwrap();
     let payload = Payload::bip39_entropy(mnemonic.entropy()).unwrap();
-    keystore::armor(&keystore::encrypt(&payload, PASSWORD, params).unwrap())
+    keystore::armor(&keystore::encrypt(&payload, password, params).unwrap())
 }
 
 #[test]
@@ -290,4 +294,19 @@ fn the_mobile_build_moves_a_web_keystore_up_never_down_and_exports_at_the_web_pr
     )
     .unwrap();
     assert_eq!(&*words.0, PHRASE.trim());
+}
+
+#[test]
+fn a_short_multibyte_password_is_refused_on_the_move_path_and_the_keystore_is_not_moved() {
+    // Six characters of two bytes each: 12 bytes, fewer than 12 characters. It opens the weak
+    // keystore, but cannot protect a moved one (the rule runs on the password as typed, not on the
+    // bytes the open overwrote).
+    let short = "éééééé";
+    let web = keystore_at_under(Preset::Web.params(), short);
+    let refused = restore(&profile(), &web, secret(short)).unwrap_err();
+    assert_eq!(refused.code(), "InvalidPassword");
+    // A keystore already at this build's preset is kept, whatever the password length.
+    let kept = keystore_at_under(WRITTEN.params(), short);
+    let again = restore(&profile(), &kept, secret(short)).unwrap();
+    assert!(!again.moved);
 }

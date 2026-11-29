@@ -79,7 +79,7 @@ An application for a phone turns on the cargo feature `mobile` (off by default; 
 
 ### Locking from native code
 
-`iceroot::lock_all(&app)` (a function, not a command, so no page can call it) runs the same lock as `wallet_lock` for every webview: keys, drafts, signed transactions and held phrases are wiped before it returns, and a send or a reveal that was still working is refused after it. A phone's own lifecycle code (the app going to the background) calls it from Kotlin through the app's JNI, because a suspended webview cannot be counted on to run script.
+`tauri_plugin_iceroot::lock_all(&app)` (a function, not a command, so no page can call it) runs the same lock as `wallet_lock` for every webview: keys, drafts, signed transactions and held phrases are wiped before it returns, and a send or a reveal that was still working is refused after it. A phone's own lifecycle code (the app going to the background) calls it from Kotlin through the app's JNI, because a suspended webview cannot be counted on to run script.
 
 `init_with_source` registers a `ProfileSource`: the commands that take a profile (`id_link_open`, `wallet_unlock`, `wallet_seal_*`, `wallet_reveal`, `wallet_restore`) then take the id of a profile the application saved, and the relay, the indexer and the chain pin are the application's, never the page's. A transfer is built only on a pinned chain; the preview names that chain and is read back from the unsigned bytes; the relay is asked who it is again before a submission, and its token must be ROOT with 18 decimals. The plugin's HTTP client takes no proxy.
 

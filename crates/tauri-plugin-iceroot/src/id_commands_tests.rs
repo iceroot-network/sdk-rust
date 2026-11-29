@@ -767,3 +767,63 @@ fn a_lock_drops_the_draft_and_the_signed_transaction_and_nothing_can_be_signed_o
     assert_eq!(refused.code(), "KeyReleased");
     drop(old_page);
 }
+
+struct Saved(Vec<(&'static str, String)>);
+
+impl crate::ProfileSource for Saved {
+    fn profile(&self, _dir: Option<&std::path::Path>, id: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(name, _)| *name == id)
+            .map(|(_, json)| json.clone())
+    }
+}
+
+#[test]
+fn with_a_profile_source_a_command_names_a_saved_profile_and_never_sends_a_relay_or_a_pin() {
+    let relay = Relay::start();
+    let saved = iceroot_sdk_bindings::profile::to_json(&relay.profile());
+    let state = Iceroot::new(Some(Box::new(Saved(vec![("saved", saved.clone())]))));
+    // The saved id resolves to the saved profile (its relay and pin).
+    let profile = state.resolve(None, "saved").unwrap();
+    assert_eq!(profile.endpoints().relays, vec![relay.url.clone()]);
+    // A profile the page writes out, its own relay and pin in it, is not an id the app saved.
+    for forged in [saved.as_str(), "other", ""] {
+        assert_eq!(
+            state.resolve(None, forged).unwrap_err().code(),
+            "InvalidProfile"
+        );
+    }
+    // Without a source the same text is the profile's JSON, as before.
+    assert!(Iceroot::default().resolve(None, &saved).is_ok());
+}
+
+#[test]
+fn a_relay_that_answers_as_another_chain_after_the_signing_is_not_handed_the_transaction() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    // The relay now says it is another chain.
+    let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    configuration["chain_id"] = json!(1);
+    *relay.configuration.lock().unwrap() = configuration.to_string();
+    let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert!(
+        matches!(refused.code(), "WrongChain" | "ChainMismatch"),
+        "{}",
+        refused.code()
+    );
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/transaction/submit")
+    );
+    // The signed transaction is kept: when the relay is itself again it goes.
+    *relay.configuration.lock().unwrap() = CONFIGURATION.to_owned();
+    assert!(run(id::submit(&state, &page, signed.signed)).is_ok());
+}

@@ -264,6 +264,40 @@ impl Link {
         Ok(FeeScheduleHandle::from_next_block_fees(&text)?)
     }
 
+    /// Reads the relay's configuration again and holds it to the chain this link was opened for
+    /// (chain id, genesis hash, prefix, network name, epoch, token) and to the profile's pin, so
+    /// that a relay that now answers as another chain, or as another token, is never handed a
+    /// transaction. `WrongChain` or `WrongToken`; nothing is sent.
+    pub(crate) async fn recheck(&self) -> Result<()> {
+        let call = self.checked.api().configuration();
+        let configuration = self
+            .client
+            .exchange_v2(&self.checked, call.request(), |response| {
+                call.decode(response)
+            })
+            .await
+            .map_err(answer)?;
+        if configuration.token.symbol != ROOT_TOKEN.symbol
+            || configuration.token.decimals != u32::from(ROOT_TOKEN.decimals)
+        {
+            return Err(Error::coded(
+                "WrongToken",
+                "the relay's token is not ROOT with 18 decimals: nothing was sent",
+            ));
+        }
+        relay::check_configuration(self.chain.chain(), &configuration)
+            .map_err(BindingError::from)?;
+        if let Some((id, genesis)) = self.pin
+            && (configuration.chain_id != id || configuration.genesis_hash.as_bytes() != &genesis)
+        {
+            return Err(Error::coded(
+                "WrongChain",
+                "the relay is not on the chain the profile pins: nothing was sent",
+            ));
+        }
+        Ok(())
+    }
+
     /// Sends one signed transaction to the relay. `Ok` means the node admitted it to its pool;
     /// the second member says whether it was passed on to peers. Any other outcome is an error
     /// and the transaction counts as not sent.

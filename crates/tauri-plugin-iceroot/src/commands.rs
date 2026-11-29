@@ -34,6 +34,14 @@ fn profile(json: &str) -> Result<Profile> {
     Ok(profiles::from_json(json)?)
 }
 
+/// The profile `named` stands for: its JSON, or (with a [`crate::ProfileSource`]) the id of a
+/// profile the application saved.
+fn resolve<R: Runtime>(state: &Iceroot, webview: &Webview<R>, named: &str) -> Result<Profile> {
+    use tauri::Manager;
+    let dir = webview.path().app_data_dir().ok();
+    state.resolve(dir.as_deref(), named)
+}
+
 /// The page `webview` shows now, recorded with the window it is in.
 fn page_of<R: Runtime>(state: &Iceroot, webview: &Webview<R>) -> Page {
     state.page(webview.label(), webview.window().label())
@@ -235,7 +243,7 @@ pub(crate) async fn id_key_from_phrase<R: Runtime>(
     index: u32,
 ) -> Result<KeyInfo> {
     let page = page_of(&state, &webview);
-    let profile = self::profile(&profile)?;
+    let profile = resolve(&state, &webview, &profile)?;
     id::key_from_phrase(&state, &page, &profile, phrase, account, index)
 }
 
@@ -256,7 +264,7 @@ pub(crate) async fn id_key_unlock<R: Runtime>(
     max_memory_kib: Option<u32>,
 ) -> Result<KeyInfo> {
     let page = page_of(&state, &webview);
-    let profile = self::profile(&profile)?;
+    let profile = resolve(&state, &webview, &profile)?;
     let stored = from_hex(&keystore, "the keystore")?;
     let for_key = profile.clone();
     let key = blocking(move || {
@@ -322,7 +330,7 @@ pub(crate) async fn id_link_open<R: Runtime>(
     profile: String,
 ) -> Result<LinkInfo> {
     let page = page_of(&state, &webview);
-    let profile = self::profile(&profile)?;
+    let profile = resolve(&state, &webview, &profile)?;
     id::link_open(&state, &page, &profile).await
 }
 

@@ -49,6 +49,15 @@ mod link;
 mod seams;
 mod state;
 
+/// Where an application keeps the profiles its wallets are saved under. Registered with
+/// [`init_with_source`], it makes every command that takes a profile take a profile id instead:
+/// the relay, the indexer and the chain pin are what the application saved, never what the page
+/// says. `data_dir` is the application's data directory.
+pub trait ProfileSource: Send + Sync + 'static {
+    /// The profile (JSON, as `profile_capabilities` takes it) saved under `id`, or none.
+    fn profile(&self, data_dir: Option<&std::path::Path>, id: &str) -> Option<String>;
+}
+
 pub use crate::codec::Secret;
 pub use crate::error::{Error, Result};
 pub use crate::state::Iceroot;
@@ -100,8 +109,19 @@ macro_rules! handler {
     };
 }
 
-/// The plugin, named `iceroot`: register it with `tauri::Builder::plugin`.
+/// The plugin, named `iceroot`: register it with `tauri::Builder::plugin`. Commands that take a
+/// profile take its JSON.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    plugin(None)
+}
+
+/// The plugin with a [`ProfileSource`]: commands that take a profile take a profile id the source
+/// resolves.
+pub fn init_with_source<R: Runtime>(source: impl ProfileSource) -> TauriPlugin<R> {
+    plugin(Some(Box::new(source)))
+}
+
+fn plugin<R: Runtime>(source: Option<Box<dyn ProfileSource>>) -> TauriPlugin<R> {
     let builder = Builder::new("iceroot");
     #[cfg(not(feature = "test-seams"))]
     let builder = builder.invoke_handler(handler!());
@@ -117,8 +137,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         seams::seam_keystore_check_params_with_bounds,
     ));
     builder
-        .setup(|app, _api| {
-            app.manage(Iceroot::default());
+        .setup(move |app, _api| {
+            app.manage(Iceroot::new(source));
             Ok(())
         })
         // A page that starts loading in a webview drops everything the previous page held there.

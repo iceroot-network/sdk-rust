@@ -280,6 +280,9 @@ pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<
             .ok_or_else(Error::key_released)
     })?;
     let link = state.link(&page.label, link)?;
+    // The relay is asked who it is once more before it gets a transaction: the signed bytes stay
+    // held when it answers as another chain.
+    link.recheck().await?;
     let broadcast = link.submit(&bytes, &id).await?;
     state.release_signed(&page.label, signed);
     Ok(SubmitInfo { id, broadcast })

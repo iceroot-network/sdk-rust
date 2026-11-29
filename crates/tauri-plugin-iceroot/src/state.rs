@@ -82,9 +82,38 @@ pub(crate) struct Handles {
 pub struct Iceroot {
     next: AtomicU64,
     webviews: Mutex<HashMap<String, Handles>>,
+    /// Where the application's profiles come from, when it registered a source: the profile of a
+    /// command is then named by id, and its relays, indexer and pin are the application's saved
+    /// values, never ones the page sends.
+    source: Option<Box<dyn crate::ProfileSource>>,
 }
 
 impl Iceroot {
+    /// State whose commands resolve a profile id with `source`, when there is one.
+    pub fn new(source: Option<Box<dyn crate::ProfileSource>>) -> Iceroot {
+        Iceroot {
+            source,
+            ..Iceroot::default()
+        }
+    }
+
+    /// The profile a command names. Without a registered source `named` is the profile's JSON;
+    /// with one it is a profile id the source resolves (an unknown id is refused), so the page
+    /// cannot point the plugin at a relay or a pin of its own.
+    pub(crate) fn resolve(
+        &self,
+        data_dir: Option<&std::path::Path>,
+        named: &str,
+    ) -> Result<iceroot_sdk::Profile> {
+        let json = match &self.source {
+            None => named.to_owned(),
+            Some(source) => source.profile(data_dir, named).ok_or_else(|| {
+                Error::coded("InvalidProfile", "the profile is not one this wallet saved")
+            })?,
+        };
+        Ok(iceroot_sdk_bindings::profile::from_json(&json)?)
+    }
+
     /// A new number for a handle, never used before in this process.
     pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed).saturating_add(1)

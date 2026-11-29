@@ -146,6 +146,10 @@ impl HttpClient {
             // A redirect would take the request, its headers and its body to a host the relay
             // list does not name; `fetch` skips a relay that answers with one.
             .redirect(reqwest::redirect::Policy::none())
+            // The relays are the ones the profile names, and a request goes to them directly: a
+            // proxy named by the environment (`HTTP_PROXY`, `ALL_PROXY`) or the system would see
+            // every request and answer, and could stand in for the relay.
+            .no_proxy()
             // Answers are read as sent, so their size limit holds for what is held in memory,
             // even where another dependency turns reqwest's decompression features on.
             .no_gzip()

@@ -178,6 +178,14 @@ pub(crate) async fn draft_transfer(
     memo: Option<&str>,
 ) -> Result<DraftInfo> {
     let link = state.link(&page.label, link_number)?;
+    // A transaction is built only on the chain the holder pinned: the preview names that chain, not
+    // the one the relay says it is.
+    if link.pin.is_none() {
+        return Err(Error::coded(
+            "ChainNotPinned",
+            "the network's chain is not pinned: connect to it and confirm its chain first",
+        ));
+    }
     let sender = state.with_id_key(&page.label, key, |key| Ok(key.address(link.hrp)?))?;
     let nonce = link.next_nonce(&sender).await?;
     let fees = link.next_block_fees().await?;
@@ -187,7 +195,7 @@ pub(crate) async fn draft_transfer(
     };
     let builder = Builder::new(&link.chain, &fees, &sender, &nonce.to_string(), &options)?;
     let draft = builder.transfer(outputs)?;
-    let preview = preview_of(&draft, &link)?;
+    let preview = state.with_id_key(&page.label, key, |held| preview_of(&draft, &link, held))?;
     let text = preview.to_string();
     let number = state.add_draft(
         page,
@@ -205,12 +213,22 @@ pub(crate) async fn draft_transfer(
     })
 }
 
-fn preview_of(draft: &iceroot_sdk_bindings::id::build::Draft, link: &Link) -> Result<Value> {
-    let text = draft.preview(link.hrp.as_str())?;
+fn preview_of(
+    draft: &iceroot_sdk_bindings::id::build::Draft,
+    link: &Link,
+    key: &IdKey,
+) -> Result<Value> {
+    let text = draft.preview_for(link.hrp.as_str(), Some(key))?;
     let mut preview: Map<String, Value> = serde_json::from_str(&text)
         .map_err(|_| Error::coded("BadResponse", "the preview could not be read"))?;
+    // The chain the preview names is the profile's pin (checked against the relay when the link
+    // opened), never a value the relay or the page gave for this draft.
+    let (chain_id, genesis) = link
+        .pin
+        .ok_or_else(|| Error::coded("ChainNotPinned", "the network's chain is not pinned"))?;
     preview.insert("network".to_owned(), json!(link.network));
-    preview.insert("chainId".to_owned(), json!(link.chain_id));
+    preview.insert("chainId".to_owned(), json!(chain_id.to_string()));
+    preview.insert("genesisHash".to_owned(), json!(hex_encode(&genesis)));
     Ok(Value::Object(preview))
 }
 

@@ -59,6 +59,13 @@ fn role_from_text(text: &str) -> Result<KeyRole> {
     }
 }
 
+fn refused_preview() -> BindingError {
+    BindingError::new(
+        "PreviewMismatch",
+        "the transaction could not be read back from its bytes: it was not signed",
+    )
+}
+
 /// A key with its proof of possession, as `{ publicKey, proof }`.
 fn proven_json(proven: &ProvenKey) -> String {
     json!({
@@ -534,10 +541,56 @@ impl Draft {
     /// preview and the transaction signed from the same draft agree on every member they share
     /// (`id`, `kind`, `sender`, `nonce`, `fee`, `memo`, `operation`).
     pub fn preview(&self, hrp: &str) -> Result<String> {
+        self.preview_for(hrp, None)
+    }
+
+    /// [`Draft::preview`] with the key that will sign. The first transaction of an account
+    /// (nonce 1) carries the account's key in its witness entry, and the decoder holds the key to
+    /// the sender's address, so only with `key` can the bytes be read back; without it, a
+    /// first transaction is previewed from the builder's own fields.
+    pub fn preview_for(&self, hrp: &str, key: Option<&IdKey>) -> Result<String> {
         let hrp = super::parse_hrp(hrp)?;
-        let unsigned = self.inner.unsigned();
+        let first = self.inner.unsigned().nonce == 1;
+        if first && key.is_none() {
+            return Ok(self.preview_unread(hrp));
+        }
+        // What the holder reads is what Heartwood's decoder reads back from the canonical unsigned
+        // bytes, never the builder's own struct: the bytes are written out, put together with
+        // placeholder witnesses (zeros, never a signature) and decoded again, and the decoded
+        // transaction must carry the id and the unsigned bytes of this draft.
+        let bytes = self.unsigned_bytes()?;
+        let witnesses: Vec<Witness> = self
+            .inner
+            .members()
+            .iter()
+            .map(|member| {
+                let carried = self.inner.unsigned().nonce == 1 && *member == 0;
+                Ok(Witness {
+                    scheme: SchemeId::MlDsa65,
+                    member: *member,
+                    public_key: if carried {
+                        Some(key.ok_or_else(refused_preview)?.key()?.public_key().clone())
+                    } else {
+                        None
+                    },
+                    signature: AnySignature::from_bytes(
+                        SchemeId::MlDsa65,
+                        &[0u8; mldsa::SIGNATURE_LEN],
+                    )
+                    .map_err(|_| refused_preview())?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let decoded = self
+            .inner
+            .attach(&witnesses)
+            .map_err(|_| refused_preview())?;
+        if decoded.id_hex() != self.id() || decoded.inner().unsigned_bytes() != bytes.as_slice() {
+            return Err(refused_preview());
+        }
+        let unsigned = decoded.inner().unsigned();
         Ok(json!({
-            "id": hex_encode(&self.inner.id().0),
+            "id": decoded.id_hex(),
             "kind": kind_text(unsigned.operation.kind()),
             "sender": IdAddress::from_bytes(unsigned.sender).to_text(hrp),
             "nonce": unsigned.nonce.to_string(),
@@ -547,6 +600,23 @@ impl Draft {
             "operation": operation_json(&unsigned.operation, hrp),
         })
         .to_string())
+    }
+
+    /// The preview as the builder's own fields give it (a first transaction with no key to read
+    /// it back with).
+    fn preview_unread(&self, hrp: Hrp) -> String {
+        let unsigned = self.inner.unsigned();
+        json!({
+            "id": hex_encode(&self.inner.id().0),
+            "kind": kind_text(unsigned.operation.kind()),
+            "sender": IdAddress::from_bytes(unsigned.sender).to_text(hrp),
+            "nonce": unsigned.nonce.to_string(),
+            "fee": unsigned.fee.to_string(),
+            "feeFloor": self.inner.fee_floor().base_units().to_string(),
+            "memo": unsigned.memo.as_str(),
+            "operation": operation_json(&unsigned.operation, hrp),
+        })
+        .to_string()
     }
 
     /// The address prefix the draft's addresses are written with.

@@ -16,6 +16,9 @@ use iceroot_sdk_core::amount::{Amount, AssetId, FormatOptions};
 
 use crate::error::Error;
 
+/// The symbol of ROOT.
+pub const ROOT_SYMBOL: &str = "ROOT";
+
 /// The decimals of ROOT.
 pub const ROOT_DECIMALS: u8 = 18;
 

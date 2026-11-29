@@ -60,6 +60,21 @@ Each command reads the arguments and writes the answers of the WebAssembly modul
 
 `keystore_decrypt` is the one command that hands a recovery phrase back to the page, so `iceroot:default` leaves it out: an application grants `iceroot:allow-keystore-decrypt` only for a backup screen that shows the phrase.
 
+## Wallet commands, the native lock and saved profiles
+
+An application that keeps wallets grants the `wallet_*` commands instead of the raw phrase and keystore ones, so the rules of a keystore are decided here and not by its page:
+
+| Group | Commands |
+|---|---|
+| New phrases | `wallet_phrase_new` (made and held here, answered with a number), `wallet_phrase_words` (its words, once), `wallet_phrase_discard` |
+| Sealing | `wallet_seal_new` (a held phrase, by its number) and `wallet_seal_typed` (an import) write a keystore at the desktop preset, open it again to the phrase's own address and only then return its text. A password has at least 12 characters |
+| Opening | `wallet_unlock` opens the key at an index only if it gives the saved address; `wallet_reveal` returns the words behind the password and the address; `wallet_restore` moves a keystore to the desktop preset when it is weaker (never to less memory) and reopens it before returning it; `wallet_export` writes the web preset for another wallet |
+| Lock | `wallet_lock` wipes every key, draft, signed transaction and held phrase of the webview before it answers, and what a command that was still running makes afterwards is dropped |
+
+Only keystores written with one of the three presets (desktop, mobile, web) and holding a phrase's entropy are opened, under a 256 MiB ceiling, before any key derivation.
+
+`init_with_source` registers a `ProfileSource`: the commands that take a profile (`id_link_open`, `wallet_unlock`, `wallet_seal_*`, `wallet_reveal`, `wallet_restore`) then take the id of a profile the application saved, and the relay, the indexer and the chain pin are the application's, never the page's. A transfer is built only on a pinned chain; the preview names that chain and is read back from the unsigned bytes; the relay is asked who it is again before a submission, and its token must be ROOT with 18 decimals. The plugin's HTTP client takes no proxy.
+
 ## What the plugin does not protect
 
 - **The page itself.** Code running in the application's page can ask the plugin to sign an ownership proof with the Solar keys that page opened. The plugin keeps keys out of the page's memory and out of other webviews, not out of reach of a compromised page; the application's content security policy and review screens still matter.

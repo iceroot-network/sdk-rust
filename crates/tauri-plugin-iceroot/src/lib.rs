@@ -48,6 +48,7 @@ mod link;
 #[cfg(feature = "test-seams")]
 mod seams;
 mod state;
+mod wallet;
 
 /// Where an application keeps the profiles its wallets are saved under. Registered with
 /// [`init_with_source`], it makes every command that takes a profile take a profile id instead:
@@ -94,6 +95,15 @@ macro_rules! handler {
             commands::id_key_info,
             commands::id_key_release,
             commands::wallet_lock,
+            commands::wallet_phrase_new,
+            commands::wallet_phrase_words,
+            commands::wallet_phrase_discard,
+            commands::wallet_seal_new,
+            commands::wallet_seal_typed,
+            commands::wallet_unlock,
+            commands::wallet_reveal,
+            commands::wallet_export,
+            commands::wallet_restore,
             commands::id_link_open,
             commands::id_link_close,
             commands::id_pending_nonce,

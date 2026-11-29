@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::id::build::{Draft, Signed};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
@@ -33,6 +34,10 @@ use crate::link::Link;
 /// more has to release some first.
 const MOST_HELD: usize = 32;
 
+/// The most new phrases one page holds at once (a new wallet needs one, and a screen that shows
+/// decoy words another).
+const MOST_PHRASES: usize = 4;
+
 /// A transaction built and shown, waiting for the holder's confirmation: the draft, the key that
 /// will sign it, and the preview the holder was shown.
 pub(crate) struct HeldDraft {
@@ -41,6 +46,12 @@ pub(crate) struct HeldDraft {
     pub(crate) chain: IdChainHandle,
     pub(crate) link: u64,
     pub(crate) preview: Value,
+}
+
+/// A new recovery phrase made here, not yet sealed in a keystore: its words are shown once.
+pub(crate) struct HeldPhrase {
+    pub(crate) mnemonic: Mnemonic,
+    pub(crate) shown: bool,
 }
 
 /// A transaction signed here and not yet accepted by the node.
@@ -72,6 +83,7 @@ pub(crate) struct Handles {
     #[cfg(feature = "legacy")]
     pub(crate) proof_keys: HashMap<u64, ProofKey>,
     pub(crate) id_keys: HashMap<u64, IdKey>,
+    pub(crate) phrases: HashMap<u64, HeldPhrase>,
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
     pub(crate) signed: HashMap<u64, HeldSigned>,
@@ -188,6 +200,7 @@ impl Iceroot {
     pub(crate) fn lock_wallets(&self, label: &str) -> u64 {
         let (keys, drafts, signed, lock) = self.with(label, |handles| {
             handles.lock = handles.lock.saturating_add(1);
+            drop(std::mem::take(&mut handles.phrases));
             (
                 std::mem::take(&mut handles.id_keys),
                 std::mem::take(&mut handles.drafts),
@@ -256,6 +269,57 @@ impl Iceroot {
             handles.drafts.retain(|_, held| held.key != id);
             key
         });
+        drop(removed);
+    }
+
+    /// Holds a new phrase for `page`.
+    pub(crate) fn add_phrase(&self, page: &Page, mnemonic: Mnemonic) -> Result<u64> {
+        let full = self.with(&page.label, |handles| handles.phrases.len() >= MOST_PHRASES);
+        if full {
+            return Err(Error::too_many("new phrases"));
+        }
+        self.hold(
+            page,
+            HeldPhrase {
+                mnemonic,
+                shown: false,
+            },
+            |handles, id, phrase| drop(handles.phrases.insert(id, phrase)),
+            Error::key_released,
+        )
+    }
+
+    /// The words of the held phrase `id`, once.
+    pub(crate) fn show_phrase(&self, label: &str, id: u64) -> Result<crate::codec::SecretText> {
+        self.with(label, |handles| {
+            let held = handles
+                .phrases
+                .get_mut(&id)
+                .ok_or_else(Error::key_released)?;
+            if held.shown {
+                return Err(Error::coded(
+                    "AlreadyShown",
+                    "the words of this phrase were shown once, and are not shown again",
+                ));
+            }
+            held.shown = true;
+            Ok(crate::codec::SecretText(zeroize::Zeroizing::new(
+                held.mnemonic.phrase().to_owned(),
+            )))
+        })
+    }
+
+    /// A copy of the held phrase `id` (wiped when dropped).
+    pub(crate) fn copy_phrase(&self, label: &str, id: u64) -> Result<Mnemonic> {
+        self.with(label, |handles| {
+            let held = handles.phrases.get(&id).ok_or_else(Error::key_released)?;
+            Ok(Mnemonic::from_entropy(held.mnemonic.entropy())?)
+        })
+    }
+
+    /// Drops the held phrase `id`, which wipes it.
+    pub(crate) fn drop_phrase(&self, label: &str, id: u64) {
+        let removed = self.with(label, |handles| handles.phrases.remove(&id));
         drop(removed);
     }
 

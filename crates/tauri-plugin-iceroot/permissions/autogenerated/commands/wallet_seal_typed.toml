@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-wallet-seal-typed"
+description = "Enables the wallet_seal_typed command without any pre-configured scope."
+commands.allow = ["wallet_seal_typed"]
+
+[[permission]]
+identifier = "deny-wallet-seal-typed"
+description = "Denies the wallet_seal_typed command without any pre-configured scope."
+commands.deny = ["wallet_seal_typed"]

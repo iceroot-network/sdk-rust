@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::id::{self, DraftInfo, KeyInfo, SignedInfo, SubmitInfo};
 use crate::link::LinkInfo;
 use crate::state::{Iceroot, Page};
+use crate::wallet::{self, Restored, Sealed};
 
 /// Runs `f` on a blocking thread and waits for it.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -504,4 +505,122 @@ pub(crate) async fn proof_key_release<R: Runtime>(
 ) -> Result<()> {
     state.release_proof_key(webview.label(), key);
     Ok(())
+}
+
+// ---- the wallet: phrases and keystores under the wallet's own rules ----------------------------
+
+/// A new recovery phrase, held here under the number in the answer: its words are asked for once,
+/// to be written down, and the phrase is sealed by its number.
+#[command]
+pub(crate) async fn wallet_phrase_new<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+) -> Result<u64> {
+    let page = page_of(&state, &webview);
+    wallet::phrase_new(&state, &page)
+}
+
+/// The words of a held phrase, once.
+#[command]
+pub(crate) async fn wallet_phrase_words<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    phrase: u64,
+) -> Result<SecretText> {
+    wallet::phrase_words(&state, webview.label(), phrase)
+}
+
+/// Drops a held phrase that will not be sealed.
+#[command]
+pub(crate) async fn wallet_phrase_discard<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    phrase: u64,
+) -> Result<()> {
+    state.drop_phrase(webview.label(), phrase);
+    Ok(())
+}
+
+/// Seals a held phrase under a password at the desktop preset, opens the keystore again to the
+/// phrase's own address, and spends the phrase.
+#[command]
+pub(crate) async fn wallet_seal_new<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    phrase: u64,
+    password: Secret,
+) -> Result<Sealed> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    let mnemonic = state.copy_phrase(&page.label, phrase)?;
+    let sealed = blocking(move || wallet::seal(&profile, &mnemonic, &password)).await?;
+    state.drop_phrase(&page.label, phrase);
+    Ok(sealed)
+}
+
+/// Seals a phrase the holder typed, as [`wallet_seal_new`].
+#[command]
+pub(crate) async fn wallet_seal_typed<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    phrase: Secret,
+    password: Secret,
+) -> Result<Sealed> {
+    let profile = resolve(&state, &webview, &profile)?;
+    blocking(move || wallet::seal_typed(&profile, phrase, &password)).await
+}
+
+/// Opens the key at `index` of a keystore (text) for the session, only if it is the saved address.
+#[command]
+pub(crate) async fn wallet_unlock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+    index: u32,
+    address: String,
+) -> Result<KeyInfo> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    let for_key = profile.clone();
+    let key =
+        blocking(move || wallet::derive(&for_key, &keystore, password, index, &address)).await?;
+    wallet::hold(&state, &page, key, &profile)
+}
+
+/// The words of a keystore's recovery phrase, behind its password and its saved address.
+#[command]
+pub(crate) async fn wallet_reveal<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+    index: u32,
+    address: String,
+) -> Result<SecretText> {
+    let profile = resolve(&state, &webview, &profile)?;
+    blocking(move || wallet::reveal(&profile, &keystore, password, index, &address)).await
+}
+
+/// The keystore (text) for another wallet to open, at the web preset.
+#[command]
+pub(crate) async fn wallet_export(keystore: String, password: Secret) -> Result<String> {
+    blocking(move || wallet::export(&keystore, password)).await
+}
+
+/// Restores a wallet from a keystore (text) and its password.
+#[command]
+pub(crate) async fn wallet_restore<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+) -> Result<Restored> {
+    let profile = resolve(&state, &webview, &profile)?;
+    blocking(move || wallet::restore(&profile, &keystore, password)).await
 }

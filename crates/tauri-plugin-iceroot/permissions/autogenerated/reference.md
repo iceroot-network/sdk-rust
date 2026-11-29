@@ -882,6 +882,32 @@ Denies the vote_call command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-wallet-export`
+
+</td>
+<td>
+
+Enables the wallet_export command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-export`
+
+</td>
+<td>
+
+Denies the wallet_export command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:allow-wallet-lock`
 
 </td>
@@ -901,6 +927,214 @@ Enables the wallet_lock command without any pre-configured scope.
 <td>
 
 Denies the wallet_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-discard`
+
+</td>
+<td>
+
+Enables the wallet_phrase_discard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-discard`
+
+</td>
+<td>
+
+Denies the wallet_phrase_discard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-new`
+
+</td>
+<td>
+
+Enables the wallet_phrase_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-new`
+
+</td>
+<td>
+
+Denies the wallet_phrase_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-words`
+
+</td>
+<td>
+
+Enables the wallet_phrase_words command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-words`
+
+</td>
+<td>
+
+Denies the wallet_phrase_words command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-restore`
+
+</td>
+<td>
+
+Enables the wallet_restore command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-restore`
+
+</td>
+<td>
+
+Denies the wallet_restore command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-reveal`
+
+</td>
+<td>
+
+Enables the wallet_reveal command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-reveal`
+
+</td>
+<td>
+
+Denies the wallet_reveal command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-seal-new`
+
+</td>
+<td>
+
+Enables the wallet_seal_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-seal-new`
+
+</td>
+<td>
+
+Denies the wallet_seal_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-seal-typed`
+
+</td>
+<td>
+
+Enables the wallet_seal_typed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-seal-typed`
+
+</td>
+<td>
+
+Denies the wallet_seal_typed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-unlock`
+
+</td>
+<td>
+
+Enables the wallet_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-unlock`
+
+</td>
+<td>
+
+Denies the wallet_unlock command without any pre-configured scope.
 
 </td>
 </tr>

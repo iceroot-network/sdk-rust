@@ -607,6 +607,110 @@ pub fn signing_facts(
     })
 }
 
+// ---- a message and a sign-in: signed for a website, never a transaction --------------------------
+
+/// The most bytes of text [`message_sign`] signs.
+pub const MAX_MESSAGE_BYTES: usize = 4_096;
+
+/// The chain of a link, once its configuration was read and checked against the profile's pin.
+fn checked_chain(held: &HeldLink) -> Result<IdChainHandle> {
+    let pinned = (
+        held.profile.chain().pinned_chain_id()?,
+        held.profile.chain().pinned_genesis_hash()?,
+    );
+    if pinned.0.is_none() || pinned.1.is_none() {
+        return Err(BindingError::new(
+            "ChainNotPinned",
+            "the network's chain is not pinned: connect to it and confirm its chain first",
+        ));
+    }
+    held.chain.clone().ok_or_else(|| {
+        BindingError::new(
+            "RelayNotChecked",
+            "the relay's configuration was not read and checked yet",
+        )
+    })
+}
+
+/// A public answer: the signature, the key that made it, its address and the network.
+fn signature_answer(text: &str, address: &str) -> Result<String> {
+    let mut answer: Map<String, Value> = serde_json::from_str(text)
+        .map_err(|_| BindingError::new("BadResponse", "the signature could not be read"))?;
+    answer.insert("address".to_owned(), json!(address));
+    Ok(Value::Object(answer).to_string())
+}
+
+/// Signs `text` as a message for the held key, on the chain of the link. The text is at most
+/// [`MAX_MESSAGE_BYTES`] bytes (`MessageTooLong`); a sign-in message, an ownership proof's text and
+/// an account link's text are refused (`InvalidArgument`): a sign-in is signed only by
+/// [`sign_in_sign`]. Returns JSON `{ address, publicKey, signature, algorithm, network }`, all
+/// public: the signature is meant for the website that asked.
+pub fn message_sign(link: u32, key: u32, text: &str) -> Result<String> {
+    // A sign-in message is longer than the limit (it carries a public key in hex): it is named
+    // for what it is before its length is read.
+    if iceroot_sdk::signin::is_sign_in_text(text) {
+        return Err(BindingError::argument(
+            "a sign-in message is signed only by a sign-in, never as a plain message",
+        ));
+    }
+    if text.len() > MAX_MESSAGE_BYTES {
+        return Err(BindingError::new(
+            "MessageTooLong",
+            "a message to sign is at most 4096 bytes of text",
+        ));
+    }
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let chain = checked_chain(held)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signed = signer.key.sign_message(&chain, text.as_bytes())?;
+        signature_answer(&signed, &signer.address)
+    })
+}
+
+/// Checks a sign-in message of version 2 for a website of `origin` (as the browser reports it) and
+/// the held key, at `now_ms` from the host's clock, and returns its fields as JSON `{ origin, uri,
+/// network, publicKey, address, nonce, issuedAtMs, expiresAtMs }`. Any message that is not for this
+/// origin, this key and address, this network and this time is `InvalidSignIn`. Nothing is signed.
+pub fn sign_in_check(
+    link: u32,
+    key: u32,
+    message: &str,
+    origin: &str,
+    now_ms: f64,
+) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let chain = checked_chain(held)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let expected = json!({
+            "origin": origin,
+            "publicKey": signer.public_key,
+            "address": signer.address,
+        })
+        .to_string();
+        iceroot_sdk_bindings::id::signin::parse_sign_in(&chain, message, &expected, now_ms)
+    })
+}
+
+/// Signs a sign-in message of version 2 for the held key. Every check of [`sign_in_check`] runs
+/// again inside this call, so a page cannot skip the check step. Returns JSON as [`message_sign`].
+pub fn sign_in_sign(
+    link: u32,
+    key: u32,
+    message: &str,
+    origin: &str,
+    now_ms: f64,
+) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let chain = checked_chain(held)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signed = signer.key.sign_sign_in(&chain, message, origin, now_ms)?;
+        signature_answer(&signed, &signer.address)
+    })
+}
+
 // ---- a transfer: draft, preview, sign, submission -------------------------------------------------
 
 /// Builds a transfer from the held key's account and previews it. `outputs` is JSON `[{ address,

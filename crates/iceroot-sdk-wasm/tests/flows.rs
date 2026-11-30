@@ -335,6 +335,157 @@ fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
     assert_eq!(code(&ops::sign(1, "x").unwrap_err()), "KeyReleased");
 }
 
+/// The chain the fixture link serves, made the way a website's server makes it.
+fn server_chain() -> iceroot_sdk_bindings::id::chain::IdChainHandle {
+    let network = format!(
+        r#"{{"name":"devnet","chainId":27668,"hrp":"tice","genesisHash":"{GENESIS}","epoch":"2026-01-01T00:00:00Z","token":{{"symbol":"ROOT","decimals":18}},"slip44":1}}"#
+    );
+    let profile = iceroot_sdk_bindings::profile::from_json(&profile()).unwrap();
+    iceroot_sdk_bindings::id::chain::IdChainHandle::load(&profile, &network).unwrap()
+}
+
+const ORIGIN: &str = "https://validators.example";
+const NONCE: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const ISSUED: u64 = 1_790_426_096;
+const NOW: f64 = 1_790_426_097_000.0;
+
+fn sign_in_text(public_key: &str, origin: &str) -> String {
+    iceroot_sdk_bindings::id::signin::build_sign_in(
+        &server_chain(),
+        &json!({
+            "origin": origin, "publicKey": public_key, "nonce": NONCE,
+            "issuedAt": ISSUED, "expiresAt": ISSUED + 300,
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_message_is_signed_for_the_held_key_and_verifies_and_a_sign_in_is_refused_here() {
+    let (link, _fees, key, other) = linked(&profile());
+    let info = parse(&ops::key_info(key).unwrap());
+    let signed = parse(&ops::message_sign(link, key, "hello website").unwrap());
+    assert_eq!(signed["address"], ADDRESSES[0]);
+    assert_eq!(signed["publicKey"], info["publicKey"]);
+    assert_eq!(signed["algorithm"], "ml-dsa-65");
+    assert_eq!(signed["network"], "devnet");
+    assert!(iceroot_sdk_bindings::id::signin::verify_message(
+        &server_chain(),
+        b"hello website",
+        signed["publicKey"].as_str().unwrap(),
+        signed["signature"].as_str().unwrap(),
+    ));
+    // Not the signature of another text, and not of the other key's.
+    assert!(!iceroot_sdk_bindings::id::signin::verify_message(
+        &server_chain(),
+        b"hello websitf",
+        signed["publicKey"].as_str().unwrap(),
+        signed["signature"].as_str().unwrap(),
+    ));
+    let other_info = parse(&ops::key_info(other).unwrap());
+    assert!(!iceroot_sdk_bindings::id::signin::verify_message(
+        &server_chain(),
+        b"hello website",
+        other_info["publicKey"].as_str().unwrap(),
+        signed["signature"].as_str().unwrap(),
+    ));
+    // Control characters are signed as given; the screen of the wallet shows them escaped.
+    ops::message_sign(link, key, "line one\nline\u{202e}two").unwrap();
+
+    // The answer is public data only: no seed, no phrase word, nothing but the five members.
+    let members: Vec<&String> = signed.as_object().unwrap().keys().collect();
+    assert_eq!(members.len(), 5, "{members:?}");
+    for word in PHRASE.split_whitespace() {
+        if word.len() > 4 {
+            assert!(!signed.to_string().contains(word));
+        }
+    }
+
+    // The size limit: 4096 bytes are signed, one byte more has one stable code.
+    ops::message_sign(link, key, &"a".repeat(4096)).unwrap();
+    let refused = ops::message_sign(link, key, &"a".repeat(4097)).unwrap_err();
+    assert_eq!(code(&refused), "MessageTooLong");
+    // Bytes, not characters.
+    let refused = ops::message_sign(link, key, &"\u{e9}".repeat(2049)).unwrap_err();
+    assert_eq!(code(&refused), "MessageTooLong");
+
+    // A sign-in message is signed by the sign-in call only.
+    let text = sign_in_text(info["publicKey"].as_str().unwrap(), ORIGIN);
+    let refused = ops::message_sign(link, key, &text).unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+    // Released handles and a link whose relay was not read are refused.
+    let fresh = ops::link_new(&profile(), "devnet").unwrap();
+    assert_eq!(
+        code(&ops::message_sign(fresh, key, "x").unwrap_err()),
+        "RelayNotChecked"
+    );
+    ops::lock().unwrap();
+    assert_eq!(
+        code(&ops::message_sign(link, key, "x").unwrap_err()),
+        "KeyReleased"
+    );
+}
+
+#[test]
+fn a_sign_in_is_checked_for_origin_key_network_and_time_and_signed_only_when_every_check_passes() {
+    let (link, _fees, key, other) = linked(&profile());
+    let info = parse(&ops::key_info(key).unwrap());
+    let public_key = info["publicKey"].as_str().unwrap().to_owned();
+    let text = sign_in_text(&public_key, ORIGIN);
+
+    let fields = parse(&ops::sign_in_check(link, key, &text, ORIGIN, NOW).unwrap());
+    assert_eq!(fields["origin"], ORIGIN);
+    assert_eq!(fields["uri"], format!("{ORIGIN}/login"));
+    assert_eq!(fields["network"], "devnet");
+    assert_eq!(fields["address"], ADDRESSES[0]);
+    assert_eq!(fields["publicKey"], public_key);
+
+    let signed = parse(&ops::sign_in_sign(link, key, &text, ORIGIN, NOW).unwrap());
+    assert_eq!(signed["address"], ADDRESSES[0]);
+    let verified = iceroot_sdk_bindings::id::signin::verify_sign_in(
+        &server_chain(),
+        &text,
+        &json!({ "origin": ORIGIN, "publicKey": public_key, "address": ADDRESSES[0] }).to_string(),
+        NOW,
+        signed["signature"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(parse(&verified)["nonce"], NONCE);
+
+    // Every refusal is InvalidSignIn, from the check and again from the signing call.
+    let refuse = |message: &str, origin: &str, key: u32, now: f64| {
+        let check = ops::sign_in_check(link, key, message, origin, now).unwrap_err();
+        let sign = ops::sign_in_sign(link, key, message, origin, now).unwrap_err();
+        assert_eq!(code(&check), "InvalidSignIn", "{check:?}");
+        assert_eq!(code(&sign), "InvalidSignIn", "{sign:?}");
+    };
+    // Another origin than the page's: the text names a site that is not the one asking.
+    refuse(&text, "https://evil.example", key, NOW);
+    refuse(&text, "https://validators.example.evil.example", key, NOW);
+    refuse(&text, "http://validators.example", key, NOW);
+    refuse(&text, "https://validators.example:8443", key, NOW);
+    // A text for another site, asked by this one.
+    let elsewhere = sign_in_text(&public_key, "https://other.example");
+    refuse(&elsewhere, ORIGIN, key, NOW);
+    // The text's URI is not the origin's login page.
+    let moved = text.replace(&format!("{ORIGIN}/login"), &format!("{ORIGIN}/steal"));
+    refuse(&moved, ORIGIN, key, NOW);
+    // Another key than the one named.
+    refuse(&text, ORIGIN, other, NOW);
+    // Expired, and not yet issued.
+    refuse(&text, ORIGIN, key, NOW + 400_000.0);
+    refuse(&text, ORIGIN, key, NOW - 120_000.0);
+    // Another network.
+    let network = text.replace("Network: devnet", "Network: mainnet");
+    refuse(&network, ORIGIN, key, NOW);
+    // Not a sign-in at all.
+    refuse("hello", ORIGIN, key, NOW);
+    // A time that is not a whole number of milliseconds.
+    assert!(ops::sign_in_sign(link, key, &text, ORIGIN, 1.5).is_err());
+    ops::lock().unwrap();
+}
+
 #[test]
 fn a_relay_that_is_not_root_with_eighteen_decimals_is_refused_and_an_unpinned_chain_signs_nothing()
 {

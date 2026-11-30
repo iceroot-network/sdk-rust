@@ -233,3 +233,25 @@ test("the memory scan sees a secret the module holds, and does not after lock", 
   glue.wipeStack();
   assert.equal(Buffer.from(instance.exports.memory.buffer).indexOf(text), -1, "and not after lock");
 });
+
+test("a message and a sign-in are signed through the glue, leave public data only and no copy of the seed", () => {
+  const secrets = secretsOf(PHRASE);
+  const sealed = JSON.parse(glue.walletSealTyped(PROFILE, enc(PHRASE), enc(PASSWORD)));
+  const keys = JSON.parse(glue.walletUnlock(PROFILE, sealed.keystore, enc(PASSWORD), 1));
+  const link = glue.linkNew(PROFILE, "devnet");
+  const call = JSON.parse(glue.linkConfiguration(link)).call;
+  glue.linkAccept(link, 200, "[]", enc(data("configuration.json")));
+  glue.callRelease(call);
+  const signed = JSON.parse(glue.messageSign(link, keys[0].key, "hello website"));
+  assert.deepEqual(Object.keys(signed).sort(), ["address", "algorithm", "network", "publicKey", "signature"]);
+  assert.equal(signed.address, ADDRESS0);
+  assert.equal(signed.algorithm, "ml-dsa-65");
+  assert.equal(signed.signature.length, 2 * 3309);
+  assert.throws(() => glue.messageSign(link, keys[0].key, "x".repeat(4097)), (e) => e.name === "MessageTooLong");
+  assert.throws(() => glue.signInCheck(link, keys[0].key, "hello", "https://validators.example", 1790426097000), (e) => e.name === "InvalidSignIn");
+  assert.throws(() => glue.signInSign(link, keys[0].key, "hello", "https://validators.example", 1790426097000), (e) => e.name === "InvalidSignIn");
+  glue.wipeStack();
+  glue.lock();
+  glue.wipeStack();
+  assert.equal(Buffer.from(instance.exports.memory.buffer).indexOf(secrets.keySeed), -1, "no seed after signing and lock");
+});

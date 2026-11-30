@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 35] = [
+pub const EXPORTS: [&str; 38] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -61,6 +61,9 @@ pub const EXPORTS: [&str; 35] = [
     "submitRequest",
     "submitOutcome",
     "signedRelease",
+    "messageSign",
+    "signInCheck",
+    "signInSign",
     "walletAbi",
 ];
 
@@ -318,6 +321,38 @@ pub fn sign(draft: u32, digest: &str) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = draftRelease)]
 pub fn draft_release(draft: u32) -> Result<(), JsValue> {
     Ok(ops::draft_release(draft)?)
+}
+
+/// Signs a text message for the held key on the link's checked chain (at most 4,096 bytes; a
+/// sign-in text is refused): JSON `{ address, publicKey, signature, algorithm, network }`.
+#[wasm_bindgen(js_name = messageSign)]
+pub fn message_sign(link: u32, key: u32, text: &str) -> Result<String, JsValue> {
+    Ok(ops::message_sign(link, key, text)?)
+}
+
+/// Checks a sign-in message of version 2 against the origin of the page that asks, the held key,
+/// the network and the time (`now_ms` from the host's clock): the message's fields as JSON.
+#[wasm_bindgen(js_name = signInCheck)]
+pub fn sign_in_check(
+    link: u32,
+    key: u32,
+    message: &str,
+    origin: &str,
+    now_ms: f64,
+) -> Result<String, JsValue> {
+    Ok(ops::sign_in_check(link, key, message, origin, now_ms)?)
+}
+
+/// Signs a sign-in message of version 2 after running every check again: JSON as [`messageSign`].
+#[wasm_bindgen(js_name = signInSign)]
+pub fn sign_in_sign(
+    link: u32,
+    key: u32,
+    message: &str,
+    origin: &str,
+    now_ms: f64,
+) -> Result<String, JsValue> {
+    Ok(ops::sign_in_sign(link, key, message, origin, now_ms)?)
 }
 
 /// The request that submits a signed transaction: JSON `{ call, request }`.

@@ -36,6 +36,9 @@ draftRelease
 submitRequest
 submitOutcome
 signedRelease
+messageSign
+signInCheck
+signInSign
 walletAbi
 runtime:memory
 runtime:__abort_handler

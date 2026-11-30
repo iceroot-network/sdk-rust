@@ -41,6 +41,7 @@ mkdir -p "$dst/heartwood/packages/primitives/vectors"
 cp "$src/packages/primitives/vectors/mldsa-selftest.bin" "$dst/heartwood/packages/primitives/vectors/"
 cp "$src/docs/spec/banned-words-v1.txt" "$dst/heartwood/docs/spec/"
 cp "$src/LICENSE" "$dst/heartwood/LICENSE"
+cp "$src/NOTICE" "$dst/heartwood/NOTICE"
 
 common='version = "0.1.0"
 edition = "2024"

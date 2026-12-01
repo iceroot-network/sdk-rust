@@ -63,3 +63,7 @@ Vector regeneration uses maintainers' tooling. The reference checkout is a built
 ## The node mirror
 
 `vendor/heartwood/` holds the crypto, primitives and finality crates of Heartwood Core, and `vendor/<crate>/` the ML-DSA-65 verifier's crates they pin, byte for byte as the node commits them. `tools/mirror-node.sh PATH-TO-CHECKOUT` rewrites them from a clean checkout and records its commit in `vendor/heartwood/SOURCE`; review the diff and commit it. A change to the mirror changes the bytes the SDK signs and parses, so it is made on purpose, with the vectors and the tests rerun. `vendor/heartwood-classical/` is the classical release's byte layer (tag `crypto-v0.1.0`) for the legacy ownership proofs; it is not refreshed. `vendor` is excluded from the workspace, so its crates are not linted here. After the final cut the three path lines in the root `Cargo.toml` become a tag of the public repository.
+
+## Two modules named `iceroot-sdk-wasm`
+
+The Rust workspace crate `crates/iceroot-sdk-wasm` is the browser wallet's module: a narrow, exact export allow-list over the bindings, built by `tools/build-wasm.sh`. The TypeScript SDK repository has its own standalone `wasm/` crate with the same package name, which builds the TypeScript SDK's modules. They live in different workspaces and share no code, so the name does not clash in a build, but a reader should not take one for the other. When a document says "the wallet module", it means the crate in this repository; when it says "the TypeScript SDK's modules", it means the other.

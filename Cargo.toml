@@ -128,3 +128,14 @@ opt-level = 2
 
 [profile.dev.package.sha2]
 opt-level = 2
+
+# The browser wallet's module (`tools/build-wasm.sh`): small, reproducible, no symbols. Overflow
+# checks stay on, as in every release build.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false

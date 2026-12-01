@@ -739,6 +739,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "iceroot-sdk-wasm"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "iceroot-sdk",
+ "iceroot-sdk-bindings",
+ "iceroot-sdk-id",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+ "zeroize",
+]
+
+[[package]]
 name = "iceroot-vote"
 version = "0.1.0"
 dependencies = [

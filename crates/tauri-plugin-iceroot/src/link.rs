@@ -20,6 +20,7 @@ use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::BindingError;
 use iceroot_sdk_bindings::id::chain::{FeeScheduleHandle, IdChainHandle};
 use iceroot_sdk_bindings::id::hex_encode;
+use iceroot_sdk_bindings::id::signing::check_token;
 use iceroot_sdk_id::relay;
 use serde::Serialize;
 use serde_json::json;
@@ -191,14 +192,7 @@ pub(crate) async fn open(state: &Iceroot, page: &Page, profile: &Profile) -> Res
         .map_err(answer)?;
     // The relay's statement of its token is held to the SDK's ROOT: amounts are parsed and written
     // with 18 decimals, so another symbol or scale would make every amount on screen wrong.
-    if configuration.token.symbol != ROOT_TOKEN.symbol
-        || configuration.token.decimals != u32::from(ROOT_TOKEN.decimals)
-    {
-        return Err(Error::coded(
-            "WrongToken",
-            "the relay's token is not ROOT with 18 decimals: nothing was read from it",
-        ));
-    }
+    check_token(&configuration.token.symbol, configuration.token.decimals)?;
     let description = json!({
         "name": configuration.network,
         "chainId": configuration.chain_id,
@@ -309,14 +303,7 @@ impl Link {
             })
             .await
             .map_err(answer)?;
-        if configuration.token.symbol != ROOT_TOKEN.symbol
-            || configuration.token.decimals != u32::from(ROOT_TOKEN.decimals)
-        {
-            return Err(Error::coded(
-                "WrongToken",
-                "the relay's token is not ROOT with 18 decimals: nothing was sent",
-            ));
-        }
+        check_token(&configuration.token.symbol, configuration.token.decimals)?;
         relay::check_configuration(self.chain.chain(), &configuration)
             .map_err(BindingError::from)?;
         if let Some((id, genesis)) = self.pin

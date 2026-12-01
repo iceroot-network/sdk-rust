@@ -17,6 +17,9 @@ CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar \
 # The Go SDK's module, the same way for wasm32-wasip1:
 CC_wasm32_wasip1=clang AR_wasm32_wasip1=llvm-ar \
   cargo build -p iceroot-sdk-ffi --target wasm32-wasip1 --release
+# The browser wallet's module, built and tested in WebAssembly (needs the wasm-bindgen CLI and
+# wasm-bindgen-test-runner at the lockfile's wasm-bindgen version, 0.2.129, and Node 22 or later):
+tools/test-wasm.sh
 ```
 
 `NOTICE` lists the third-party crates a build links, with their licences, copyright lines and licence texts, and carries Heartwood Core's notice. It is generated from `Cargo.lock`: after changing a dependency, run `node tools/notice.mjs` and commit the result.

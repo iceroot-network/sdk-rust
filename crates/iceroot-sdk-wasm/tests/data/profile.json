@@ -1,0 +1,1 @@
+{"id":"id-devnet","backend":"iceroot","api":{"relays":[]},"chain":{"hrp":"tice","chainId":"27668","genesisHash":"6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0"},"keyScheme":"slip10-mldsa65","coinType":1}

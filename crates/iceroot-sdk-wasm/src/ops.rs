@@ -1,0 +1,923 @@
+//! The module's operations as plain Rust: what every export calls, so that one body of code runs
+//! natively in the tests and in WebAssembly in the browser.
+//!
+//! Everything secret stays in a table of this module and is named by a handle, a number that is
+//! never reused: phrases (held until sealed), keys, signed transactions. What an operation
+//! returns is a handle, an address, a public key, an id, display text or a request for a relay to
+//! answer; the words of a phrase leave only from [`phrase_words`] and [`wallet_reveal`], as bytes
+//! the caller overwrites, and a signature, a witness or a signing payload never leave at all.
+//!
+//! The rules of the wallet are those of `iceroot_sdk_bindings::id::wallet` (12-character password
+//! on every write, web preset at rest, memory ceiling before any derivation, never weaker,
+//! reopened before trusted) and of `iceroot_sdk_bindings::id::signing` (the preview digest a
+//! confirmation carries, the preview written again from the unsigned bytes, the signed bytes read
+//! back). The module has no network code: a call is a request the host performs and an answer the
+//! host hands back.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use iceroot_sdk::Profile;
+use iceroot_sdk::api::v2::SubmitAnswer;
+use iceroot_sdk::phrase::Mnemonic;
+use iceroot_sdk_bindings::BindingError;
+use iceroot_sdk_bindings::id::api::{PreparedCall, Session};
+use iceroot_sdk_bindings::id::build::{Builder, Draft, Signed};
+use iceroot_sdk_bindings::id::chain::{self, FeeScheduleHandle, IdChainHandle};
+use iceroot_sdk_bindings::id::hex_encode;
+use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::id::signing::{preview_digest, sign_checked};
+use iceroot_sdk_bindings::id::wallet::{self, Policy};
+use serde_json::{Map, Value, json};
+use zeroize::{Zeroize, Zeroizing};
+
+type Result<T> = std::result::Result<T, BindingError>;
+
+/// The policy of the browser wallet: the web preset at rest, keystores of the desktop preset's
+/// memory or less opened.
+const POLICY: Policy = Policy::WEB;
+
+/// The most values of one kind held at once.
+const MAX_HELD: usize = 64;
+
+/// The operations a link may prepare for the host. The submission is not among them: it is
+/// prepared from a signed handle only ([`submit_request`]).
+const READ_OPERATIONS: [&str; 12] = [
+    "networkStatus",
+    "networkConfiguration",
+    "networkFees",
+    "block",
+    "blockTransaction",
+    "mempool",
+    "mempoolTransaction",
+    "accountBalance",
+    "accountAllBalances",
+    "accountDetails",
+    "finalityStatus",
+    "finalityConfiguration",
+];
+
+struct Table<T> {
+    items: HashMap<u32, T>,
+}
+
+impl<T> Table<T> {
+    fn new() -> Table<T> {
+        Table {
+            items: HashMap::new(),
+        }
+    }
+}
+
+struct HeldPhrase {
+    mnemonic: Mnemonic,
+    shown: bool,
+}
+
+struct HeldKey {
+    key: IdKey,
+    address: String,
+    public_key: String,
+}
+
+struct HeldLink {
+    session: Session,
+    profile: Profile,
+    chain: Option<IdChainHandle>,
+}
+
+struct HeldDraft {
+    draft: Draft,
+    key: u32,
+    chain: IdChainHandle,
+    preview: Value,
+    digest: String,
+}
+
+struct HeldSigned {
+    signed: Signed,
+    id: String,
+}
+
+struct State {
+    next: u32,
+    phrases: Table<HeldPhrase>,
+    keys: Table<HeldKey>,
+    links: Table<HeldLink>,
+    fees: Table<FeeScheduleHandle>,
+    drafts: Table<HeldDraft>,
+    signed: Table<HeldSigned>,
+    calls: Table<PreparedCall>,
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            next: 1,
+            phrases: Table::new(),
+            keys: Table::new(),
+            links: Table::new(),
+            fees: Table::new(),
+            drafts: Table::new(),
+            signed: Table::new(),
+            calls: Table::new(),
+        }
+    }
+
+    fn number(&mut self) -> u32 {
+        let number = self.next;
+        self.next = self.next.saturating_add(1);
+        number
+    }
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::new());
+}
+
+fn with<R>(body: impl FnOnce(&mut State) -> Result<R>) -> Result<R> {
+    STATE.with(|state| {
+        let mut state = state
+            .try_borrow_mut()
+            .map_err(|_| BindingError::new("Busy", "the module is in the middle of a call"))?;
+        body(&mut state)
+    })
+}
+
+fn released() -> BindingError {
+    iceroot_sdk::Error::KeyReleased.into()
+}
+
+fn full(what: &'static str) -> BindingError {
+    BindingError::argument(format!("too many {what} are held: release some first"))
+}
+
+fn profile_of(json: &str) -> Result<Profile> {
+    iceroot_sdk_bindings::profile::from_json(json)
+}
+
+fn secret_bytes(bytes: Vec<u8>) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(bytes)
+}
+
+/// The JSON object `{ call, request }` for a prepared call, held under a number.
+fn hold_call(state: &mut State, call: PreparedCall) -> Result<String> {
+    if state.calls.items.len() >= MAX_HELD {
+        return Err(full("calls"));
+    }
+    let request = call.request();
+    let number = state.number();
+    state.calls.items.insert(number, call);
+    let request: Value = serde_json::from_str(&request)
+        .map_err(|_| BindingError::new("BadResponse", "the request could not be read"))?;
+    Ok(json!({ "call": number, "request": request }).to_string())
+}
+
+// ---- phrases ------------------------------------------------------------------------------------
+
+/// A new 24-word phrase, held under a number.
+pub fn phrase_new() -> Result<u32> {
+    let mnemonic = iceroot_sdk_bindings::phrase::generate_phrase()?;
+    with(|state| {
+        if state.phrases.items.len() >= MAX_HELD {
+            return Err(full("phrases"));
+        }
+        let number = state.number();
+        state.phrases.items.insert(
+            number,
+            HeldPhrase {
+                mnemonic,
+                shown: false,
+            },
+        );
+        Ok(number)
+    })
+}
+
+/// The words of a held phrase, once, as UTF-8 bytes the caller overwrites. A second ask is
+/// `AlreadyShown`.
+pub fn phrase_words(phrase: u32) -> Result<Zeroizing<Vec<u8>>> {
+    with(|state| {
+        let held = state.phrases.items.get_mut(&phrase).ok_or_else(released)?;
+        if held.shown {
+            return Err(BindingError::new(
+                "AlreadyShown",
+                "the words of this phrase were shown once and are not shown again",
+            ));
+        }
+        held.shown = true;
+        Ok(secret_bytes(held.mnemonic.phrase().as_bytes().to_vec()))
+    })
+}
+
+/// Whether the words the holder retyped are the held phrase's. The typed bytes are overwritten.
+pub fn phrase_verify(phrase: u32, typed: &mut [u8]) -> Result<bool> {
+    let parsed = Mnemonic::parse_utf8(typed);
+    typed.zeroize();
+    let Ok(parsed) = parsed else {
+        // A phrase that is not one is not the held phrase, and the check says so, as no.
+        with(|state| {
+            state
+                .phrases
+                .items
+                .get(&phrase)
+                .map(|_| ())
+                .ok_or_else(released)
+        })?;
+        return Ok(false);
+    };
+    with(|state| {
+        let held = state.phrases.items.get(&phrase).ok_or_else(released)?;
+        let (a, b) = (
+            held.mnemonic.phrase().as_bytes(),
+            parsed.phrase().as_bytes(),
+        );
+        // Compared without stopping at the first difference.
+        let mut difference = a.len() ^ b.len();
+        for (x, y) in a.iter().zip(b.iter()) {
+            difference |= usize::from(x ^ y);
+        }
+        Ok(difference == 0)
+    })
+}
+
+/// Drops a held phrase.
+pub fn phrase_discard(phrase: u32) -> Result<()> {
+    with(|state| {
+        state.phrases.items.remove(&phrase);
+        Ok(())
+    })
+}
+
+/// What is wrong with the typed words, for feedback while they are typed (JSON: `{ ok, words,
+/// reason?, position? }`; no word is ever repeated). The typed bytes are overwritten.
+pub fn phrase_check(typed: &mut [u8]) -> Result<String> {
+    let text = core::str::from_utf8(typed).map(|text| Zeroizing::new(text.to_owned()));
+    typed.zeroize();
+    match text {
+        Ok(text) => Ok(iceroot_sdk_bindings::phrase::check_phrase(text.to_string())),
+        Err(_) => Ok(json!({ "ok": false, "words": 0, "reason": "not-text" }).to_string()),
+    }
+}
+
+// ---- the wallet ---------------------------------------------------------------------------------
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value)
+        .map_err(|_| BindingError::new("BadResponse", "the answer could not be written"))
+}
+
+/// Seals the held phrase `phrase` under `password` (overwritten) for a new wallet at index 0 at
+/// the web preset: JSON `{ address, publicKey, keystore }`. The held phrase is dropped once its
+/// keystore opened again to its own address.
+pub fn wallet_seal(profile: &str, phrase: u32, password: &mut [u8]) -> Result<String> {
+    let profile = profile_of(profile);
+    let held = with(|state| {
+        let held = state.phrases.items.get(&phrase).ok_or_else(released)?;
+        Mnemonic::parse(held.mnemonic.phrase()).map_err(BindingError::from)
+    });
+    let (profile, mnemonic) = match (profile, held) {
+        (Ok(profile), Ok(mnemonic)) => (profile, mnemonic),
+        (profile, held) => {
+            password.zeroize();
+            return Err(profile.err().or(held.err()).unwrap_or_else(released));
+        }
+    };
+    let sealed = wallet::seal(&profile, &mnemonic, password, POLICY)?;
+    phrase_discard(phrase)?;
+    to_json(&sealed)
+}
+
+/// Seals a phrase the holder typed (an import). Phrase and password are overwritten.
+pub fn wallet_seal_typed(profile: &str, phrase: &mut [u8], password: &mut [u8]) -> Result<String> {
+    let profile = match profile_of(profile) {
+        Ok(profile) => profile,
+        Err(error) => {
+            phrase.zeroize();
+            password.zeroize();
+            return Err(error);
+        }
+    };
+    to_json(&wallet::seal_typed(&profile, phrase, password, POLICY)?)
+}
+
+/// Opens the keystore `keystore` with `password` (overwritten) and holds the keys at indexes
+/// `0..count`: JSON `[{ key, address, publicKey }]`. One derivation of the password serves them
+/// all. Slow on purpose.
+pub fn wallet_unlock(
+    profile: &str,
+    keystore: &str,
+    password: &mut [u8],
+    count: u32,
+) -> Result<String> {
+    let profile = match profile_of(profile) {
+        Ok(profile) => profile,
+        Err(error) => {
+            password.zeroize();
+            return Err(error);
+        }
+    };
+    let hrp = wallet::hrp_of(&profile)?;
+    let keys = wallet::derive_many(&profile, keystore, password, count, POLICY)?;
+    with(|state| {
+        if state.keys.items.len() + keys.len() > MAX_HELD {
+            return Err(full("keys"));
+        }
+        let mut listed = Vec::new();
+        for key in keys {
+            let address = key.address(hrp)?;
+            let public_key = hex_encode(&key.public_key()?);
+            let number = state.number();
+            listed.push(json!({ "key": number, "address": address, "publicKey": public_key }));
+            state.keys.items.insert(
+                number,
+                HeldKey {
+                    key,
+                    address,
+                    public_key,
+                },
+            );
+        }
+        Ok(Value::Array(listed).to_string())
+    })
+}
+
+/// The words of the keystore's phrase, behind its password (overwritten) and the address of the
+/// account at `index`, as bytes the caller overwrites. Slow on purpose.
+pub fn wallet_reveal(
+    profile: &str,
+    keystore: &str,
+    password: &mut [u8],
+    index: u32,
+    expected: &str,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let profile = match profile_of(profile) {
+        Ok(profile) => profile,
+        Err(error) => {
+            password.zeroize();
+            return Err(error);
+        }
+    };
+    let mnemonic = wallet::reveal(&profile, keystore, password, index, expected, POLICY)?;
+    Ok(secret_bytes(mnemonic.phrase().as_bytes().to_vec()))
+}
+
+/// The keystore under a new password: JSON `{ address, publicKey, keystore }`. Both passwords are
+/// overwritten.
+pub fn wallet_change_password(
+    profile: &str,
+    keystore: &str,
+    old_password: &mut [u8],
+    new_password: &mut [u8],
+) -> Result<String> {
+    let profile = match profile_of(profile) {
+        Ok(profile) => profile,
+        Err(error) => {
+            old_password.zeroize();
+            new_password.zeroize();
+            return Err(error);
+        }
+    };
+    to_json(&wallet::change_password(
+        &profile,
+        keystore,
+        old_password,
+        new_password,
+        POLICY,
+    )?)
+}
+
+/// The keystore for another wallet to open, at the web preset (password overwritten).
+pub fn wallet_export(keystore: &str, password: &mut [u8]) -> Result<String> {
+    wallet::export(keystore, password, POLICY)
+}
+
+/// Restores a wallet from a keystore and its password (overwritten): JSON `{ address, publicKey,
+/// keystore, moved }`.
+pub fn wallet_restore(profile: &str, keystore: &str, password: &mut [u8]) -> Result<String> {
+    let profile = match profile_of(profile) {
+        Ok(profile) => profile,
+        Err(error) => {
+            password.zeroize();
+            return Err(error);
+        }
+    };
+    // The browser stores what a restore returns, moved or not, so its password must be one the
+    // wallet accepts for a new keystore: checked before any key derivation. (The bindings' restore
+    // only reads a keystore that does not move, which the desktop relies on.)
+    if let Err(error) = wallet::new_password(password) {
+        password.zeroize();
+        return Err(error);
+    }
+    to_json(&wallet::restore(&profile, keystore, password, POLICY)?)
+}
+
+/// The address and public key of a held key: JSON `{ address, publicKey }`.
+pub fn key_info(key: u32) -> Result<String> {
+    with(|state| {
+        let held = state.keys.items.get(&key).ok_or_else(released)?;
+        Ok(json!({ "address": held.address, "publicKey": held.public_key }).to_string())
+    })
+}
+
+/// Releases a held key (wiped where it is held).
+pub fn key_release(key: u32) -> Result<()> {
+    with(|state| {
+        if let Some(mut held) = state.keys.items.remove(&key) {
+            held.key.release();
+        }
+        Ok(())
+    })
+}
+
+/// Wipes and forgets everything held: phrases, keys, links, drafts, signed transactions. Handle
+/// numbers are never reused, so a number from before the lock stays refused.
+pub fn lock() -> Result<()> {
+    with(|state| {
+        for held in state.keys.items.values_mut() {
+            held.key.release();
+        }
+        let next = state.next;
+        *state = State::new();
+        state.next = next;
+        Ok(())
+    })?;
+    wipe_stack();
+    Ok(())
+}
+
+/// Overwrites 64 KiB of the stack below the caller: the host calls it after every operation that
+/// handled a key.
+#[inline(never)]
+pub fn wipe_stack() {
+    let mut stack = [0u8; 65536];
+    stack.zeroize();
+    std::hint::black_box(&mut stack);
+}
+
+// ---- amounts ------------------------------------------------------------------------------------
+
+/// The ROOT text `text` (at most 18 decimals) as JSON `{ baseUnits, display }`.
+pub fn amount_parse(text: &str) -> Result<String> {
+    let base_units = chain::parse_root(text)?;
+    let display = chain::format_root(&base_units, None, false)?;
+    Ok(json!({ "baseUnits": base_units, "display": display }).to_string())
+}
+
+/// The ROOT text of the base-unit text `base_units`.
+pub fn amount_format(base_units: &str) -> Result<String> {
+    chain::format_root(base_units, None, false)
+}
+
+// ---- the link to a relay (no network code: requests out, answers in) ----------------------------
+
+/// The request that asks a relay which network it serves, held as a call.
+pub fn link_network_list() -> Result<String> {
+    with(|state| hold_call(state, PreparedCall::network_list()))
+}
+
+/// A link for `profile` to a relay of `network`, held to the profile's chain. Nothing is asked
+/// of the relay until its configuration was read and accepted.
+pub fn link_new(profile: &str, network: &str) -> Result<u32> {
+    let profile = profile_of(profile)?;
+    let session = Session::new(&profile, network)?;
+    with(|state| {
+        if state.links.items.len() >= MAX_HELD {
+            return Err(full("links"));
+        }
+        let number = state.number();
+        state.links.items.insert(
+            number,
+            HeldLink {
+                session,
+                profile,
+                chain: None,
+            },
+        );
+        Ok(number)
+    })
+}
+
+/// The configuration request of a link, held as a call.
+pub fn link_configuration(link: u32) -> Result<String> {
+    with(|state| {
+        let call = state
+            .links
+            .items
+            .get(&link)
+            .ok_or_else(released)?
+            .session
+            .configuration();
+        hold_call(state, call)
+    })
+}
+
+/// Reads the relay's answer to the configuration request. A relay of another chain, or whose
+/// token is not ROOT with 18 decimals, is refused (`WrongChain`, `WrongToken`) before anything
+/// else of it is used. Returns the configuration in JSON.
+pub fn link_accept(link: u32, status: u16, headers: &str, body: &[u8]) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get_mut(&link).ok_or_else(released)?;
+        let configuration = held.session.accept_configuration(status, headers, body)?;
+        // The chain is made from the checked configuration and held to the profile.
+        held.chain = Some(held.session.id_chain(&held.profile)?);
+        Ok(configuration)
+    })
+}
+
+/// The chain the relay was found to serve, JSON `{ chainId, genesisHash, network, hrp }`, or
+/// `null` before the configuration was accepted.
+pub fn link_pin(link: u32) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        Ok(held.session.pin().unwrap_or_else(|| "null".to_owned()))
+    })
+}
+
+/// Prepares a read of the relay (`operation` and its JSON arguments), held as a call. The
+/// submission of a transaction is not one of them.
+pub fn link_prepare(link: u32, operation: &str, args: &str) -> Result<String> {
+    if !READ_OPERATIONS.contains(&operation) {
+        return Err(BindingError::argument(
+            "this operation is not one the wallet asks a relay",
+        ));
+    }
+    with(|state| {
+        let call = state
+            .links
+            .items
+            .get(&link)
+            .ok_or_else(released)?
+            .session
+            .prepare(operation, args)?;
+        hold_call(state, call)
+    })
+}
+
+/// Decodes the answer a relay gave to a held call: JSON in the node's own field names. The HTTP
+/// status, the response headers (a JSON array of `[name, value]` pairs) and the body.
+pub fn call_decode(call: u32, status: u16, headers: &str, body: &[u8]) -> Result<String> {
+    with(|state| {
+        state
+            .calls
+            .items
+            .get(&call)
+            .ok_or_else(released)?
+            .decode(status, headers, body)
+    })
+}
+
+/// Drops a held call.
+pub fn call_release(call: u32) -> Result<()> {
+    with(|state| {
+        state.calls.items.remove(&call);
+        Ok(())
+    })
+}
+
+/// The fee schedule that judges the next block, from the decoded `networkFees` answer.
+pub fn fees_new(fees: &str) -> Result<u32> {
+    let schedule = FeeScheduleHandle::from_next_block_fees(fees)?;
+    with(|state| {
+        if state.fees.items.len() >= MAX_HELD {
+            return Err(full("fee schedules"));
+        }
+        let number = state.number();
+        state.fees.items.insert(number, schedule);
+        Ok(number)
+    })
+}
+
+/// The nonce, whether the transaction carries the account key, and the fee floor of an account's
+/// next transaction (JSON `{ nonce, carriesKey, feeFloor }`), from the decoded `accountDetails`
+/// answer and the account's pending transactions.
+pub fn signing_facts(
+    details: &str,
+    pending: &str,
+    fees: u32,
+    kind: &str,
+    length: u32,
+    signatures: u32,
+) -> Result<String> {
+    with(|state| {
+        let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
+        iceroot_sdk_bindings::id::api::signing_facts(
+            details, pending, schedule, kind, length, signatures,
+        )
+    })
+}
+
+// ---- a message and a sign-in: signed for a website, never a transaction --------------------------
+
+/// The most bytes of text [`message_sign`] signs.
+pub const MAX_MESSAGE_BYTES: usize = 4_096;
+
+/// The chain of a link, once its configuration was read and checked against the profile's pin.
+fn checked_chain(held: &HeldLink) -> Result<IdChainHandle> {
+    let pinned = (
+        held.profile.chain().pinned_chain_id()?,
+        held.profile.chain().pinned_genesis_hash()?,
+    );
+    if pinned.0.is_none() || pinned.1.is_none() {
+        return Err(BindingError::new(
+            "ChainNotPinned",
+            "the network's chain is not pinned: connect to it and confirm its chain first",
+        ));
+    }
+    held.chain.clone().ok_or_else(|| {
+        BindingError::new(
+            "RelayNotChecked",
+            "the relay's configuration was not read and checked yet",
+        )
+    })
+}
+
+/// A public answer: the signature, the key that made it, its address and the network.
+fn signature_answer(text: &str, address: &str) -> Result<String> {
+    let mut answer: Map<String, Value> = serde_json::from_str(text)
+        .map_err(|_| BindingError::new("BadResponse", "the signature could not be read"))?;
+    answer.insert("address".to_owned(), json!(address));
+    Ok(Value::Object(answer).to_string())
+}
+
+/// Signs `text` as a message for the held key, on the chain of the link. The text is at most
+/// [`MAX_MESSAGE_BYTES`] bytes (`MessageTooLong`); a sign-in message, an ownership proof's text and
+/// an account link's text are refused (`InvalidArgument`): a sign-in is signed only by
+/// [`sign_in_sign`]. Returns JSON `{ address, publicKey, signature, algorithm, network }`, all
+/// public: the signature is meant for the website that asked.
+pub fn message_sign(link: u32, key: u32, text: &str) -> Result<String> {
+    // A sign-in message is longer than the limit (it carries a public key in hex): it is named
+    // for what it is before its length is read.
+    if iceroot_sdk::signin::is_sign_in_text(text) {
+        return Err(BindingError::argument(
+            "a sign-in message is signed only by a sign-in, never as a plain message",
+        ));
+    }
+    if text.len() > MAX_MESSAGE_BYTES {
+        return Err(BindingError::new(
+            "MessageTooLong",
+            "a message to sign is at most 4096 bytes of text",
+        ));
+    }
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let chain = checked_chain(held)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signed = signer.key.sign_message(&chain, text.as_bytes())?;
+        signature_answer(&signed, &signer.address)
+    })
+}
+
+/// Checks a sign-in message of version 2 for a website of `origin` (as the browser reports it) and
+/// the held key, at `now_ms` from the host's clock, and returns its fields as JSON `{ origin, uri,
+/// network, publicKey, address, nonce, issuedAtMs, expiresAtMs }`. Any message that is not for this
+/// origin, this key and address, this network and this time is `InvalidSignIn`. Nothing is signed.
+pub fn sign_in_check(
+    link: u32,
+    key: u32,
+    message: &str,
+    origin: &str,
+    now_ms: f64,
+) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let chain = checked_chain(held)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let expected = json!({
+            "origin": origin,
+            "publicKey": signer.public_key,
+            "address": signer.address,
+        })
+        .to_string();
+        iceroot_sdk_bindings::id::signin::parse_sign_in(&chain, message, &expected, now_ms)
+    })
+}
+
+/// Signs a sign-in message of version 2 for the held key. Every check of [`sign_in_check`] runs
+/// again inside this call, so a page cannot skip the check step. Returns JSON as [`message_sign`].
+pub fn sign_in_sign(
+    link: u32,
+    key: u32,
+    message: &str,
+    origin: &str,
+    now_ms: f64,
+) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let chain = checked_chain(held)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signed = signer.key.sign_sign_in(&chain, message, origin, now_ms)?;
+        signature_answer(&signed, &signer.address)
+    })
+}
+
+// ---- a transfer: draft, preview, sign, submission -------------------------------------------------
+
+/// Builds a transfer from the held key's account and previews it. `outputs` is JSON `[{ address,
+/// amount }]` with amounts in base units as decimal strings; `nonce` comes from the signing
+/// facts; `memo` is at most 255 bytes. The chain must be pinned by the profile. Returns JSON
+/// `{ draft, preview, digest }`: the preview is text, written from the draft's own unsigned
+/// bytes, and the digest is what a confirmation of exactly this preview carries.
+pub fn draft_transfer(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    outputs: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let chain = held.chain.clone().ok_or_else(|| {
+            BindingError::new(
+                "RelayNotChecked",
+                "the relay's configuration was not read and checked yet",
+            )
+        })?;
+        let pinned = (
+            held.profile.chain().pinned_chain_id()?,
+            held.profile.chain().pinned_genesis_hash()?,
+        );
+        let (Some(chain_id), Some(genesis)) = pinned else {
+            return Err(BindingError::new(
+                "ChainNotPinned",
+                "the network's chain is not pinned: connect to it and confirm its chain first",
+            ));
+        };
+        let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let hrp = chain.hrp();
+        let options = match memo {
+            Some(memo) => json!({ "memo": memo }).to_string(),
+            None => String::new(),
+        };
+        let builder = Builder::new(&chain, schedule, &signer.address, nonce, &options)?;
+        let draft = builder.transfer(outputs)?;
+        let text = draft.preview_for(hrp.as_str(), Some(&signer.key))?;
+        let mut preview: Map<String, Value> = serde_json::from_str(&text)
+            .map_err(|_| BindingError::new("BadResponse", "the preview could not be read"))?;
+        // The chain the preview names is the profile's pin, held against the relay when the
+        // configuration was accepted, never a value the relay gave for this draft.
+        let network = held
+            .session
+            .pin()
+            .and_then(|pin| serde_json::from_str::<Value>(&pin).ok())
+            .and_then(|pin| pin.get("network").cloned())
+            .unwrap_or(Value::Null);
+        preview.insert("network".to_owned(), network);
+        preview.insert("chainId".to_owned(), json!(chain_id.to_string()));
+        preview.insert("genesisHash".to_owned(), json!(hex_encode(&genesis)));
+        let preview = Value::Object(preview);
+        let text = preview.to_string();
+        if state.drafts.items.len() >= MAX_HELD {
+            return Err(full("drafts"));
+        }
+        let digest = preview_digest(&text);
+        let number = state.number();
+        state.drafts.items.insert(
+            number,
+            HeldDraft {
+                draft,
+                key,
+                chain,
+                preview,
+                digest: digest.clone(),
+            },
+        );
+        Ok(json!({ "draft": number, "preview": text, "digest": digest }).to_string())
+    })
+}
+
+/// Signs the draft after the holder confirmed its preview: `digest` is the digest the draft's
+/// preview came with. A different digest is `PreviewMismatch` and nothing is signed; so is a
+/// signed transaction that does not read back as what was shown. The draft is spent. Returns
+/// JSON `{ signed, id, summary }`, with no signature in it.
+pub fn sign(draft: u32, digest: &str) -> Result<String> {
+    with(|state| {
+        let held = state.drafts.items.get(&draft).ok_or_else(released)?;
+        if held.digest != digest {
+            return Err(BindingError::new(
+                "PreviewMismatch",
+                "the confirmation is not of the preview of this draft: nothing was signed",
+            ));
+        }
+        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
+        let (signed, read) = sign_checked(&held.draft, &signer.key, &held.chain, &held.preview)?;
+        state.drafts.items.remove(&draft);
+        if state.signed.items.len() >= MAX_HELD {
+            return Err(full("signed transactions"));
+        }
+        let id = signed.id();
+        let number = state.number();
+        state.signed.items.insert(
+            number,
+            HeldSigned {
+                signed,
+                id: id.clone(),
+            },
+        );
+        Ok(json!({ "signed": number, "id": id, "summary": read }).to_string())
+    })
+}
+
+/// Drops a held draft.
+pub fn draft_release(draft: u32) -> Result<()> {
+    with(|state| {
+        state.drafts.items.remove(&draft);
+        Ok(())
+    })
+}
+
+/// The request that submits a signed transaction to the link's relay, held as a call. The signed
+/// bytes are in the request and nowhere else; the host sends it and gives the answer back to
+/// [`submit_outcome`].
+pub fn submit_request(link: u32, signed: u32) -> Result<String> {
+    with(|state| {
+        let held = state.signed.items.get(&signed).ok_or_else(released)?;
+        let args = json!({ "transactions": [held.signed.to_hex()] }).to_string();
+        let call = state
+            .links
+            .items
+            .get(&link)
+            .ok_or_else(released)?
+            .session
+            .prepare("submit", &args)?;
+        hold_call(state, call)
+    })
+}
+
+/// Reads the relay's answer to a submission of the signed transaction `signed`: JSON `{ id,
+/// broadcast }` when the node admitted it (the signed transaction is spent), `NotSent` with the
+/// node's stable refusal code when it did not (the signed transaction is kept, to be sent again:
+/// a node admits a transaction once, so it is never applied twice).
+pub fn submit_outcome(
+    signed: u32,
+    call: u32,
+    status: u16,
+    headers: &str,
+    body: &[u8],
+) -> Result<String> {
+    let answer = call_decode(call, status, headers, body)?;
+    let answer: SubmitAnswer = serde_json::from_str(&answer)
+        .map_err(|_| BindingError::new("BadResponse", "the relay's answer could not be read"))?;
+    with(|state| {
+        let id = state
+            .signed
+            .items
+            .get(&signed)
+            .ok_or_else(released)?
+            .id
+            .clone();
+        let ours = |list: &[iceroot_sdk::api::v2::TransactionIdentifier]| {
+            list.iter().any(|entry| entry.hash.to_hex() == id)
+        };
+        if !ours(&answer.accepted) {
+            // A verdict is the node's word about THIS transaction: an `excess` entry with its id or
+            // the refusal of its position (it is the only one sent, so index 0, and when the
+            // entry names an id, this one's). An answer with neither says nothing about it, so
+            // the outcome stays unknown.
+            let excess = answer
+                .excess
+                .iter()
+                .find(|entry| entry.transaction_identifier.hash.to_hex() == id)
+                .and_then(|entry| serde_json::to_value(entry.reason).ok())
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let invalid = answer.invalid.iter().find(|entry| {
+                entry.index == 0
+                    && entry
+                        .transaction_identifier
+                        .as_ref()
+                        .is_none_or(|entry| entry.hash.to_hex() == id)
+            });
+            let refusal = invalid.map(|entry| entry.refusal().code().to_owned());
+            let Some(reason) = excess.clone().or_else(|| refusal.clone()) else {
+                return Err(BindingError::new(
+                    "NoVerdict",
+                    "the relay's answer holds no verdict for this transaction",
+                ));
+            };
+            let details = match refusal {
+                Some(refusal) if excess.is_none() => {
+                    json!({ "reason": reason, "refusal": refusal })
+                }
+                _ => json!({ "reason": reason }),
+            };
+            return Err(BindingError::with_details(
+                "NotSent",
+                "the relay did not take the transaction: it was not sent",
+                details,
+            ));
+        }
+        let broadcast = ours(&answer.broadcast);
+        state.signed.items.remove(&signed);
+        Ok(json!({ "id": id, "broadcast": broadcast }).to_string())
+    })
+}
+
+/// Drops a held signed transaction.
+pub fn signed_release(signed: u32) -> Result<()> {
+    with(|state| {
+        state.signed.items.remove(&signed);
+        Ok(())
+    })
+}

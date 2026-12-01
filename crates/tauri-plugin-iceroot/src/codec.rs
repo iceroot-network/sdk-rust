@@ -48,6 +48,12 @@ impl Secret {
         self.0.as_mut_slice()
     }
 
+    /// A copy of the bytes, wiped when dropped, for a function that takes the bytes to overwrite
+    /// while the caller keeps its own.
+    pub(crate) fn copy(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.0.to_vec())
+    }
+
     /// The text, which must be UTF-8.
     pub(crate) fn text(&self, what: &str) -> Result<&str> {
         std::str::from_utf8(&self.0).map_err(|_| Error::argument(format!("{what} is not UTF-8")))

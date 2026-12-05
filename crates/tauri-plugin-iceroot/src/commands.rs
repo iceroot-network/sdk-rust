@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::codec::{Secret, SecretBytes, SecretText, from_hex, to_hex};
 use crate::error::{Error, Result};
-use crate::id::{self, DraftInfo, KeyInfo, SignedInfo, SubmitInfo};
+use crate::id::{self, AuthorizationInfo, DraftInfo, KeyInfo, SignedInfo, SubmitInfo};
 use crate::link::LinkInfo;
 use crate::state::{Iceroot, Page};
 use crate::wallet::{self, Restored, Sealed};
@@ -358,7 +358,7 @@ pub(crate) async fn id_pending_nonce<R: Runtime>(
     id::pending_nonce(&state, webview.label(), link, &address).await
 }
 
-// ---- the ID chain: a transfer -----------------------------------------------------------------
+// ---- the ID chain: transactions -----------------------------------------------------------------
 
 /// Builds a transfer from a held key's account and previews it from the unsigned bytes. `outputs`
 /// is JSON, `[{ address, amount }]`, amounts as decimal strings of base units.
@@ -373,6 +373,93 @@ pub(crate) async fn id_draft_transfer<R: Runtime>(
 ) -> Result<DraftInfo> {
     let page = page_of(&state, &webview);
     id::draft_transfer(&state, &page, link, key, &outputs, memo.as_deref()).await
+}
+
+/// Builds a burn of ROOT from a held key's account and previews it from the unsigned bytes.
+/// `amount` is a decimal string of base units.
+#[command]
+pub(crate) async fn id_draft_burn<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    amount: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_burn(&state, &page, link, key, &amount, memo.as_deref()).await
+}
+
+/// Builds a held key's account's vote and previews it from the unsigned bytes. `entries` is
+/// JSON, `[{ validator, basisPoints }]`; `[]` withdraws the vote.
+#[command]
+pub(crate) async fn id_draft_vote<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    entries: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_vote(&state, &page, link, key, &entries, memo.as_deref()).await
+}
+
+/// Builds the registration of a name by a held key's account and previews it from the unsigned
+/// bytes.
+#[command]
+pub(crate) async fn id_draft_name_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    name: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_name_register(&state, &page, link, key, &name, memo.as_deref()).await
+}
+
+/// Builds the claim of a name a holder authorized (JSON, as `id_name_authorization_sign` answers
+/// it) by a held key's new account, and previews it from the unsigned bytes.
+#[command]
+pub(crate) async fn id_draft_name_claim<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    authorization: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_name_claim(&state, &page, link, key, &authorization, memo.as_deref()).await
+}
+
+/// Prepares a held key's account's permission for `claimant` to claim its name, void from the
+/// height `expiry`, and previews it. Nothing is signed yet.
+#[command]
+pub(crate) async fn id_draft_name_authorization<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    name: String,
+    claimant: String,
+    expiry: u32,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_name_authorization(&state, &page, link, key, &name, &claimant, expiry).await
+}
+
+/// Signs a name authorization after its preview was confirmed, for the claimant's wallet.
+#[command]
+pub(crate) async fn id_name_authorization_sign<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    draft: u64,
+) -> Result<AuthorizationInfo> {
+    let page = page_of(&state, &webview);
+    id::sign_name_authorization(&state, &page, draft)
 }
 
 /// Signs a draft after its preview was confirmed. The signature stays in the plugin.

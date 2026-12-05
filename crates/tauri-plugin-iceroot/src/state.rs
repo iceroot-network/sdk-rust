@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
 use iceroot_sdk::phrase::Mnemonic;
-use iceroot_sdk_bindings::id::build::{Draft, Signed};
+use iceroot_sdk_bindings::id::build::{Authorization, Draft, Signed};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
 #[cfg(feature = "legacy")]
@@ -40,10 +40,17 @@ const MOST_HELD: usize = 32;
 /// decoy words another).
 const MOST_PHRASES: usize = 4;
 
-/// A transaction built and shown, waiting for the holder's confirmation: the draft, the key that
-/// will sign it, and the preview the holder was shown.
+/// What a held draft is: a transaction, or a name authorization (signed off chain by a holder for
+/// a claimant).
+pub(crate) enum Pending {
+    Transaction(Box<Draft>),
+    Authorization(Box<Authorization>),
+}
+
+/// A transaction or a name authorization built and shown, waiting for the holder's confirmation:
+/// what will be signed, the key that will sign it, and the preview the holder was shown.
 pub(crate) struct HeldDraft {
-    pub(crate) draft: Draft,
+    pub(crate) pending: Pending,
     pub(crate) key: u64,
     pub(crate) chain: IdChainHandle,
     pub(crate) link: u64,

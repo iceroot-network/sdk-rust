@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-name-authorization-sign"
+description = "Enables the id_name_authorization_sign command without any pre-configured scope."
+commands.allow = ["id_name_authorization_sign"]
+
+[[permission]]
+identifier = "deny-id-name-authorization-sign"
+description = "Denies the id_name_authorization_sign command without any pre-configured scope."
+commands.deny = ["id_name_authorization_sign"]

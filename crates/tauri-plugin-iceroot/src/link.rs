@@ -7,8 +7,8 @@
 //! relay, and the link says what it found so the application can keep it). A relay of another
 //! chain is refused with `WrongChain`; nothing is read from it and nothing is sent.
 //!
-//! Everything a link sends is a read of the account's nonce and the next block's fees, and the
-//! submission of a transaction this plugin signed. No key, phrase or password is ever part of a
+//! Everything a link sends is a read of an account's nonce, the next block's fees and the relay's
+//! configuration, and the submission of a transaction this plugin signed. No key, phrase or password is ever part of a
 //! request.
 
 use std::sync::Arc;
@@ -273,6 +273,46 @@ impl Link {
         details
             .next_nonce()
             .ok_or_else(|| Error::coded("NonceExhausted", "the account has no nonce left"))
+    }
+
+    /// The confirmed nonce of `address` and the height of the next block (the block the relay
+    /// read the account at, plus 1): what a name authorization is bound to and checked against.
+    pub(crate) async fn account_facts(&self, address: &str) -> Result<(u64, u64)> {
+        let call = self
+            .checked
+            .api()
+            .account_details(address, false)
+            .map_err(BindingError::from)?;
+        let details = self
+            .client
+            .exchange_v2(&self.checked, call.request(), |response| {
+                call.decode(response)
+            })
+            .await
+            .map_err(answer)?;
+        let next_height = details
+            .block_identifier
+            .index
+            .checked_add(1)
+            .ok_or_else(|| Error::coded("BadResponse", "the relay's height is out of range"))?;
+        Ok((details.nonce, next_height))
+    }
+
+    /// What the milestone in force says besides the fee floor (whether the asset release is on,
+    /// the name lists' version), read from the relay's configuration again and held to this
+    /// link's chain first.
+    pub(crate) async fn milestone_facts(&self) -> Result<relay::MilestoneFacts> {
+        let call = self.checked.api().configuration();
+        let configuration = self
+            .client
+            .exchange_v2(&self.checked, call.request(), |response| {
+                call.decode(response)
+            })
+            .await
+            .map_err(answer)?;
+        relay::check_configuration(self.chain.chain(), &configuration)
+            .map_err(BindingError::from)?;
+        Ok(relay::milestone_facts(&configuration).map_err(BindingError::from)?)
     }
 
     /// The fee schedule that judges the next block, from the relay's `networkFees`.

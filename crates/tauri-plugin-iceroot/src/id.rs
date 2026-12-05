@@ -1,5 +1,7 @@
-//! The work of the ID chain commands: post-quantum keys that stay here, the transfer built and
-//! previewed from the unsigned bytes, signed here and sent to the profile's relay.
+//! The work of the ID chain commands: post-quantum keys that stay here, transactions (a transfer,
+//! a burn, a vote, a name registration and a name claim) built and previewed from the unsigned
+//! bytes, signed here and sent to the profile's relay, and a holder's name authorization previewed
+//! and signed for its claimant.
 //!
 //! The commands in [`crate::commands`] are thin: each reads its arguments and calls one function
 //! of this module with the plugin's state and the page it was called from, so a native test calls
@@ -16,7 +18,7 @@
 //! nonce, the fee or the memo differ from what the holder was shown.
 
 use iceroot_sdk::Profile;
-use iceroot_sdk_bindings::id::build::Builder;
+use iceroot_sdk_bindings::id::build::{Authorization, Builder, Draft};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::id::signing::sign_checked;
@@ -26,7 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::codec::Secret;
 use crate::error::{Error, Result};
 use crate::link::{self, Link, hrp_of};
-use crate::state::{HeldDraft, HeldSigned, Iceroot, Page};
+use crate::state::{HeldDraft, HeldSigned, Iceroot, Page, Pending};
 
 /// A key the plugin holds, as the page sees it.
 #[derive(Debug, Serialize)]
@@ -163,18 +165,9 @@ pub(crate) fn key_info(
     })
 }
 
-/// Builds a transfer of ROOT from the held key's account: reads the account's next nonce (pending
-/// transactions counted) and the next block's fee floor from the link's relay, builds the
-/// transaction at the floor, and previews it. `outputs` is JSON, `[{ address, amount }]` with
-/// amounts as decimal strings of base units; `memo` is at most 255 bytes.
-pub(crate) async fn draft_transfer(
-    state: &Iceroot,
-    page: &Page,
-    link_number: u64,
-    key: u64,
-    outputs: &str,
-    memo: Option<&str>,
-) -> Result<DraftInfo> {
+/// The link on which `key` builds a transaction for `page`, and the key's address there: the
+/// chain must be pinned, and the key opened for the link's profile.
+fn link_for(state: &Iceroot, page: &Page, link_number: u64, key: u64) -> Result<(Link, String)> {
     let link = state.link(&page.label, link_number)?;
     // A transaction is built only on the chain the holder pinned: the preview names that chain, not
     // the one the relay says it is.
@@ -193,20 +186,24 @@ pub(crate) async fn draft_transfer(
         ));
     }
     let sender = state.with_id_key(&page.label, key, |key| Ok(key.address(link.hrp)?))?;
-    let nonce = link.next_nonce(&sender).await?;
-    let fees = link.next_block_fees().await?;
-    let options = match memo {
-        Some(memo) => json!({ "memo": memo }).to_string(),
-        None => String::new(),
-    };
-    let builder = Builder::new(&link.chain, &fees, &sender, &nonce.to_string(), &options)?;
-    let draft = builder.transfer(outputs)?;
-    let preview = state.with_id_key(&page.label, key, |held| preview_of(&draft, &link, held))?;
+    Ok((link, sender))
+}
+
+/// Holds `pending` with its `preview` for `page` and answers its number and the preview's text.
+fn hold(
+    state: &Iceroot,
+    page: &Page,
+    link: &Link,
+    link_number: u64,
+    key: u64,
+    pending: Pending,
+    preview: Value,
+) -> Result<DraftInfo> {
     let text = preview.to_string();
     let number = state.add_draft(
         page,
         HeldDraft {
-            draft,
+            pending,
             key,
             chain: link.chain.clone(),
             link: link_number,
@@ -219,13 +216,221 @@ pub(crate) async fn draft_transfer(
     })
 }
 
-fn preview_of(
-    draft: &iceroot_sdk_bindings::id::build::Draft,
-    link: &Link,
-    key: &IdKey,
-) -> Result<Value> {
-    let text = draft.preview_for(link.hrp.as_str(), Some(key))?;
-    let mut preview: Map<String, Value> = serde_json::from_str(&text)
+/// How a draft's builder is set up besides the sender, the nonce and the memo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Milestone {
+    /// The builder's own rules (a transfer of ROOT, a burn, a vote).
+    Builder,
+    /// The rules the milestone of the relay's configuration states (a name).
+    Relay,
+}
+
+/// Builds a transaction of the held key's account with `make`: reads the account's next nonce
+/// (pending transactions counted) and the next block's fee floor from the link's relay, builds the
+/// transaction at the floor, and previews it. `memo` is at most 255 bytes.
+async fn draft_with(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    memo: Option<&str>,
+    milestone: Milestone,
+    make: impl FnOnce(&Builder, &Link) -> Result<Draft>,
+) -> Result<DraftInfo> {
+    let (link, sender) = link_for(state, page, link_number, key)?;
+    let nonce = link.next_nonce(&sender).await?;
+    let fees = link.next_block_fees().await?;
+    let facts = match milestone {
+        Milestone::Builder => None,
+        Milestone::Relay => Some(link.milestone_facts().await?),
+    };
+    let options = match memo {
+        Some(memo) => json!({ "memo": memo }).to_string(),
+        None => String::new(),
+    };
+    let mut builder = Builder::new(&link.chain, &fees, &sender, &nonce.to_string(), &options)?;
+    if let Some(facts) = facts {
+        builder = builder.with_milestone(facts)?;
+    }
+    let draft = make(&builder, &link)?;
+    let preview = state.with_id_key(&page.label, key, |held| preview_of(&draft, &link, held))?;
+    hold(
+        state,
+        page,
+        &link,
+        link_number,
+        key,
+        Pending::Transaction(Box::new(draft)),
+        preview,
+    )
+}
+
+/// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON,
+/// `[{ address, amount }]` with amounts as decimal strings of base units. See [`draft_with`].
+pub(crate) async fn draft_transfer(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    outputs: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| Ok(builder.transfer(outputs)?),
+    )
+    .await
+}
+
+/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
+/// [`draft_with`].
+pub(crate) async fn draft_burn(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    amount: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| Ok(builder.burn(amount)?),
+    )
+    .await
+}
+
+/// Builds the account's vote and previews it: `entries` is JSON `[{ validator, basisPoints }]`,
+/// 20 to 53 validators summing to 10,000 basis points; `[]` withdraws the vote. See
+/// [`draft_with`].
+pub(crate) async fn draft_vote(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    entries: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| Ok(builder.vote(entries)?),
+    )
+    .await
+}
+
+/// Builds the registration of `name` and previews it, judged by the name lists of the milestone
+/// the relay's configuration states. See [`draft_with`].
+pub(crate) async fn draft_name_register(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    name: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.name_register(name)?),
+    )
+    .await
+}
+
+/// Builds the claim of the name `authorization` (JSON `{ name, holder, claimant, holderNonce,
+/// expiry, entries }`, as [`sign_name_authorization`] answers it on the holder's side) gives the
+/// held key's account, and previews it. The claim is the account's first transaction. The
+/// holder's confirmed nonce and the next block's height are read from the relay: a stale or
+/// expired authorization is refused here. See [`draft_with`].
+pub(crate) async fn draft_name_claim(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    authorization: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    let link = state.link(&page.label, link_number)?;
+    let authorization = Authorization::from_json(&link.chain, authorization)?;
+    let (holder_nonce, next_height) = link
+        .account_facts(&authorization.holder(&link.chain))
+        .await?;
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| {
+            Ok(builder.name_claim(
+                &authorization,
+                &holder_nonce.to_string(),
+                &next_height.to_string(),
+            )?)
+        },
+    )
+    .await
+}
+
+/// Prepares the held key's account's permission for `claimant` (address text) to claim its name
+/// `name`, void from the height `expiry`, and previews it. It is bound to the account's confirmed
+/// nonce, read from the relay. Nothing is signed until [`sign_name_authorization`].
+pub(crate) async fn draft_name_authorization(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    name: &str,
+    claimant: &str,
+    expiry: u32,
+) -> Result<DraftInfo> {
+    let (link, holder) = link_for(state, page, link_number, key)?;
+    let (holder_nonce, _) = link.account_facts(&holder).await?;
+    let authorization = Authorization::new(
+        &link.chain,
+        name,
+        &holder,
+        claimant,
+        &holder_nonce.to_string(),
+        expiry,
+    )?;
+    let preview = chain_preview(&authorization.preview(&link.chain), &link)?;
+    hold(
+        state,
+        page,
+        &link,
+        link_number,
+        key,
+        Pending::Authorization(Box::new(authorization)),
+        preview,
+    )
+}
+
+fn preview_of(draft: &Draft, link: &Link, key: &IdKey) -> Result<Value> {
+    chain_preview(&draft.preview_for(link.hrp.as_str(), Some(key))?, link)
+}
+
+/// The preview `text` with the chain the profile pins.
+fn chain_preview(text: &str, link: &Link) -> Result<Value> {
+    let mut preview: Map<String, Value> = serde_json::from_str(text)
         .map_err(|_| Error::coded("BadResponse", "the preview could not be read"))?;
     // The chain the preview names is the profile's pin (checked against the relay when the link
     // opened), never a value the relay or the page gave for this draft.
@@ -245,12 +450,17 @@ fn preview_of(
 pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInfo> {
     let (signed, link, summary) = state.with(&page.label, |handles| {
         let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
+        let Pending::Transaction(transaction) = &held.pending else {
+            return Err(Error::argument(
+                "this draft is a name authorization: it is signed by id_name_authorization_sign",
+            ));
+        };
         let key = handles
             .id_keys
             .get(&held.key)
             .ok_or_else(Error::key_released)?;
         let (signed, read) =
-            sign_checked(&held.draft, key, &held.chain, &held.preview).map_err(Error::from)?;
+            sign_checked(transaction, key, &held.chain, &held.preview).map_err(Error::from)?;
         let link = held.link;
         handles.drafts.remove(&draft);
         Ok::<_, Error>((signed, link, read.to_string()))
@@ -262,6 +472,67 @@ pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInf
         id,
         summary,
     })
+}
+
+/// The members a name authorization's preview is written with, which must still hold when it is
+/// signed.
+const AUTHORIZATION_SHARED: [&str; 6] = [
+    "kind",
+    "name",
+    "holder",
+    "claimant",
+    "holderNonce",
+    "expiry",
+];
+
+/// A name authorization signed here, as the claimant's wallet takes it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AuthorizationInfo {
+    /// JSON `{ name, holder, claimant, holderNonce, expiry, entries }`: the entry's signature is
+    /// meant for the claimant, like a message signature for a website.
+    pub(crate) authorization: String,
+}
+
+/// Signs the name authorization the holder confirmed with the key it was made for, as member 0.
+/// The draft is spent. Refuses (`PreviewMismatch`) when the authorization no longer reads as its
+/// preview.
+pub(crate) fn sign_name_authorization(
+    state: &Iceroot,
+    page: &Page,
+    draft: u64,
+) -> Result<AuthorizationInfo> {
+    let authorization = state.with(&page.label, |handles| {
+        let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
+        let Pending::Authorization(authorization) = &held.pending else {
+            return Err(Error::argument(
+                "this draft is a transaction: it is signed by id_draft_sign",
+            ));
+        };
+        // The preview is written again from the authorization and must still be the one shown.
+        let again: Value = serde_json::from_str(&authorization.preview(&held.chain))
+            .map_err(|_| Error::coded("BadResponse", "the preview could not be read"))?;
+        if AUTHORIZATION_SHARED
+            .iter()
+            .any(|member| again.get(member) != held.preview.get(member))
+        {
+            return Err(Error::coded(
+                "PreviewMismatch",
+                "the authorization is not the one that was shown: nothing was signed",
+            ));
+        }
+        let key = handles
+            .id_keys
+            .get(&held.key)
+            .ok_or_else(Error::key_released)?;
+        let signed = authorization
+            .sign(&[(0, key)])
+            .map_err(Error::from)?
+            .to_json(&held.chain);
+        handles.drafts.remove(&draft);
+        Ok::<_, Error>(signed)
+    })?;
+    state.deliver(page, AuthorizationInfo { authorization })
 }
 
 /// Sends the signed transaction to its link's relay. On success the signed transaction is spent;

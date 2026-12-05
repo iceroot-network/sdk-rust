@@ -319,6 +319,54 @@
           "markdownDescription": "Denies the id_amount_parse command without any pre-configured scope."
         },
         {
+          "description": "Enables the id_draft_burn command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-burn",
+          "markdownDescription": "Enables the id_draft_burn command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_burn command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-burn",
+          "markdownDescription": "Denies the id_draft_burn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_name_authorization command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-name-authorization",
+          "markdownDescription": "Enables the id_draft_name_authorization command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_name_authorization command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-name-authorization",
+          "markdownDescription": "Denies the id_draft_name_authorization command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_name_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-name-claim",
+          "markdownDescription": "Enables the id_draft_name_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_name_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-name-claim",
+          "markdownDescription": "Denies the id_draft_name_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_name_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-name-register",
+          "markdownDescription": "Enables the id_draft_name_register command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_name_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-name-register",
+          "markdownDescription": "Denies the id_draft_name_register command without any pre-configured scope."
+        },
+        {
           "description": "Enables the id_draft_release command without any pre-configured scope.",
           "type": "string",
           "const": "allow-id-draft-release",
@@ -353,6 +401,18 @@
           "type": "string",
           "const": "deny-id-draft-transfer",
           "markdownDescription": "Denies the id_draft_transfer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_vote command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-vote",
+          "markdownDescription": "Enables the id_draft_vote command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_vote command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-vote",
+          "markdownDescription": "Denies the id_draft_vote command without any pre-configured scope."
         },
         {
           "description": "Enables the id_key_from_phrase command without any pre-configured scope.",
@@ -425,6 +485,18 @@
           "type": "string",
           "const": "deny-id-link-open",
           "markdownDescription": "Denies the id_link_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_name_authorization_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-name-authorization-sign",
+          "markdownDescription": "Enables the id_name_authorization_sign command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_name_authorization_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-name-authorization-sign",
+          "markdownDescription": "Denies the id_name_authorization_sign command without any pre-configured scope."
         },
         {
           "description": "Enables the id_pending_nonce command without any pre-configured scope.",
@@ -799,10 +871,10 @@
           "markdownDescription": "Denies the wallet_unlock command without any pre-configured scope."
         },
         {
-          "description": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is\n`allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
+          "description": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is\n`allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`"
+          "markdownDescription": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`"
         },
         {
           "description": "The commands of the plugin's test build (the feature `test-seams`), for the SDK's own tests: ownership proofs with fixed auxiliary randomness, keystores with given salts and nonces under lowered bounds, and the constants of the vote library and the keystore. A build without the feature has none of these commands, so this permission allows nothing there. Never grant it in an application.\n",

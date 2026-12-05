@@ -1,8 +1,9 @@
 ## Default Permission
 
 Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership
-proofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
-`allow-keystore-decrypt`.
+proofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and
+name authorizations. Reading the recovery phrase out of a keystore, which only a backup screen
+needs, is `allow-keystore-decrypt`.
 
 #### This default permission set includes the following:
 
@@ -31,6 +32,12 @@ proofs (in a build with the feature `legacy`) and the ID chain's keys, links and
 - `allow-id-link-close`
 - `allow-id-pending-nonce`
 - `allow-id-draft-transfer`
+- `allow-id-draft-burn`
+- `allow-id-draft-vote`
+- `allow-id-draft-name-register`
+- `allow-id-draft-name-claim`
+- `allow-id-draft-name-authorization`
+- `allow-id-name-authorization-sign`
 - `allow-id-draft-sign`
 - `allow-id-draft-release`
 - `allow-id-signed-submit`
@@ -95,6 +102,110 @@ Enables the id_amount_parse command without any pre-configured scope.
 <td>
 
 Denies the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-burn`
+
+</td>
+<td>
+
+Enables the id_draft_burn command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-burn`
+
+</td>
+<td>
+
+Denies the id_draft_burn command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-name-authorization`
+
+</td>
+<td>
+
+Enables the id_draft_name_authorization command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-name-authorization`
+
+</td>
+<td>
+
+Denies the id_draft_name_authorization command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-name-claim`
+
+</td>
+<td>
+
+Enables the id_draft_name_claim command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-name-claim`
+
+</td>
+<td>
+
+Denies the id_draft_name_claim command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-name-register`
+
+</td>
+<td>
+
+Enables the id_draft_name_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-name-register`
+
+</td>
+<td>
+
+Denies the id_draft_name_register command without any pre-configured scope.
 
 </td>
 </tr>
@@ -173,6 +284,32 @@ Enables the id_draft_transfer command without any pre-configured scope.
 <td>
 
 Denies the id_draft_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-vote`
+
+</td>
+<td>
+
+Enables the id_draft_vote command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-vote`
+
+</td>
+<td>
+
+Denies the id_draft_vote command without any pre-configured scope.
 
 </td>
 </tr>
@@ -329,6 +466,32 @@ Enables the id_link_open command without any pre-configured scope.
 <td>
 
 Denies the id_link_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-name-authorization-sign`
+
+</td>
+<td>
+
+Enables the id_name_authorization_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-name-authorization-sign`
+
+</td>
+<td>
+
+Denies the id_name_authorization_sign command without any pre-configured scope.
 
 </td>
 </tr>

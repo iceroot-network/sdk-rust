@@ -25,8 +25,8 @@ use heartwood_crypto::transactions::registry::OperationKind;
 use heartwood_crypto::transactions::serialiser::encode_unsigned;
 use heartwood_crypto::transactions::types::{Operation, ProvenKey, RotateTarget};
 use heartwood_primitives::signing::SigningScope;
-use heartwood_primitives::{AnyPublicKey, KeyRole};
-use iceroot_sdk_core::amount::Amount;
+use heartwood_primitives::{AnyPublicKey, AssetId as WireAsset, KeyRole};
+use iceroot_sdk_core::amount::{Amount, AssetId};
 
 use crate::address::IdAddress;
 use crate::amount::{from_wire, to_wire};
@@ -170,6 +170,16 @@ impl IdBuilder {
         Ok(self)
     }
 
+    /// The same builder for a network on which the asset release is in force: `seedbed.assets`
+    /// of the milestone values at the next block's height ([`crate::relay::milestone_facts`]).
+    /// The decoder then reads a transfer of another asset than ROOT, which it refuses otherwise
+    /// (`asset_not_accepted`), as every node of a network without the release does. A later
+    /// [`IdBuilder::with_rules`] replaces the switch with the rules' own.
+    pub fn with_assets(mut self) -> IdBuilder {
+        self.rules.seedbed.assets = true;
+        self
+    }
+
     /// The same builder with the memo `text`, at most 255 bytes.
     pub fn with_memo(mut self, text: &str) -> Result<IdBuilder, Error> {
         self.memo = Memo::new(text).map_err(BuildError::Memo)?;
@@ -216,6 +226,24 @@ impl IdBuilder {
             .map(|(address, amount)| (address.to_wire(), to_wire(*amount)))
             .collect();
         self.draft(|builder| builder.transfer(&outputs))
+    }
+
+    /// `TRANSFER` of the asset `asset` to each recipient, in the order given: 1 to 256
+    /// recipients, each amount above 0 in the asset's base units. The body is Heartwood Core's
+    /// (`docs/spec/assets.md`: the asset id, then the lines of [`IdBuilder::transfer`]); the fee
+    /// is in ROOT and its floor is a transfer's. An asset other than ROOT needs
+    /// [`IdBuilder::with_assets`]; for ROOT this is [`IdBuilder::transfer`].
+    pub fn transfer_asset(
+        &self,
+        asset: AssetId,
+        outputs: &[(IdAddress, Amount)],
+    ) -> Result<IdDraft, Error> {
+        let asset = WireAsset::from_bytes(asset.to_bytes());
+        let outputs: Vec<_> = outputs
+            .iter()
+            .map(|(address, amount)| (address.to_wire(), to_wire(*amount)))
+            .collect();
+        self.draft(|builder| builder.transfer_asset(asset, &outputs))
     }
 
     /// `BURN` of `amount` of ROOT.

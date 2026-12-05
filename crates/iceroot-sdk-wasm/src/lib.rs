@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 44] = [
+pub const EXPORTS: [&str; 45] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -56,6 +56,7 @@ pub const EXPORTS: [&str; 44] = [
     "feesNew",
     "signingFacts",
     "draftTransfer",
+    "draftAssetTransfer",
     "draftBurn",
     "draftVote",
     "draftNameRegister",
@@ -312,6 +313,29 @@ pub fn draft_transfer(
         fees,
         key,
         nonce,
+        outputs,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews a transfer of another asset (under the asset release the relay's
+/// milestone states): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAssetTransfer)]
+pub fn draft_asset_transfer(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    outputs: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_asset_transfer(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
         outputs,
         memo.as_deref(),
     )?)

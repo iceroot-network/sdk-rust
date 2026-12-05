@@ -31,6 +31,7 @@ callRelease
 feesNew
 signingFacts
 draftTransfer
+draftAssetTransfer
 draftBurn
 draftVote
 draftNameRegister

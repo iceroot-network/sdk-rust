@@ -662,6 +662,65 @@ fn an_authorization_crosses_wallets_as_json_and_the_claim_preview_names_it() {
 }
 
 #[test]
+fn an_asset_transfer_is_built_under_the_asset_release_and_names_its_asset() {
+    use iceroot_sdk_id::relay::MilestoneFacts;
+    let (alice, bob) = (key("asset alice"), key("asset bob"));
+    let asset = "ab".repeat(32);
+    let outputs = json!([{ "address": address(&bob), "amount": "700" }]).to_string();
+    // Before the asset release Heartwood's decoder refuses another asset, and nothing is built.
+    let refused = builder(&alice, "1", "")
+        .transfer_asset(&asset, &outputs)
+        .unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    assert_eq!(refused.details()["reason"], "asset_not_accepted");
+    // The milestone in force turns it on.
+    let released = builder(&alice, "1", "")
+        .with_milestone(MilestoneFacts {
+            assets: true,
+            name_list_version: None,
+        })
+        .unwrap();
+    let draft = released.transfer_asset(&asset, &outputs).unwrap();
+    let preview: Value = serde_json::from_str(&draft.preview("tice").unwrap()).unwrap();
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["operation"]["asset"], asset);
+    assert_eq!(preview["operation"]["outputs"][0]["amount"], "700");
+    // The fee floor is a ROOT transfer's of the same length.
+    let root = builder(&alice, "1", "").transfer(&outputs).unwrap();
+    assert_eq!(summary(&draft)["feeFloor"], summary(&root)["feeFloor"]);
+    // A ROOT transfer's preview names no asset, as before.
+    let root_preview: Value = serde_json::from_str(&root.preview("tice").unwrap()).unwrap();
+    assert!(root_preview["operation"].get("asset").is_none());
+    // The signed bytes read back the same, the asset named.
+    let signed = draft.sign(&[(0, &alice)]).unwrap();
+    let read = read(&signed);
+    for member in SHARED {
+        assert_eq!(read[member], preview[member], "{member}");
+    }
+    // The option gives the same transaction; the asset id of ROOT is the ROOT transfer.
+    let by_option = builder(&alice, "1", r#"{"assets":true}"#)
+        .transfer_asset(&asset, &outputs)
+        .unwrap();
+    assert_eq!(by_option.id(), draft.id());
+    let as_root = builder(&alice, "1", "")
+        .transfer_asset(&"0".repeat(64), &outputs)
+        .unwrap();
+    assert_eq!(as_root.id(), root.id());
+    // An asset id that is not 64 lower-case hexadecimal digits is refused.
+    for bad in ["AB".repeat(32), "ab".repeat(31), String::new()] {
+        assert!(released.transfer_asset(&bad, &outputs).is_err(), "{bad}");
+    }
+    let option = Builder::new(
+        &chain(),
+        &FeeScheduleHandle::first_milestone(),
+        &address(&alice),
+        "1",
+        r#"{"assets":"yes"}"#,
+    );
+    assert_eq!(option.unwrap_err().code(), "InvalidArgument");
+}
+
+#[test]
 fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
     use iceroot_sdk_id::relay::MilestoneFacts;
     let alice = key("milestone names");

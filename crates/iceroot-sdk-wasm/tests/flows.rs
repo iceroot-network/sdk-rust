@@ -421,6 +421,65 @@ fn a_burn_a_vote_and_a_name_are_previewed_confirmed_by_digest_and_signed() {
 }
 
 #[test]
+fn an_asset_transfer_is_built_only_under_the_asset_release_the_relay_states() {
+    let (link, fees, key, other) = linked(&profile());
+    let to = parse(&ops::key_info(other).unwrap())["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asset = "ab".repeat(32);
+    let outputs = json!([{ "address": to, "amount": "700" }]).to_string();
+    // The configuration fixture's milestone has no asset release: nothing is built or held.
+    let refused = ops::draft_asset_transfer(link, fees, key, "2", &asset, &outputs, None);
+    let refused = refused.unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert_eq!(refused.details()["reason"], "asset_not_accepted");
+    // The asset id of ROOT is the transfer of ROOT, the same transaction as `draftTransfer`'s.
+    let root = parse(
+        &ops::draft_asset_transfer(link, fees, key, "2", &"0".repeat(64), &outputs, None).unwrap(),
+    );
+    let plain = parse(&ops::draft_transfer(link, fees, key, "2", &outputs, None).unwrap());
+    let (root_preview, plain_preview) = (
+        parse(root["preview"].as_str().unwrap()),
+        parse(plain["preview"].as_str().unwrap()),
+    );
+    assert_eq!(root_preview["id"], plain_preview["id"]);
+    assert!(root_preview["operation"].get("asset").is_none());
+
+    // A relay whose milestone has the asset release on.
+    let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    configuration["milestone"]["seedbed.assets"] = json!(true);
+    let released = ops::link_new(&profile(), "devnet").unwrap();
+    ops::link_configuration(released).unwrap();
+    ops::link_accept(released, 200, "[]", configuration.to_string().as_bytes()).unwrap();
+    let drafted = parse(
+        &ops::draft_asset_transfer(released, fees, key, "2", &asset, &outputs, Some("stock"))
+            .unwrap(),
+    );
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["memo"], "stock");
+    assert_eq!(preview["operation"]["asset"], asset);
+    assert_eq!(preview["operation"]["outputs"][0]["amount"], "700");
+    // The fee is in ROOT, at the floor of a ROOT transfer of the same length.
+    let same =
+        parse(&ops::draft_transfer(released, fees, key, "2", &outputs, Some("stock")).unwrap());
+    assert_eq!(
+        preview["fee"],
+        parse(same["preview"].as_str().unwrap())["fee"]
+    );
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["operation"]["asset"], asset);
+    // An asset id that is not 64 lower-case hexadecimal digits is refused.
+    for bad in ["AB".repeat(32), "ab".repeat(31)] {
+        assert!(
+            ops::draft_asset_transfer(released, fees, key, "2", &bad, &outputs, None).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn a_name_moves_to_a_new_account_on_an_authorization_the_holder_confirmed() {
     let (link, fees, holder, claimant) = linked(&profile());
     let drafted = parse(

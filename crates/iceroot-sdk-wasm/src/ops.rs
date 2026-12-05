@@ -860,6 +860,31 @@ pub fn draft_transfer(
     )
 }
 
+/// Builds a transfer of the asset `asset` (its id, 64 lower-case hexadecimal digits) from the held
+/// key's account and previews it, the asset named in the preview's operation. `outputs` is as for
+/// [`draft_transfer`], amounts in the asset's base units; the fee is in ROOT. Another asset than
+/// ROOT is built only when the milestone the relay's checked configuration states has the asset
+/// release on (`seedbed.assets`). See [`draft_with`].
+pub fn draft_asset_transfer(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    outputs: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.transfer_asset(asset, outputs),
+    )
+}
+
 /// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
 /// [`draft_with`].
 pub fn draft_burn(

@@ -175,10 +175,11 @@ pub struct Builder {
 impl Builder {
     /// A builder for a transaction of `sender` (address text) with `nonce` (a decimal string, the
     /// account's next nonce, from 1) on `chain`, paying fees by `fees`. `options` is a JSON object
-    /// (or empty text): `{ memo?, fee?, signers?, nameListVersion? }` with the memo at most 255
-    /// bytes, the fee choice (see [`Builder`]'s module), the members that will sign (default
-    /// `[0]`) and the version of the name lists in force (default 1). The transaction rules are
-    /// the fresh genesis's.
+    /// (or empty text): `{ memo?, fee?, signers?, nameListVersion?, assets? }` with the memo at
+    /// most 255 bytes, the fee choice (see [`Builder`]'s module), the members that will sign
+    /// (default `[0]`), the version of the name lists in force (default 1) and whether the asset
+    /// release is in force (default `false`). The transaction rules are otherwise the fresh
+    /// genesis's.
     pub fn new(
         chain: &IdChainHandle,
         fees: &FeeScheduleHandle,
@@ -217,9 +218,16 @@ impl Builder {
         let options = json::parse_object(options, "the options")?;
         only(
             &options,
-            &["memo", "fee", "signers", "nameListVersion"],
+            &["memo", "fee", "signers", "nameListVersion", "assets"],
             "the options",
         )?;
+        if let Some(assets) = json::optional(&options, "assets") {
+            match assets.as_bool() {
+                Some(true) => inner = inner.with_assets(),
+                Some(false) => {}
+                None => return Err(BindingError::argument("assets is not true or false")),
+            }
+        }
         if let Some(version) = json::optional(&options, "nameListVersion") {
             let version = version
                 .as_u64()
@@ -250,12 +258,16 @@ impl Builder {
         Ok(Builder { inner, hrp })
     }
 
-    /// The same builder with what the milestone in force says ([`iceroot_sdk_id::relay::milestone_facts`] of the
-    /// relay's checked configuration): the name lists of its `names.listVersion`, when it sets
-    /// one. A version this release does not know is refused.
+    /// The same builder with what the milestone in force says
+    /// ([`iceroot_sdk_id::relay::milestone_facts`] of the relay's checked configuration): the name
+    /// lists of its `names.listVersion`, when it sets one, and the asset release when its
+    /// `seedbed.assets` is on. A version this release does not know is refused.
     pub fn with_milestone(mut self, facts: MilestoneFacts) -> Result<Builder> {
         if let Some(version) = facts.name_list_version {
             self.inner = self.inner.with_name_rules(NameRules::for_version(version)?);
+        }
+        if facts.assets {
+            self.inner = self.inner.with_assets();
         }
         Ok(self)
     }
@@ -279,10 +291,27 @@ impl Builder {
     /// `TRANSFER` of ROOT: `outputs` is `[{ address, amount }]`, 1 to 256 recipients in the order
     /// given, each amount above 0.
     pub fn transfer(&self, outputs: &str) -> Result<Draft> {
+        let lines = self.outputs(outputs)?;
+        Ok(self.draft(self.inner.transfer(&lines)?))
+    }
+
+    /// `TRANSFER` of the asset `asset` (its id: 64 lower-case hexadecimal digits): `outputs` as
+    /// for [`Builder::transfer`], each amount in the asset's base units. The fee is in ROOT, at a
+    /// transfer's floor. Another asset than ROOT is built only under the asset release (the
+    /// milestone's `seedbed.assets`, [`Builder::with_milestone`], or the option `assets`), as
+    /// Heartwood's decoder reads it; before it the refusal is `BuildRefused` with the problem
+    /// `asset_not_accepted`. The asset id of ROOT gives the transfer of ROOT.
+    pub fn transfer_asset(&self, asset: &str, outputs: &str) -> Result<Draft> {
+        let asset = iceroot_sdk_id::amount::parse_asset_id(asset)?;
+        let lines = self.outputs(outputs)?;
+        Ok(self.draft(self.inner.transfer_asset(asset, &lines)?))
+    }
+
+    fn outputs(&self, outputs: &str) -> Result<Vec<(IdAddress, Amount)>> {
         let value: Value = serde_json::from_str(outputs).map_err(|error| {
             BindingError::argument(format!("the outputs are not JSON: {error}"))
         })?;
-        let lines = value
+        value
             .as_array()
             .ok_or_else(|| BindingError::argument("the outputs are not an array"))?
             .iter()
@@ -294,8 +323,7 @@ impl Builder {
                     amount_member(line, "amount")?,
                 ))
             })
-            .collect::<Result<Vec<(IdAddress, Amount)>>>()?;
-        Ok(self.draft(self.inner.transfer(&lines)?))
+            .collect()
     }
 
     /// `BURN` of `amount` (a decimal string) of ROOT.
@@ -447,12 +475,28 @@ impl Builder {
 fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
     match operation {
-        Operation::Transfer(transfer) => json!({
-            "outputs": transfer.lines.iter().map(|line| json!({
-                "address": text(&line.recipient),
-                "amount": line.amount.to_string(),
-            })).collect::<Vec<_>>(),
-        }),
+        Operation::Transfer(transfer) => {
+            let mut body = Map::new();
+            // A transfer of ROOT reads as it always has; any other asset is named, so that a
+            // holder never takes it for ROOT.
+            if transfer.asset_id != [0; 32] {
+                body.insert("asset".into(), json!(hex_encode(&transfer.asset_id)));
+            }
+            body.insert(
+                "outputs".into(),
+                json!(
+                    transfer
+                        .lines
+                        .iter()
+                        .map(|line| json!({
+                            "address": text(&line.recipient),
+                            "amount": line.amount.to_string(),
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            Value::Object(body)
+        }
         Operation::Burn(burn) => json!({ "amount": burn.amount.to_string() }),
         Operation::Vote(vote) => json!({
             "entries": vote.entries.iter().map(|entry| json!({

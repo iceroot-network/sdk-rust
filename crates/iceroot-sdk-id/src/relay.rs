@@ -4,8 +4,9 @@
 //! The client holds each relay to a [`ChainPin`]: [`pin_of_profile`] takes it from the profile's
 //! options (the values the validated constructors checked), [`pin_of_chain`] from a loaded
 //! [`IdChain`]. [`check_configuration`] holds a relay's checked configuration to an [`IdChain`]
-//! once more (address prefix, network name), and [`fee_schedule`] reads the fee floor from the
-//! milestone the configuration states, with the same code the builders use.
+//! once more (address prefix, network name), [`fee_schedule`] reads the fee floor from the
+//! milestone the configuration states, with the same code the builders use, and
+//! [`milestone_facts`] reads from it whether the asset release is on and the name lists' version.
 
 use heartwood_crypto::managers::Milestones;
 use heartwood_crypto::transactions::registry::OperationKind;
@@ -88,12 +89,42 @@ fn hrp_of(text: &str) -> Option<WireHrp> {
 /// configuration names one at the next height (`next_milestone`): a builder that is about to
 /// sign across a milestone reads `/network/fees` and the configuration again.
 pub fn fee_schedule(configuration: &Configuration) -> Result<FeeSchedule, Error> {
+    Ok(FeeSchedule::from_params(
+        tip_milestone(configuration)?.at(1),
+    )?)
+}
+
+/// The milestone the configuration states, loaded with Heartwood Core's loader as a file of one
+/// entry at height 1.
+fn tip_milestone(configuration: &Configuration) -> Result<Milestones, Error> {
     let hrp = hrp_of(&configuration.hrp).ok_or(ChainProblem::NoPrefix)?;
     let mut entry: Map<String, Value> = configuration.milestone.clone();
     entry.insert("height".to_owned(), json!(1));
     let document = json!({ "milestones": [Value::Object(entry)] });
-    let milestones = Milestones::load(&document.to_string(), hrp)?;
-    Ok(FeeSchedule::from_params(milestones.at(1))?)
+    Ok(Milestones::load(&document.to_string(), hrp)?)
+}
+
+/// What a builder takes from the milestone in force besides the fee floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MilestoneFacts {
+    /// Whether the asset release's `seedbed.assets` is on: a transfer of another asset than ROOT
+    /// is read by the node only then (`IdBuilder::with_assets`).
+    pub assets: bool,
+    /// The version of the name lists (`names.listVersion`), when the milestone sets one
+    /// (`NameRules::for_version`).
+    pub name_list_version: Option<u32>,
+}
+
+/// The facts of [`MilestoneFacts`] the node's configuration states: the milestone in force at
+/// the tip, read with Heartwood Core's loader as [`fee_schedule`] reads it. Like the fee floor,
+/// they are the tip's: a builder about to sign across a milestone reads the configuration again.
+pub fn milestone_facts(configuration: &Configuration) -> Result<MilestoneFacts, Error> {
+    let milestones = tip_milestone(configuration)?;
+    let params = milestones.at(1);
+    Ok(MilestoneFacts {
+        assets: params.seedbed_features().assets,
+        name_list_version: params.names_list_version.map(u32::from),
+    })
 }
 
 /// The fee floor for the next block, from `/network/fees`: the base rate, the allowance per

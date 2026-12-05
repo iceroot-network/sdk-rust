@@ -31,6 +31,12 @@ callRelease
 feesNew
 signingFacts
 draftTransfer
+draftBurn
+draftVote
+draftNameRegister
+draftNameClaim
+draftNameAuthorization
+signNameAuthorization
 sign
 draftRelease
 submitRequest

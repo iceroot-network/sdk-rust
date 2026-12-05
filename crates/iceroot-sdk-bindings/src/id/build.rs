@@ -16,6 +16,7 @@
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;
+use iceroot_sdk_id::relay::MilestoneFacts;
 use iceroot_sdk_id::wire::{
     AnyPublicKey, AnySignature, Authentication, AuthorizationEntry, BuildError, CrossCheckPolicy,
     KeyRole, Operation, OperationKind, ProvenKey, RotateTarget, Sampling, SchemeId, TxRules,
@@ -249,6 +250,16 @@ impl Builder {
         Ok(Builder { inner, hrp })
     }
 
+    /// The same builder with what the milestone in force says ([`iceroot_sdk_id::relay::milestone_facts`] of the
+    /// relay's checked configuration): the name lists of its `names.listVersion`, when it sets
+    /// one. A version this release does not know is refused.
+    pub fn with_milestone(mut self, facts: MilestoneFacts) -> Result<Builder> {
+        if let Some(version) = facts.name_list_version {
+            self.inner = self.inner.with_name_rules(NameRules::for_version(version)?);
+        }
+        Ok(self)
+    }
+
     /// The proof of possession of `key` for the slot `role` (`account`, `second`, `consensus` or
     /// `node`), bound to this builder's sender, nonce and chain, as `{ publicKey, proof }`. The
     /// proof goes into a second key, a key rotation, a validator registration or an update.
@@ -429,8 +440,9 @@ impl Builder {
 }
 
 /// The fields of an operation a person reads before signing: a transfer (`{ outputs: [{ address,
-/// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`)
-/// and a share declaration; `null` for the others. Shared by [`Draft::preview`] and
+/// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`),
+/// a name claim (`{ name, holder, holderNonce, expiry }`) and a share declaration; `null` for the
+/// others. Shared by [`Draft::preview`] and
 /// [`Signed::summary`], so both write the same operation from the same code.
 fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
@@ -449,6 +461,12 @@ fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
             })).collect::<Vec<_>>(),
         }),
         Operation::NameRegister(name) => json!({ "name": name }),
+        Operation::NameClaim(claim) => json!({
+            "name": claim.name,
+            "holder": text(&claim.holder),
+            "holderNonce": claim.holder_nonce.to_string(),
+            "expiry": claim.expiry,
+        }),
         Operation::ShareDeclare(terms) => json!({
             "shareBasisPoints": terms.share_basis_points,
             "intervalDays": terms.interval_days,
@@ -716,7 +734,8 @@ impl Signed {
     /// signatureCount, members, carriedKey, operation }`, the sender as address text with the
     /// prefix `hrp` (`tice` or `ice`). `operation` holds the fields of a transfer
     /// (`{ outputs: [{ address, amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a
-    /// name registration (`{ name }`) and a share declaration; it is `null` for the others.
+    /// name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`) and
+    /// a share declaration; it is `null` for the others.
     pub fn summary(&self, hrp: &str) -> Result<String> {
         let hrp = super::parse_hrp(hrp)?;
         let transaction = self.inner.inner();
@@ -819,5 +838,74 @@ impl Authorization {
     /// The entries made so far, as a JSON array of `{ member, signature }`.
     pub fn entries(&self) -> String {
         Value::Array(self.inner.entries().iter().map(entry_json).collect()).to_string()
+    }
+
+    /// The authorization as the holder hands it to the claimant, in JSON: `{ name, holder,
+    /// claimant, holderNonce, expiry, entries }`, the addresses as text with the prefix of the
+    /// chain the authorization was made on, the holder's nonce a decimal string and the expiry a
+    /// number. [`Authorization::from_json`] reads it back.
+    pub fn to_json(&self, chain: &IdChainHandle) -> String {
+        let hrp = chain.hrp();
+        json!({
+            "name": self.inner.name(),
+            "holder": self.inner.holder().to_text(hrp),
+            "claimant": self.inner.claimant().to_text(hrp),
+            "holderNonce": self.inner.holder_nonce().to_string(),
+            "expiry": self.inner.expiry(),
+            "entries": self.inner.entries().iter().map(entry_json).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    /// The authorization of [`Authorization::to_json`]'s form, on `chain`, with its entries (at
+    /// least one). The entries are not verified here: the node verifies them against the holder's
+    /// keys when the claim is applied.
+    pub fn from_json(chain: &IdChainHandle, text: &str) -> Result<Authorization> {
+        let object = json::parse_object(text, "the authorization")?;
+        only(
+            &object,
+            &[
+                "name",
+                "holder",
+                "claimant",
+                "holderNonce",
+                "expiry",
+                "entries",
+            ],
+            "the authorization",
+        )?;
+        let expiry = u32::try_from(json::unsigned(&object, "expiry", u64::from(u32::MAX))?)
+            .map_err(|_| BindingError::argument("expiry is out of range"))?;
+        let authorization = Authorization::new(
+            chain,
+            json::string(&object, "name")?,
+            json::string(&object, "holder")?,
+            json::string(&object, "claimant")?,
+            json::string(&object, "holderNonce")?,
+            expiry,
+        )?;
+        let entries = json::member(&object, "entries")?.to_string();
+        authorization.with_entries(&entries)
+    }
+
+    /// What the holder reads before signing the authorization, in JSON: `{ kind:
+    /// "name-authorization", name, holder, claimant, holderNonce, expiry }`, in the words of
+    /// [`Authorization::to_json`]. Nothing of a signature is in it.
+    pub fn preview(&self, chain: &IdChainHandle) -> String {
+        let hrp = chain.hrp();
+        json!({
+            "kind": "name-authorization",
+            "name": self.inner.name(),
+            "holder": self.inner.holder().to_text(hrp),
+            "claimant": self.inner.claimant().to_text(hrp),
+            "holderNonce": self.inner.holder_nonce().to_string(),
+            "expiry": self.inner.expiry(),
+        })
+        .to_string()
+    }
+
+    /// The holder's address.
+    pub fn holder(&self, chain: &IdChainHandle) -> String {
+        self.inner.holder().to_text(chain.hrp())
     }
 }

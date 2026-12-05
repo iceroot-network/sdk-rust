@@ -595,6 +595,105 @@ fn a_name_is_registered_and_claimed_on_the_holders_authorization() {
 }
 
 #[test]
+fn an_authorization_crosses_wallets_as_json_and_the_claim_preview_names_it() {
+    let (holder, claimant) = (key("json holder"), key("json claimant"));
+    let chain = chain();
+    let unsigned = Authorization::new(
+        &chain,
+        "alice",
+        &address(&holder),
+        &address(&claimant),
+        "7",
+        500,
+    )
+    .unwrap();
+    // What the holder reads before signing names the name, both accounts, the nonce and the
+    // expiry, and nothing of a signature.
+    let preview: Value = serde_json::from_str(&unsigned.preview(&chain)).unwrap();
+    assert_eq!(
+        preview,
+        json!({
+            "kind": "name-authorization",
+            "name": "alice",
+            "holder": address(&holder),
+            "claimant": address(&claimant),
+            "holderNonce": "7",
+            "expiry": 500,
+        })
+    );
+    let signed = unsigned.sign(&[(0, &holder)]).unwrap();
+    let text = signed.to_json(&chain);
+    let carried: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(carried["holder"], json!(address(&holder)));
+    assert_eq!(carried["entries"].as_array().unwrap().len(), 1);
+    // The claimant's wallet reads it back to the same authorization.
+    let again = Authorization::from_json(&chain, &text).unwrap();
+    assert_eq!(again.message(), signed.message());
+    assert_eq!(again.entries(), signed.entries());
+    assert_eq!(again.holder(&chain), address(&holder));
+    // A member it does not read, or no entry at all, is refused.
+    let mut extra = carried.clone();
+    extra["note"] = json!("x");
+    assert_eq!(
+        Authorization::from_json(&chain, &extra.to_string())
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+    let mut empty = carried.clone();
+    empty["entries"] = json!([]);
+    assert!(Authorization::from_json(&chain, &empty.to_string()).is_err());
+
+    // The claim's preview and its signed summary name what is claimed and from whom.
+    let claim = builder(&claimant, "1", "")
+        .name_claim(&again, "7", "10")
+        .unwrap();
+    assert_preview_is_the_signed_transaction(&claim, &claimant);
+    let preview: Value = serde_json::from_str(&claim.preview("tice").unwrap()).unwrap();
+    assert_eq!(
+        preview["operation"],
+        json!({
+            "name": "alice",
+            "holder": address(&holder),
+            "holderNonce": "7",
+            "expiry": 500,
+        })
+    );
+}
+
+#[test]
+fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
+    use iceroot_sdk_id::relay::MilestoneFacts;
+    let alice = key("milestone names");
+    let listed = builder(&alice, "1", "")
+        .with_milestone(MilestoneFacts {
+            assets: false,
+            name_list_version: Some(1),
+        })
+        .unwrap();
+    listed.name_register("alice").unwrap();
+    assert_eq!(
+        listed.name_register("iceroot").unwrap_err().code(),
+        "InvalidName"
+    );
+    // A version this release does not know builds nothing.
+    let unknown = builder(&alice, "1", "").with_milestone(MilestoneFacts {
+        assets: false,
+        name_list_version: Some(99),
+    });
+    assert!(unknown.is_err());
+    // A milestone that sets no version keeps the builder's.
+    builder(&alice, "1", "")
+        .with_milestone(MilestoneFacts {
+            assets: false,
+            name_list_version: None,
+        })
+        .unwrap()
+        .name_register("alice")
+        .unwrap();
+}
+
+#[test]
 fn names_are_judged_by_the_lists_before_a_transaction_is_built() {
     let alice = key("names");
     let sender = builder(&alice, "1", "");

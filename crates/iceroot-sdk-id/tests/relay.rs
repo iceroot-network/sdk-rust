@@ -18,8 +18,8 @@ use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{AccountDetails, Configuration, Fees, TransactionAnswer, Unchecked};
 use iceroot_sdk_core::profile::{IdDevnetOptions, Profile};
 use iceroot_sdk_id::relay::{
-    check_configuration, fee_schedule, fee_schedule_for_next_block, pin_of_chain, pin_of_profile,
-    signing_facts,
+    MilestoneFacts, check_configuration, fee_schedule, fee_schedule_for_next_block,
+    milestone_facts, pin_of_chain, pin_of_profile, signing_facts,
 };
 use iceroot_sdk_id::{BuildProblem, ChainProblem, Error, FeeProblem};
 
@@ -175,6 +175,37 @@ fn the_fee_floor_is_read_from_the_milestone_the_configuration_states() {
         schedule.witness_allowance()
     );
     assert_eq!(fees.fees.add_on_bytes["TRANSFER"], 85);
+}
+
+#[test]
+fn the_asset_switch_and_the_name_lists_are_read_from_the_milestone_the_configuration_states() {
+    let mut full = configuration("network-configuration.full-milestone.answer.json");
+    // A milestone that names neither: the asset release is off and no list version is set.
+    assert_eq!(
+        milestone_facts(&full).unwrap(),
+        MilestoneFacts {
+            assets: false,
+            name_list_version: None
+        }
+    );
+    full.milestone
+        .insert("names.listVersion".to_owned(), serde_json::json!(1));
+    full.milestone
+        .insert("seedbed.assets".to_owned(), serde_json::json!(true));
+    assert_eq!(
+        milestone_facts(&full).unwrap(),
+        MilestoneFacts {
+            assets: true,
+            name_list_version: Some(1)
+        }
+    );
+    // Off is off, and a value of the wrong type is refused by Heartwood Core's loader.
+    full.milestone
+        .insert("seedbed.assets".to_owned(), serde_json::json!(false));
+    assert!(!milestone_facts(&full).unwrap().assets);
+    full.milestone
+        .insert("seedbed.assets".to_owned(), serde_json::json!("yes"));
+    assert!(milestone_facts(&full).is_err());
 }
 
 #[test]

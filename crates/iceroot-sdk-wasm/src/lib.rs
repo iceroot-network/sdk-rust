@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 38] = [
+pub const EXPORTS: [&str; 44] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -56,6 +56,12 @@ pub const EXPORTS: [&str; 38] = [
     "feesNew",
     "signingFacts",
     "draftTransfer",
+    "draftBurn",
+    "draftVote",
+    "draftNameRegister",
+    "draftNameClaim",
+    "draftNameAuthorization",
+    "signNameAuthorization",
     "sign",
     "draftRelease",
     "submitRequest",
@@ -74,10 +80,11 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
     out
 }
 
-/// The version of the surface (changes only with the export list or a shape).
+/// The version of the surface (changes only with the export list or a shape). Version 2 added
+/// the burn, the vote, the name registration, the name claim and the name authorization.
 #[wasm_bindgen(js_name = walletAbi)]
 pub fn wallet_abi() -> u32 {
-    1
+    2
 }
 
 /// A new 24-word phrase held in the module: its handle.
@@ -308,6 +315,117 @@ pub fn draft_transfer(
         outputs,
         memo.as_deref(),
     )?)
+}
+
+/// Builds and previews a burn of ROOT: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftBurn)]
+pub fn draft_burn(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    amount: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_burn(
+        link,
+        fees,
+        key,
+        nonce,
+        amount,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the account's vote (`[]` withdraws it): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftVote)]
+pub fn draft_vote(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    entries: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_vote(
+        link,
+        fees,
+        key,
+        nonce,
+        entries,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews a name registration: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftNameRegister)]
+pub fn draft_name_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    name: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_name_register(
+        link,
+        fees,
+        key,
+        nonce,
+        name,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the claim of a name a holder authorized (the account's first
+/// transaction): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftNameClaim)]
+pub fn draft_name_claim(
+    link: u32,
+    fees: u32,
+    key: u32,
+    authorization: &str,
+    holder_nonce_now: &str,
+    next_height: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_name_claim(
+        link,
+        fees,
+        key,
+        authorization,
+        holder_nonce_now,
+        next_height,
+        memo.as_deref(),
+    )?)
+}
+
+/// Prepares and previews the held key's permission for another account to claim its name: JSON
+/// `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftNameAuthorization)]
+pub fn draft_name_authorization(
+    link: u32,
+    key: u32,
+    name: &str,
+    claimant: &str,
+    holder_nonce: &str,
+    expiry: u32,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_name_authorization(
+        link,
+        key,
+        name,
+        claimant,
+        holder_nonce,
+        expiry,
+    )?)
+}
+
+/// Signs the name authorization whose preview the holder confirmed (by its digest): the JSON the
+/// claimant's wallet takes.
+#[wasm_bindgen(js_name = signNameAuthorization)]
+pub fn sign_name_authorization(draft: u32, digest: &str) -> Result<String, JsValue> {
+    Ok(ops::sign_name_authorization(draft, digest)?)
 }
 
 /// Signs the draft whose preview the holder confirmed (by its digest): JSON `{ signed, id,

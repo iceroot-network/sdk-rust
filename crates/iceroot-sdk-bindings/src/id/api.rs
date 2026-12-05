@@ -358,6 +358,17 @@ impl Session {
         FeeScheduleHandle::from_configuration(&text)
     }
 
+    /// What the milestone the checked configuration states says besides the fee floor: whether
+    /// the asset release is on and the name lists' version ([`relay::milestone_facts`]), for
+    /// [`super::build::Builder::with_milestone`]. Refused with `RelayNotChecked` until the
+    /// configuration was accepted.
+    pub fn milestone_facts(&self) -> Result<relay::MilestoneFacts> {
+        let State::Checked { configuration, .. } = &self.state else {
+            return Err(unchecked());
+        };
+        Ok(relay::milestone_facts(configuration)?)
+    }
+
     /// Prepares `operation` with its arguments `args` (a JSON object; see the module's table).
     /// Refused with `RelayNotChecked` until the configuration was accepted.
     pub fn prepare(&self, operation: &str, args: &str) -> Result<PreparedCall> {

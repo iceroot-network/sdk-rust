@@ -22,7 +22,7 @@ use iceroot_sdk::api::v2::SubmitAnswer;
 use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::BindingError;
 use iceroot_sdk_bindings::id::api::{PreparedCall, Session};
-use iceroot_sdk_bindings::id::build::{Builder, Draft, Signed};
+use iceroot_sdk_bindings::id::build::{Authorization, Builder, Draft, Signed};
 use iceroot_sdk_bindings::id::chain::{self, FeeScheduleHandle, IdChainHandle};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
@@ -86,8 +86,15 @@ struct HeldLink {
     chain: Option<IdChainHandle>,
 }
 
+/// What a held draft is: a transaction, or a name authorization (signed off chain by a holder for
+/// a claimant).
+enum Pending {
+    Transaction(Box<Draft>),
+    Authorization(Box<Authorization>),
+}
+
 struct HeldDraft {
-    draft: Draft,
+    pending: Pending,
     key: u32,
     chain: IdChainHandle,
     preview: Value,
@@ -711,38 +718,103 @@ pub fn sign_in_sign(
     })
 }
 
-// ---- a transfer: draft, preview, sign, submission -------------------------------------------------
+// ---- transactions: draft, preview, sign, submission ----------------------------------------------
 
-/// Builds a transfer from the held key's account and previews it. `outputs` is JSON `[{ address,
-/// amount }]` with amounts in base units as decimal strings; `nonce` comes from the signing
-/// facts; `memo` is at most 255 bytes. The chain must be pinned by the profile. Returns JSON
-/// `{ draft, preview, digest }`: the preview is text, written from the draft's own unsigned
+/// The chain of a link on which a transaction is built: checked against the relay, and pinned by
+/// the profile (its chain id and genesis hash, which the preview names).
+fn pinned_chain(held: &HeldLink) -> Result<(IdChainHandle, u64, [u8; 32])> {
+    let chain = held.chain.clone().ok_or_else(|| {
+        BindingError::new(
+            "RelayNotChecked",
+            "the relay's configuration was not read and checked yet",
+        )
+    })?;
+    let pinned = (
+        held.profile.chain().pinned_chain_id()?,
+        held.profile.chain().pinned_genesis_hash()?,
+    );
+    let (Some(chain_id), Some(genesis)) = pinned else {
+        return Err(BindingError::new(
+            "ChainNotPinned",
+            "the network's chain is not pinned: connect to it and confirm its chain first",
+        ));
+    };
+    Ok((chain, chain_id, genesis))
+}
+
+/// Holds `pending` with the preview `text` (JSON written from the draft's own bytes, or from the
+/// authorization), completed with the chain the profile pins, and answers `{ draft, preview,
+/// digest }`.
+fn hold_preview(
+    state: &mut State,
+    link: u32,
+    key: u32,
+    pending: Pending,
+    text: &str,
+) -> Result<String> {
+    let held = state.links.items.get(&link).ok_or_else(released)?;
+    let (chain, chain_id, genesis) = pinned_chain(held)?;
+    let mut preview: Map<String, Value> = serde_json::from_str(text)
+        .map_err(|_| BindingError::new("BadResponse", "the preview could not be read"))?;
+    // The chain the preview names is the profile's pin, held against the relay when the
+    // configuration was accepted, never a value the relay gave for this draft.
+    let network = held
+        .session
+        .pin()
+        .and_then(|pin| serde_json::from_str::<Value>(&pin).ok())
+        .and_then(|pin| pin.get("network").cloned())
+        .unwrap_or(Value::Null);
+    preview.insert("network".to_owned(), network);
+    preview.insert("chainId".to_owned(), json!(chain_id.to_string()));
+    preview.insert("genesisHash".to_owned(), json!(hex_encode(&genesis)));
+    let preview = Value::Object(preview);
+    let text = preview.to_string();
+    if state.drafts.items.len() >= MAX_HELD {
+        return Err(full("drafts"));
+    }
+    let digest = preview_digest(&text);
+    let number = state.number();
+    state.drafts.items.insert(
+        number,
+        HeldDraft {
+            pending,
+            key,
+            chain,
+            preview,
+            digest: digest.clone(),
+        },
+    );
+    Ok(json!({ "draft": number, "preview": text, "digest": digest }).to_string())
+}
+
+/// How a draft's builder is set up besides the sender, the nonce and the memo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Milestone {
+    /// The builder's own rules (a transfer of ROOT, a burn, a vote).
+    Builder,
+    /// The rules the milestone of the relay's checked configuration states (a name).
+    Relay,
+}
+
+/// Builds a transaction of the held key's account with `make` and previews it. `nonce` comes from
+/// the signing facts; `memo` is at most 255 bytes. The chain must be pinned by the profile. Returns
+/// JSON `{ draft, preview, digest }`: the preview is text, written from the draft's own unsigned
 /// bytes, and the digest is what a confirmation of exactly this preview carries.
-pub fn draft_transfer(
+fn draft_with(
     link: u32,
     fees: u32,
     key: u32,
     nonce: &str,
-    outputs: &str,
     memo: Option<&str>,
+    milestone: Milestone,
+    make: impl FnOnce(&Builder, &IdChainHandle) -> Result<Draft>,
 ) -> Result<String> {
     with(|state| {
         let held = state.links.items.get(&link).ok_or_else(released)?;
-        let chain = held.chain.clone().ok_or_else(|| {
-            BindingError::new(
-                "RelayNotChecked",
-                "the relay's configuration was not read and checked yet",
-            )
-        })?;
-        let pinned = (
-            held.profile.chain().pinned_chain_id()?,
-            held.profile.chain().pinned_genesis_hash()?,
-        );
-        let (Some(chain_id), Some(genesis)) = pinned else {
-            return Err(BindingError::new(
-                "ChainNotPinned",
-                "the network's chain is not pinned: connect to it and confirm its chain first",
-            ));
+        let (chain, _, _) = pinned_chain(held)?;
+        let facts = match milestone {
+            Milestone::Builder => None,
+            Milestone::Relay => Some(held.session.milestone_facts()?),
         };
         let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
         let signer = state.keys.items.get(&key).ok_or_else(released)?;
@@ -751,40 +823,218 @@ pub fn draft_transfer(
             Some(memo) => json!({ "memo": memo }).to_string(),
             None => String::new(),
         };
-        let builder = Builder::new(&chain, schedule, &signer.address, nonce, &options)?;
-        let draft = builder.transfer(outputs)?;
-        let text = draft.preview_for(hrp.as_str(), Some(&signer.key))?;
-        let mut preview: Map<String, Value> = serde_json::from_str(&text)
-            .map_err(|_| BindingError::new("BadResponse", "the preview could not be read"))?;
-        // The chain the preview names is the profile's pin, held against the relay when the
-        // configuration was accepted, never a value the relay gave for this draft.
-        let network = held
-            .session
-            .pin()
-            .and_then(|pin| serde_json::from_str::<Value>(&pin).ok())
-            .and_then(|pin| pin.get("network").cloned())
-            .unwrap_or(Value::Null);
-        preview.insert("network".to_owned(), network);
-        preview.insert("chainId".to_owned(), json!(chain_id.to_string()));
-        preview.insert("genesisHash".to_owned(), json!(hex_encode(&genesis)));
-        let preview = Value::Object(preview);
-        let text = preview.to_string();
-        if state.drafts.items.len() >= MAX_HELD {
-            return Err(full("drafts"));
+        let mut builder = Builder::new(&chain, schedule, &signer.address, nonce, &options)?;
+        if let Some(facts) = facts {
+            builder = builder.with_milestone(facts)?;
         }
-        let digest = preview_digest(&text);
-        let number = state.number();
-        state.drafts.items.insert(
-            number,
-            HeldDraft {
-                draft,
-                key,
-                chain,
-                preview,
-                digest: digest.clone(),
-            },
-        );
-        Ok(json!({ "draft": number, "preview": text, "digest": digest }).to_string())
+        let draft = make(&builder, &chain)?;
+        let text = draft.preview_for(hrp.as_str(), Some(&signer.key))?;
+        hold_preview(
+            state,
+            link,
+            key,
+            Pending::Transaction(Box::new(draft)),
+            &text,
+        )
+    })
+}
+
+/// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON `[{
+/// address, amount }]` with amounts in base units as decimal strings. See [`draft_with`].
+pub fn draft_transfer(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    outputs: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _| builder.transfer(outputs),
+    )
+}
+
+/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
+/// [`draft_with`].
+pub fn draft_burn(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    amount: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _| builder.burn(amount),
+    )
+}
+
+/// Builds the account's vote and previews it: `entries` is JSON `[{ validator, basisPoints }]`, 20
+/// to 53 validators summing to 10,000 basis points; `[]` withdraws the vote. See [`draft_with`].
+pub fn draft_vote(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    entries: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _| builder.vote(entries),
+    )
+}
+
+/// Builds the registration of `name` and previews it, judged by the name lists of the milestone
+/// the relay's checked configuration states. See [`draft_with`].
+pub fn draft_name_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    name: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.name_register(name),
+    )
+}
+
+/// Builds the claim of the name `authorization` (JSON `{ name, holder, claimant, holderNonce,
+/// expiry, entries }`, as [`sign_name_authorization`] answers it on the holder's side) gives the
+/// held key's account, and previews it. The claim is the account's first transaction (nonce 1).
+/// `holder_nonce_now` (the holder's confirmed nonce) and `next_height` (the tip's height plus 1)
+/// are decimal strings from the relay's answers: a stale or expired authorization is refused
+/// here. See [`draft_with`].
+pub fn draft_name_claim(
+    link: u32,
+    fees: u32,
+    key: u32,
+    authorization: &str,
+    holder_nonce_now: &str,
+    next_height: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        "1",
+        memo,
+        Milestone::Relay,
+        |builder, chain| {
+            let authorization = Authorization::from_json(chain, authorization)?;
+            builder.name_claim(&authorization, holder_nonce_now, next_height)
+        },
+    )
+}
+
+/// Prepares the held key's account's permission for `claimant` (address text) to claim its name
+/// `name`, bound to the account's confirmed nonce `holder_nonce` (a decimal string from the
+/// relay's `accountDetails`) and void from the height `expiry`, and previews it. Nothing is
+/// signed until [`sign_name_authorization`] gets the preview's digest. Returns JSON `{ draft,
+/// preview, digest }`.
+pub fn draft_name_authorization(
+    link: u32,
+    key: u32,
+    name: &str,
+    claimant: &str,
+    holder_nonce: &str,
+    expiry: u32,
+) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let (chain, _, _) = pinned_chain(held)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let authorization = Authorization::new(
+            &chain,
+            name,
+            &signer.address,
+            claimant,
+            holder_nonce,
+            expiry,
+        )?;
+        let text = authorization.preview(&chain);
+        hold_preview(
+            state,
+            link,
+            key,
+            Pending::Authorization(Box::new(authorization)),
+            &text,
+        )
+    })
+}
+
+/// The members a name authorization's preview is written with, which must still hold when it is
+/// signed.
+const AUTHORIZATION_SHARED: [&str; 6] = [
+    "kind",
+    "name",
+    "holder",
+    "claimant",
+    "holderNonce",
+    "expiry",
+];
+
+/// Signs the name authorization whose preview the holder confirmed (by its digest) with the held
+/// key as member 0. A different digest is `PreviewMismatch` and nothing is signed. The draft is
+/// spent. Returns the authorization the claimant's wallet takes, JSON `{ name, holder, claimant,
+/// holderNonce, expiry, entries }`: its signature is meant for the claimant, like a message
+/// signature for a website.
+pub fn sign_name_authorization(draft: u32, digest: &str) -> Result<String> {
+    with(|state| {
+        let held = state.drafts.items.get(&draft).ok_or_else(released)?;
+        if held.digest != digest {
+            return Err(BindingError::new(
+                "PreviewMismatch",
+                "the confirmation is not of the preview of this draft: nothing was signed",
+            ));
+        }
+        let Pending::Authorization(authorization) = &held.pending else {
+            return Err(BindingError::argument(
+                "this draft is a transaction: it is signed by sign",
+            ));
+        };
+        // The preview is written again from the authorization and must still be the one shown.
+        let again: Value = serde_json::from_str(&authorization.preview(&held.chain))
+            .map_err(|_| BindingError::new("BadResponse", "the preview could not be read"))?;
+        if AUTHORIZATION_SHARED
+            .iter()
+            .any(|member| again.get(member) != held.preview.get(member))
+        {
+            return Err(BindingError::new(
+                "PreviewMismatch",
+                "the authorization is not the one that was shown: nothing was signed",
+            ));
+        }
+        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
+        let signed = authorization.sign(&[(0, &signer.key)])?;
+        let answer = signed.to_json(&held.chain);
+        state.drafts.items.remove(&draft);
+        Ok(answer)
     })
 }
 
@@ -801,8 +1051,13 @@ pub fn sign(draft: u32, digest: &str) -> Result<String> {
                 "the confirmation is not of the preview of this draft: nothing was signed",
             ));
         }
+        let Pending::Transaction(transaction) = &held.pending else {
+            return Err(BindingError::argument(
+                "this draft is a name authorization: it is signed by signNameAuthorization",
+            ));
+        };
         let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
-        let (signed, read) = sign_checked(&held.draft, &signer.key, &held.chain, &held.preview)?;
+        let (signed, read) = sign_checked(transaction, &signer.key, &held.chain, &held.preview)?;
         state.drafts.items.remove(&draft);
         if state.signed.items.len() >= MAX_HELD {
             return Err(full("signed transactions"));

@@ -335,6 +335,170 @@ fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
     assert_eq!(code(&ops::sign(1, "x").unwrap_err()), "KeyReleased");
 }
 
+/// Signs a drafted transaction (`{ draft, preview, digest }`) by its digest, after the digest of
+/// another preview signed nothing, and checks that what was signed reads back as the preview.
+fn confirm(drafted: &Value) -> Value {
+    let draft = drafted["draft"].as_u64().unwrap() as u32;
+    let refused = ops::sign(draft, &"0".repeat(64)).unwrap_err();
+    assert_eq!(code(&refused), "PreviewMismatch");
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    let signed = parse(&ops::sign(draft, drafted["digest"].as_str().unwrap()).unwrap());
+    for member in ["id", "kind", "sender", "nonce", "fee", "memo", "operation"] {
+        assert_eq!(signed["summary"][member], preview[member], "{member}");
+    }
+    let raw = signed.to_string();
+    assert!(
+        !raw.contains("\"signature\"") && !raw.contains("witness"),
+        "{raw}"
+    );
+    // The draft was spent.
+    assert_eq!(
+        code(&ops::sign(draft, drafted["digest"].as_str().unwrap()).unwrap_err()),
+        "KeyReleased"
+    );
+    signed
+}
+
+#[test]
+fn a_burn_a_vote_and_a_name_are_previewed_confirmed_by_digest_and_signed() {
+    let (link, fees, key, _) = linked(&profile());
+    let burn =
+        parse(&ops::draft_burn(link, fees, key, "2", "20000000000000000", Some("gone")).unwrap());
+    let preview = parse(burn["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "burn");
+    assert_eq!(preview["nonce"], "2");
+    assert_eq!(preview["memo"], "gone");
+    assert_eq!(
+        preview["operation"],
+        json!({ "amount": "20000000000000000" })
+    );
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(preview["genesisHash"], GENESIS);
+    assert_eq!(preview["network"], "devnet");
+    confirm(&burn);
+
+    let entries: Vec<Value> = (0..20u8)
+        .map(|i| json!({ "validator": format!("v{}", char::from(b'a' + i)), "basisPoints": 500 }))
+        .collect();
+    let entries = Value::Array(entries).to_string();
+    let vote = parse(&ops::draft_vote(link, fees, key, "3", &entries, None).unwrap());
+    let preview = parse(vote["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "vote");
+    assert_eq!(
+        preview["operation"]["entries"].as_array().unwrap().len(),
+        20
+    );
+    confirm(&vote);
+    // A vote that breaks the rules is refused before anything is held; no entries withdraws it.
+    let few = json!([{ "validator": "va", "basisPoints": 10_000 }]).to_string();
+    assert_eq!(
+        code(&ops::draft_vote(link, fees, key, "3", &few, None).unwrap_err()),
+        "BuildRefused"
+    );
+    let withdrawal = parse(&ops::draft_vote(link, fees, key, "4", "[]", None).unwrap());
+    confirm(&withdrawal);
+
+    // A name is judged by the lists of the milestone the relay's configuration states.
+    let name = parse(&ops::draft_name_register(link, fees, key, "5", "alice", None).unwrap());
+    let preview = parse(name["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "name-register");
+    assert_eq!(preview["operation"], json!({ "name": "alice" }));
+    confirm(&name);
+    for refused in ["Alice", "iceroothq"] {
+        let error = ops::draft_name_register(link, fees, key, "5", refused, None).unwrap_err();
+        assert_eq!(code(&error), "InvalidName", "{refused}");
+    }
+    // A zero burn is refused by the body reader.
+    assert_eq!(
+        code(&ops::draft_burn(link, fees, key, "6", "0", None).unwrap_err()),
+        "BuildRefused"
+    );
+    ops::lock().unwrap();
+    assert_eq!(
+        code(&ops::draft_burn(link, fees, key, "6", "1", None).unwrap_err()),
+        "KeyReleased"
+    );
+}
+
+#[test]
+fn a_name_moves_to_a_new_account_on_an_authorization_the_holder_confirmed() {
+    let (link, fees, holder, claimant) = linked(&profile());
+    let drafted = parse(
+        &ops::draft_name_authorization(link, holder, "alice", ADDRESSES[1], "4", 1_000).unwrap(),
+    );
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "name-authorization");
+    assert_eq!(preview["name"], "alice");
+    assert_eq!(preview["holder"], ADDRESSES[0]);
+    assert_eq!(preview["claimant"], ADDRESSES[1]);
+    assert_eq!(preview["holderNonce"], "4");
+    assert_eq!(preview["expiry"], 1_000);
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(preview["genesisHash"], GENESIS);
+    let draft = drafted["draft"].as_u64().unwrap() as u32;
+    let digest = drafted["digest"].as_str().unwrap();
+    // An authorization is not a transaction, and a made-up digest signs nothing.
+    assert_eq!(
+        code(&ops::sign(draft, digest).unwrap_err()),
+        "InvalidArgument"
+    );
+    assert_eq!(
+        code(&ops::sign_name_authorization(draft, &"0".repeat(64)).unwrap_err()),
+        "PreviewMismatch"
+    );
+    let authorization = ops::sign_name_authorization(draft, digest).unwrap();
+    let carried = parse(&authorization);
+    assert_eq!(carried["holder"], ADDRESSES[0]);
+    assert_eq!(carried["claimant"], ADDRESSES[1]);
+    assert_eq!(carried["entries"][0]["member"], 0);
+    // Spent.
+    assert_eq!(
+        code(&ops::sign_name_authorization(draft, digest).unwrap_err()),
+        "KeyReleased"
+    );
+    // The holder cannot be the claimant, in the authorization or in the claim.
+    assert_eq!(
+        code(
+            &ops::draft_name_authorization(link, holder, "alice", ADDRESSES[0], "4", 1_000)
+                .unwrap_err()
+        ),
+        "BuildRefused"
+    );
+    let refused =
+        ops::draft_name_claim(link, fees, holder, &authorization, "4", "10", None).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    // A holder whose nonce moved on, or a height at the expiry, voids it.
+    let stale =
+        ops::draft_name_claim(link, fees, claimant, &authorization, "5", "10", None).unwrap_err();
+    assert_eq!(stale.details()["problem"], "stale-authorization");
+    let expired =
+        ops::draft_name_claim(link, fees, claimant, &authorization, "4", "1000", None).unwrap_err();
+    assert_eq!(expired.details()["problem"], "authorization-expired");
+
+    let claim = parse(
+        &ops::draft_name_claim(link, fees, claimant, &authorization, "4", "10", None).unwrap(),
+    );
+    let preview = parse(claim["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "name-claim");
+    assert_eq!(preview["sender"], ADDRESSES[1]);
+    assert_eq!(preview["nonce"], "1");
+    assert_eq!(
+        preview["operation"],
+        json!({ "name": "alice", "holder": ADDRESSES[0], "holderNonce": "4", "expiry": 1_000 })
+    );
+    // A transaction draft is not an authorization.
+    let claim_draft = claim["draft"].as_u64().unwrap() as u32;
+    assert_eq!(
+        code(
+            &ops::sign_name_authorization(claim_draft, claim["digest"].as_str().unwrap())
+                .unwrap_err()
+        ),
+        "InvalidArgument"
+    );
+    confirm(&claim);
+    ops::lock().unwrap();
+}
+
 /// The chain the fixture link serves, made the way a website's server makes it.
 fn server_chain() -> iceroot_sdk_bindings::id::chain::IdChainHandle {
     let network = format!(

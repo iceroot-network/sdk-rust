@@ -86,3 +86,5 @@ See the [contribution guide](https://github.com/iceroot-network/.github/blob/pro
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+The SDK builds on Heartwood Core, which credits ARK Core (MIT License) and Solar Core (CC-BY-ND-4.0, copyright Solar Network); the copyright holder of Solar Core licenses the code adapted from Solar Core under the Apache License, Version 2.0. Heartwood Core's full notice is in [NOTICE](NOTICE).

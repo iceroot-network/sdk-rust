@@ -63,6 +63,10 @@ pub enum ConfigCode {
     RecoveryNotAlone,
     /// A recovery record's `round` or `setId` is not above those of every earlier entry's record.
     RecoveryNotIncreasing,
+    /// An entry of a file that enforces finality lists a transaction format other than the first
+    /// (`transaction.formats`) or a transaction limit above 32,768 (`block.maxTransactionBytes`):
+    /// finality proofs read transactions under the default rules.
+    TransactionRulesNotDefault,
     /// An entry sets a `seedbed.*` switch to `false`: a feature of the asset release is only ever
     /// turned on (`docs/spec/assets.md`, section 7, rule 1).
     FeatureSwitchedOff,
@@ -130,6 +134,7 @@ impl ConfigCode {
             ConfigCode::RecoveryInFirstEntry => "recovery_in_first_entry",
             ConfigCode::RecoveryNotAlone => "recovery_not_alone",
             ConfigCode::RecoveryNotIncreasing => "recovery_not_increasing",
+            ConfigCode::TransactionRulesNotDefault => "transaction_rules_not_default",
             ConfigCode::FeatureSwitchedOff => "feature_switched_off",
             ConfigCode::FeatureDependency => "feature_dependency",
             ConfigCode::FeatureMissingKey => "feature_missing_key",

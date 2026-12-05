@@ -27,6 +27,7 @@ use crate::errors::{ConfigCode, ConfigError, bad};
 use crate::managers::recovery::{self, Recovery};
 use crate::managers::seedbed::{self, TimeLockParams};
 use crate::managers::{Hrp, address_text, hints};
+use crate::transactions::codec::{FORMAT_V1, MAX_TRANSACTION_BYTES};
 
 const U32: u64 = u32::MAX as u64;
 const U128_DIGITS: usize = 39;
@@ -1269,6 +1270,37 @@ fn check_recovery(entries: &[Entry]) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// The file rule of the transaction rules of a network that enforces finality (`config.md`,
+/// `transaction_rules_not_default`), judged after the rules of `finality.recovery`. Finality
+/// proofs, the prover's stored transactions and the genesis point read a transaction under the
+/// default rules (`docs/finality.md` section 15), so on a file whose first entry sets
+/// `finality.rulesFrom` to `true` no later entry lists a `transaction.formats` other than the first
+/// format or sets a `block.maxTransactionBytes` above 32,768: the first such entry is refused, its
+/// formats key before its limit. The first entry is not judged (the candidate vectors of the asset
+/// release hold a first entry with the largest limit), a lower limit is accepted, and so is a
+/// file that does not enforce finality.
+pub(super) fn check_transaction_rules(entries: &[Entry]) -> Result<(), ConfigError> {
+    if entries.first().and_then(|entry| entry.values.rules_from) != Some(true) {
+        return Ok(());
+    }
+    let default_bytes = u32::try_from(MAX_TRANSACTION_BYTES).unwrap_or(u32::MAX);
+    for entry in entries.iter().skip(1) {
+        let key = if (entry.values.transaction_formats.as_deref()).is_some_and(|f| f != [FORMAT_V1])
+        {
+            "transaction.formats"
+        } else if entry.values.max_transaction_bytes > Some(default_bytes) {
+            "block.maxTransactionBytes"
+        } else {
+            continue;
+        };
+        return Err(error(
+            ConfigCode::TransactionRulesNotDefault,
+            format!("{key} at height {}", entry.height),
+        ));
+    }
+    Ok(())
+}
+
 impl Milestones {
     /// Read `milestones.json` for a network whose address prefix is `hrp`.
     ///
@@ -1331,6 +1363,7 @@ impl Milestones {
         check_rules_from(&entries)?;
         check_finality_parameters(&entries)?;
         check_recovery(&entries)?;
+        check_transaction_rules(&entries)?;
         if release.is_some() {
             seedbed::check_file(&entries)?;
         }

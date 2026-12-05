@@ -332,7 +332,18 @@ pub fn raw(domain: SigningDomain, bytes: Vec<u8>) -> SigningMessage {
 
 /// Sign `message` with `key`. The signature is hedged and checked by the authoritative verifier
 /// before it is returned.
+///
+/// A message of the TLS 1.3 CertificateVerify domain is refused: a key's transport use stays
+/// apart from its chain roles, and that domain is signed only through [`tls::sign`].
+///
+/// # Errors
+///
+/// [`SigError::SigningFailed`] for a message of the TLS domain, and when the signature made does
+/// not verify.
 pub fn sign(key: &AnySecretKey, message: &SigningMessage) -> Result<AnySignature, SigError> {
+    if message.domain() == SigningDomain::Tls13CertificateVerify {
+        return Err(SigError::SigningFailed);
+    }
     match key {
         AnySecretKey::MlDsa65(seed) => mldsa::sign_hedged(seed, message.as_bytes()),
     }
@@ -684,5 +695,21 @@ mod tests {
             ..CHAIN
         };
         assert_eq!(base, make(&other_hrp, SigningContext::Chain));
+    }
+
+    #[test]
+    fn the_general_signer_refuses_the_tls_domain() {
+        use zeroize::Zeroizing;
+
+        let secret = AnySecretKey::MlDsa65(MlDsaSeed::from_bytes(Zeroizing::new([6; 32])));
+        let tls = tls::tls13_input(tls::TlsRole::Server, &[3; 48]);
+        assert_eq!(tls.domain(), SigningDomain::Tls13CertificateVerify);
+        assert_eq!(sign(&secret, &tls), Err(SigError::SigningFailed));
+        // Every other domain is still signed.
+        let chain = spec_chain();
+        for tag in SigningTag::ALL {
+            let message = SigningMessage::new(tag, &chain, SigningContext::Chain, &[1; 32]);
+            assert!(sign(&secret, &message).is_ok(), "{tag:?}");
+        }
     }
 }

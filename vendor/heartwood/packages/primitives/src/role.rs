@@ -5,7 +5,7 @@
 //! |---:|---|---|
 //! | 0 | account key | the account's transactions |
 //! | 1 | second key | co-signs every transaction of an account that has one |
-//! | 2 | consensus key | blocks and online attestations; never transactions |
+//! | 2 | consensus key | blocks, online attestations, and TLS handshakes for forger links; never transactions |
 //! | 3 | node key | the transport handshake; its hash is the node's identity |
 //!
 //! Role 4 was used by an earlier format and is retired: no key has it and a body that names it is

@@ -531,7 +531,7 @@ pub enum NodeOptionKind {
 /// reader of its options takes today; a test holds the table to the reader's source, so an option
 /// that is added to the reader is added here with its row, and a row whose option the reader
 /// does not read fails there.
-pub const NODE_OPTIONS: [(&str, NodeOptionKind); 18] = [
+pub const NODE_OPTIONS: [(&str, NodeOptionKind); 21] = [
     ("p2p.server.banSeconds", NodeOptionKind::Integer(0)),
     ("p2p.minimumNetworkReach", NodeOptionKind::Integer(0)),
     ("p2p.verifyTimeout", NodeOptionKind::Integer(0)),
@@ -540,6 +540,9 @@ pub const NODE_OPTIONS: [(&str, NodeOptionKind); 18] = [
     ("p2p.maxSubnetConnections", NodeOptionKind::Integer(1)),
     ("p2p.maxSubnetHandshakes", NodeOptionKind::Integer(1)),
     ("p2p.maxAddressConnections", NodeOptionKind::Integer(1)),
+    ("p2p.maxPeersPerSubnet", NodeOptionKind::Integer(1)),
+    ("p2p.maxInboundConnections", NodeOptionKind::Integer(1)),
+    ("p2p.reservedInboundConnections", NodeOptionKind::Integer(0)),
     ("p2p.maxPeerSequentialErrors", NodeOptionKind::Integer(0)),
     ("p2p.rateLimit", NodeOptionKind::Integer(1)),
     ("p2p.rateLimitPostTransactions", NodeOptionKind::Integer(1)),

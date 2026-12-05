@@ -19,7 +19,9 @@ const RHO_LEN: usize = 32;
 pub const SIGNATURE_LEN: usize = 3309;
 
 /// A public key: its exact length checked, DER never accepted, and a key whose t1 is all zero
-/// refused, each before any library call.
+/// refused, each before any library call. The t1 rule is a hygiene rule against the published
+/// weak-key vectors (an all-zero t1); it does not promise that no one else can sign for an
+/// accepted key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AnyPublicKey {
     scheme: SchemeId,
@@ -32,8 +34,10 @@ impl AnyPublicKey {
         match scheme {
             SchemeId::MlDsa65 => {
                 // The exact length, so a DER wrapper (1,974 bytes) is refused by its length, and
-                // then the weak-key rule: t1 is bytes 32 to 1951, and an all-zero t1 makes forgery
-                // trivial. Both before any library call.
+                // then the weak-key rule: t1 is bytes 32 to 1951, and a key whose t1 is all zero is
+                // refused, the one weak-key class with published vectors. The rule refuses
+                // exactly that; it is no proof that an accepted key cannot be signed for by
+                // others. This is the one copy of the rule. Both before any library call.
                 if bytes.len() != PUBLIC_KEY_LEN {
                     return Err(KeyError::InvalidPublicKey);
                 }

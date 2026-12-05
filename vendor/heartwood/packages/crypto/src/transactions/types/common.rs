@@ -11,7 +11,7 @@
 //! Each reader checks a field as soon as it has read it, and returns the first refusal.
 
 use heartwood_primitives::errors::RoleError;
-use heartwood_primitives::mldsa::{CrossCheckPolicy, InputKind, SIGNATURE_LEN};
+use heartwood_primitives::mldsa::{CrossCheckPolicy, InputKind, SIGNATURE_LEN, VerifyOutcome};
 
 use heartwood_primitives::signing::{self, SigningScope, SigningTag, pop_digest};
 use heartwood_primitives::{Address, AnyPublicKey, AnySignature, KeyRole, SchemeId};
@@ -26,9 +26,6 @@ pub const ROOT_ASSET: [u8; 32] = [0; 32];
 
 /// A 32-byte address, as the bodies carry it.
 pub type AddressBytes = [u8; 32];
-
-/// The bytes of a key before its `t1` part.
-const RHO_LEN: usize = 32;
 
 /// The most recipients of a transfer.
 pub const MAX_TRANSFER_OUTPUTS: u16 = 256;
@@ -73,14 +70,9 @@ pub fn read_public_key(reader: &mut Reader<'_>) -> Result<AnyPublicKey, BodyErro
         return Err(BodyError::BadKeyLength);
     }
     let bytes = reader.bytes(scheme.key_len())?;
-    // The part after the first 32 bytes (t1) must not be all zero.
-    if bytes
-        .get(RHO_LEN..)
-        .is_none_or(|t1| t1.iter().all(|&b| b == 0))
-    {
-        return Err(BodyError::KeyT1Zero);
-    }
-    AnyPublicKey::from_bytes(scheme, bytes).map_err(|_| BodyError::BadKeyLength)
+    // The length is exact, so the only refusal left is the key type's weak-key rule (an all-zero
+    // t1): that rule is kept in one place, `AnyPublicKey::from_bytes`.
+    AnyPublicKey::from_bytes(scheme, bytes).map_err(|_| BodyError::KeyT1Zero)
 }
 
 /// Append a public key in the body form.
@@ -199,7 +191,9 @@ impl ProvenKey {
     /// Whether the proof is the key holder's for `role`, `account` and `nonce`, under `scope`
     /// (the context is the genesis hash, or the ceremony id inside the genesis block). The role is part of what
     /// the proof signs, so a proof made for another role, another account or another nonce does
-    /// not verify here.
+    /// not verify here. A verifier that could not judge ([`VerifyOutcome::Unavailable`]) gives
+    /// the same refusal as a wrong proof; a caller that must tell the two apart uses
+    /// [`ProvenKey::verify_outcome`].
     pub fn verify(
         &self,
         policy: &CrossCheckPolicy,
@@ -208,19 +202,32 @@ impl ProvenKey {
         nonce: u64,
         scope: &SigningScope,
     ) -> Result<(), BodyError> {
+        match self.verify_outcome(policy, role, account, nonce, scope) {
+            VerifyOutcome::Accepted => Ok(()),
+            VerifyOutcome::Rejected | VerifyOutcome::Unavailable => Err(BodyError::BadProof),
+        }
+    }
+
+    /// As [`ProvenKey::verify`], telling a verifier that could not judge (the self-test has not
+    /// passed in this process, or the verifier panicked) from a proof that is wrong: the first
+    /// says nothing about the proof, and is never put on the sender.
+    pub fn verify_outcome(
+        &self,
+        policy: &CrossCheckPolicy,
+        role: KeyRole,
+        account: &AddressBytes,
+        nonce: u64,
+        scope: &SigningScope,
+    ) -> VerifyOutcome {
         let digest = proof_digest(role, account, nonce, &self.key);
         let payload = scope.message(SigningTag::Proof(role), &digest);
-        if signing::verify(
+        signing::verify_outcome(
             policy,
             InputKind::Transaction,
             &self.key,
             &payload,
             &self.proof,
-        ) {
-            Ok(())
-        } else {
-            Err(BodyError::BadProof)
-        }
+        )
     }
 }
 

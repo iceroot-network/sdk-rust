@@ -39,7 +39,8 @@ pub(super) fn verify_in_context(
     VerifyingKey::<MlDsa65>::decode(&encoded).verify_with_context(message, context, &signature)
 }
 
-/// The key of the seed `seed`, built from a wiped copy: no un-wiped copy of the seed is left on the stack.
+/// The key of `seed`. This wrapper wipes its seed copy. The backend can leave key-expansion
+/// temporaries on the stack.
 fn signing_key(seed: &[u8; 32]) -> SigningKey<MlDsa65> {
     let mut copy = Zeroizing::new(B32::default());
     copy.as_mut_slice().copy_from_slice(seed);

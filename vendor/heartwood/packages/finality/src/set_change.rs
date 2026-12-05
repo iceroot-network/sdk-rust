@@ -98,8 +98,9 @@ pub fn is_check_round(round: u32, election_check_rounds: u32) -> bool {
 ///
 /// `ranking` lists every registered validator by vote weight, descending, ties broken by the
 /// block format's tie-break, the jailed and the resigned included. `seated` is the seated set after
-/// any effect of the same round start. `jailed` are the validators jailed at the check and
-/// `eligible` the registered validators that are not resigned; a jailed validator is never
+/// any effect of the same round start. `jailed` are the validators jailed at the check and the
+/// seated validators that must leave although their jail has ended ([`must_leave`], section 9.3),
+/// and `eligible` the registered validators that are not resigned; a validator of `jailed` is never
 /// eligible, whatever `eligible` says. A seated validator that `ranking` does not list ranks below
 /// every listed one, ties among such by account.
 ///
@@ -183,6 +184,19 @@ pub fn election_check(
             entering: **entering,
         },
         _ => CheckOutcome::Unchanged,
+    }
+}
+
+/// Whether a seated validator must leave at an election check whatever its jail end says (section
+/// 9.3): the last evidence recorded against it, at `evidence_height`, is at or above its
+/// `seat_start` in the tally after the parent of the opening block, so it was found guilty in the
+/// seat it still holds. It stays so until a change removes it. A validator that enters at this round
+/// start (no `seat_start` there), one with no evidence, and one seated again after its last evidence
+/// are not.
+pub fn must_leave(seat_start: Option<u32>, evidence_height: Option<u32>) -> bool {
+    match (seat_start, evidence_height) {
+        (Some(start), Some(height)) => height >= start,
+        _ => false,
     }
 }
 
@@ -365,6 +379,18 @@ mod tests {
         ] {
             assert!(other.kept_jailed().is_empty(), "{other:?}");
         }
+    }
+
+    /// A seat holds the "must leave" mark when its last evidence is at or above its seat start, and
+    /// not when it entered after the evidence, has no seat start or has no evidence.
+    #[test]
+    fn a_seat_must_leave_when_its_evidence_is_at_or_above_its_seat_start() {
+        assert!(must_leave(Some(2), Some(2)));
+        assert!(must_leave(Some(2), Some(40)));
+        assert!(!must_leave(Some(41), Some(40)));
+        assert!(!must_leave(None, Some(40)));
+        assert!(!must_leave(Some(2), None));
+        assert!(!must_leave(None, None));
     }
 
     #[test]

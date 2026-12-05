@@ -156,6 +156,7 @@ impl DomainTag {
             DomainTag::StateDigestSection => "heartwood/csd2/section/v1",
             DomainTag::StateDigestHeight => "heartwood/csd2/height/v1",
             DomainTag::StateDigestChain => "heartwood/csd2/chain/v1",
+            // Use `heartwood/milestone-entry/v2` for the next layout.
             DomainTag::MilestoneEntry => "heartwood/milestone-entry",
             DomainTag::KeyId => "heartwood/key-id/v1",
             DomainTag::Address => "heartwood/address/v1",
@@ -224,6 +225,23 @@ mod tests {
     use super::*;
     use crate::hash::sha256;
     use crate::hex;
+
+    #[test]
+    fn every_tag_ends_in_a_version_but_the_milestone_entry() {
+        for tag in DomainTag::ALL {
+            let text = tag.as_str();
+            if tag == DomainTag::MilestoneEntry {
+                assert_eq!(text, "heartwood/milestone-entry");
+            } else {
+                assert!(
+                    text.rsplit_once("/v").is_some_and(|(_, version)| {
+                        !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit())
+                    }),
+                    "{text}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn tags_are_distinct_short_ascii() {

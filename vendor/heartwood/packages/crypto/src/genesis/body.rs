@@ -10,7 +10,9 @@
 use std::collections::{HashMap, HashSet};
 
 use heartwood_primitives::asset::ROOT_GENESIS_SUPPLY;
-use heartwood_primitives::mldsa::{AfterAccept, CrossCheckPolicy, Sampling, selftest};
+use heartwood_primitives::mldsa::{
+    AfterAccept, CrossCheckPolicy, Sampling, VerifyOutcome, selftest,
+};
 use heartwood_primitives::{Address, Amount, AnyPublicKey, KeyId, KeyRole};
 
 use super::distribution::keys_of;
@@ -20,7 +22,7 @@ use super::{
 use crate::blocks::{BodyEntry, BuiltBlock, build_genesis_block};
 use crate::transactions::builders::{BuildError, assemble_genesis, genesis_issue};
 use crate::transactions::registry::OperationKind;
-use crate::transactions::types::{GenesisIssue, Operation};
+use crate::transactions::types::{BodyError, GenesisIssue, Operation};
 use crate::transactions::{Authentication, Transaction, VerifyError};
 
 type Tx = Transaction<Operation>;
@@ -352,6 +354,16 @@ fn check_exclusions(
     Ok(())
 }
 
+/// The refusal a proof of possession's outcome makes, or none: a wrong proof is `bad_proof`, and a
+/// verifier that could not judge is `verifier_unavailable`, as for a witness.
+fn proof_verdict(outcome: VerifyOutcome, name: &str) -> Result<(), GenesisError> {
+    match outcome {
+        VerifyOutcome::Accepted => Ok(()),
+        VerifyOutcome::Rejected => Err(GenesisError::refused(BodyError::BadProof.code(), name)),
+        VerifyOutcome::Unavailable => Err(GenesisError::refused("verifier_unavailable", name)),
+    }
+}
+
 /// Every signature and proof of possession of the body under the ceremony id.
 fn check_signatures(context: &Context, body: &[&Tx]) -> Result<(), GenesisError> {
     if !heartwood_primitives::mldsa::self_test_has_passed() {
@@ -400,15 +412,14 @@ fn check_signatures(context: &Context, body: &[&Tx]) -> Result<(), GenesisError>
                     (KeyRole::Node, &registration.node),
                 ];
                 for (role, proven) in proofs {
-                    proven
-                        .verify(
-                            &policy,
-                            role,
-                            &unsigned.sender,
-                            unsigned.nonce,
-                            &context.scope,
-                        )
-                        .map_err(|error| GenesisError::refused(error.code(), tx.type_name()))?;
+                    let outcome = proven.verify_outcome(
+                        &policy,
+                        role,
+                        &unsigned.sender,
+                        unsigned.nonce,
+                        &context.scope,
+                    );
+                    proof_verdict(outcome, tx.type_name())?;
                 }
             }
             Operation::MultisigRegister(registration) => {
@@ -479,4 +490,26 @@ pub(crate) fn assemble(
         })
         .collect();
     Ok(build_genesis_block(context.ceremony, &entries)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code(result: Result<(), GenesisError>) -> Option<&'static str> {
+        result.err().map(|error| error.code())
+    }
+
+    #[test]
+    fn a_proof_outcome_makes_the_refusal_that_says_whose_fault_it_is() {
+        assert_eq!(code(proof_verdict(VerifyOutcome::Accepted, "T")), None);
+        assert_eq!(
+            code(proof_verdict(VerifyOutcome::Rejected, "T")),
+            Some("bad_proof")
+        );
+        assert_eq!(
+            code(proof_verdict(VerifyOutcome::Unavailable, "T")),
+            Some("verifier_unavailable")
+        );
+    }
 }

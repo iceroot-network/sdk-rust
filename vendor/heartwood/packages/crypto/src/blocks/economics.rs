@@ -9,12 +9,21 @@
 //! ```
 //!
 //! The order of the donations is fixed by the specification: they are hashed in ascending bytewise
-//! order of their addresses whatever order a reader holds them in. A pure function; the rules that
-//! produce the figures belong to the state and the forger.
+//! order of their addresses whatever order a reader holds them in. The figures themselves are made
+//! by [`block_figures`] and [`withhold_split`], the one copy of the arithmetic that the forger
+//! (producing a block) and the state (judging it) both call.
 
+use heartwood_primitives::Amount;
 use heartwood_primitives::domain::{DomainTag, tagged_hash};
 
 use super::errors::EncodeError;
+
+/// A fee burn or a donation share is a number of basis points out of this many.
+pub const BASIS_POINT_SCALE: u128 = 10_000;
+
+/// A sum went past 128 bits, or a difference went below zero, in the figures of a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FigureOverflow;
 
 /// The figures a block's economic-results hash covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +48,92 @@ impl EconomicResults {
             forger_payout: 0,
         }
     }
+}
+
+/// The burned part of one fee: `floor(fee x fee_basis_points / 10,000)`, the product in 256 bits.
+/// The caller keeps `fee_basis_points` at most 10,000 (a milestone's loader guarantees it).
+pub fn burned_part(fee: u128, fee_basis_points: u16) -> Result<u128, FigureOverflow> {
+    Amount::new(fee)
+        .mul_div(u128::from(fee_basis_points), BASIS_POINT_SCALE)
+        .map(Amount::units)
+        .map_err(|_| FigureOverflow)
+}
+
+/// What [`block_figures`] makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockFigures {
+    /// The checked sum of the block's fees.
+    pub total_fee: u128,
+    /// The figures the economic-results hash covers, donations in the order of the list.
+    pub results: EconomicResults,
+}
+
+/// The economic results of a block of `reward` and fees `fees` by `producer`
+/// (`docs/spec/economics.md`): `burned_fees` is the sum of the burned part of each fee (not the part
+/// of the total), each donation is `floor(reward x basis_points / 10,000)` (every entry, zero
+/// amounts too, in the list's order), and the payout is `(reward - sum of donations) + (total_fee -
+/// burned_fees)`. Every sum is checked: past 128 bits, and a donation total above the reward, is
+/// [`FigureOverflow`]. The caller judges the bounds of its rules (the fee burn at most 10,000
+/// basis points, at most 255 donations); the figures are the same for both sides.
+pub fn block_figures(
+    fee_basis_points: u16,
+    donations: impl IntoIterator<Item = ([u8; 32], u16)>,
+    producer: [u8; 32],
+    reward: u128,
+    fees: &[u128],
+) -> Result<BlockFigures, FigureOverflow> {
+    let mut total_fee = Amount::ZERO;
+    let mut burned = Amount::ZERO;
+    for fee in fees {
+        total_fee = total_fee
+            .checked_add(Amount::new(*fee))
+            .map_err(|_| FigureOverflow)?;
+        burned = burned
+            .checked_add(Amount::new(burned_part(*fee, fee_basis_points)?))
+            .map_err(|_| FigureOverflow)?;
+    }
+    let reward = Amount::new(reward);
+    let mut donated = Amount::ZERO;
+    let mut paid = Vec::new();
+    for (address, basis_points) in donations {
+        let amount = reward
+            .mul_div(u128::from(basis_points), BASIS_POINT_SCALE)
+            .map_err(|_| FigureOverflow)?;
+        donated = donated.checked_add(amount).map_err(|_| FigureOverflow)?;
+        paid.push((address, amount.units()));
+    }
+    let from_reward = reward.checked_sub(donated).ok_or(FigureOverflow)?;
+    let from_fees = total_fee.checked_sub(burned).ok_or(FigureOverflow)?;
+    let payout = from_reward
+        .checked_add(from_fees)
+        .map_err(|_| FigureOverflow)?;
+    Ok(BlockFigures {
+        total_fee: total_fee.units(),
+        results: EconomicResults {
+            burned_fees: burned.units(),
+            donations: paid,
+            producer,
+            forger_payout: payout.units(),
+        },
+    })
+}
+
+/// The producer's share of the reward and the payout of a block whose rewards are withheld
+/// (`docs/finality.md` 9.3): the share is `reward - sum of donations` (`amounts`, each donation
+/// payout), and the payout loses it. Returns `(forger_payout, share)`; a donation total past 128
+/// bits or above the reward, or a payout below the share, is [`FigureOverflow`].
+pub fn withhold_split(
+    amounts: impl IntoIterator<Item = u128>,
+    reward: u128,
+    forger_payout: u128,
+) -> Result<(u128, u128), FigureOverflow> {
+    let donated = amounts
+        .into_iter()
+        .try_fold(0_u128, u128::checked_add)
+        .ok_or(FigureOverflow)?;
+    let share = reward.checked_sub(donated).ok_or(FigureOverflow)?;
+    let payout = forger_payout.checked_sub(share).ok_or(FigureOverflow)?;
+    Ok((payout, share))
 }
 
 /// The preimage of the hash after the tag: see the module documentation. More than 255 donations

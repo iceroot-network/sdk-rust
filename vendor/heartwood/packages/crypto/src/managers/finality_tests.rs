@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+use super::config::{Entry, Values, check_transaction_rules};
 use super::{FinalityParameters, Hrp, Milestones};
 use crate::errors::ConfigCode;
 
@@ -690,4 +691,113 @@ fn a_file_without_the_new_keys_is_byte_identical() {
         assert!(!chain.enforces_finality_rules_at(2));
         assert_eq!(chain.finality_parameters(), FinalityParameters::DEFAULT);
     }
+}
+
+// ---- the transaction rules of a file that enforces finality (J1-03) ---------------------------
+
+/// The refusal of `entries` read as validated entries: a file that lists another transaction
+/// format cannot be written as text (`unknown_version`), so the check is judged on the values.
+fn transaction_rules_refusal(entries: &[(u32, Values)]) -> Option<(ConfigCode, String)> {
+    let entries: Vec<Entry> = entries
+        .iter()
+        .map(|(height, values)| Entry {
+            height: *height,
+            values: values.clone(),
+            fingerprint: [0; 32],
+            recovery: None,
+        })
+        .collect();
+    check_transaction_rules(&entries)
+        .err()
+        .map(|error| (error.code, error.detail))
+}
+
+fn enforcing_values() -> Values {
+    Values {
+        rules_from: Some(true),
+        ..Values::default()
+    }
+}
+
+/// A later entry that lists a transaction format other than the first is refused on a network
+/// that enforces finality, naming the key and the height.
+#[test]
+fn a_later_entry_with_another_transaction_format_is_refused_when_finality_is_enforced() {
+    for formats in [vec![1, 2], vec![2], vec![2, 3]] {
+        let later = Values {
+            transaction_formats: Some(formats.clone()),
+            ..Values::default()
+        };
+        assert_eq!(
+            transaction_rules_refusal(&[(1, enforcing_values()), (9, later)]),
+            Some((
+                ConfigCode::TransactionRulesNotDefault,
+                "transaction.formats at height 9".to_owned()
+            )),
+            "{formats:?}"
+        );
+    }
+}
+
+/// A later entry with a transaction limit above 32,768 is refused on a network that enforces
+/// finality; 32,768 and anything below it load.
+#[test]
+fn a_later_entry_with_a_transaction_limit_above_the_default_is_refused_when_finality_is_enforced() {
+    let later = |bytes: u32| json!([enforcing(json!({})), {"height": 9, "block.maxTransactionBytes": bytes}]);
+    let error = Milestones::load(&json!({"milestones": later(32_769)}).to_string(), Hrp::Tice)
+        .expect_err("refused");
+    assert_eq!(error.code, ConfigCode::TransactionRulesNotDefault);
+    assert_eq!(error.detail, "block.maxTransactionBytes at height 9");
+    for bytes in [1, 100, 32_768] {
+        assert_eq!(verdict(&later(bytes)), None, "{bytes}");
+    }
+    // the first entry is not judged: the candidate vectors of the asset release load it
+    let first = json!([lifted(
+        json!({"finality.rulesFrom": true, "block.maxTransactionBytes": 65_536})
+    )]);
+    assert_eq!(verdict(&first), None);
+}
+
+/// The rule binds only a network that enforces finality: a file without the switch, or with it
+/// off, keeps accepting the larger limit.
+#[test]
+fn another_transaction_limit_still_loads_where_finality_is_not_enforced() {
+    for first in [
+        lifted(json!({})),
+        lifted(json!({"finality.rulesFrom": false})),
+    ] {
+        let list = json!([first, {"height": 9, "block.maxTransactionBytes": 65_536}]);
+        assert_eq!(verdict(&list), None, "{list}");
+    }
+    let plain = json!([{"height": 1}, {"height": 9, "block.maxTransactionBytes": 65_536}]);
+    assert_eq!(verdict(&plain), None);
+}
+
+/// A default-rules milestone still loads on a network that enforces finality: the listed first
+/// format, the default limit, a lower limit, and entries that name neither key.
+#[test]
+fn a_milestone_with_the_default_rules_still_loads_when_finality_is_enforced() {
+    let list = json!([
+        enforcing(json!({})),
+        {"height": 5, "transaction.formats": [1], "block.maxTransactionBytes": 32_768},
+        {"height": 9, "block.maxTransactionBytes": 9_000},
+        {"height": 12, "feeBasisPoints": 1},
+    ]);
+    assert_eq!(verdict(&list), None);
+    let formats = Values {
+        transaction_formats: Some(vec![1]),
+        ..Values::default()
+    };
+    assert_eq!(
+        transaction_rules_refusal(&[(1, enforcing_values()), (9, formats)]),
+        None
+    );
+}
+
+#[test]
+fn the_transaction_rules_code_is_the_ruled_name() {
+    assert_eq!(
+        ConfigCode::TransactionRulesNotDefault.as_str(),
+        "transaction_rules_not_default"
+    );
 }

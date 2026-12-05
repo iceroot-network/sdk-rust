@@ -46,9 +46,11 @@ impl OperationBody for Operation {
         reader: &mut Reader<'_>,
         context: &BodyContext,
     ) -> Result<Operation, CodecBodyError<BodyError>> {
+        // The body readers do not report the size of the read that failed, so no count is given
+        // (`needed` 0), and the text names only the offset and the bytes left.
         let end = |reader: &Reader<'_>| crate::errors::UnexpectedEnd {
             offset: reader.offset(),
-            needed: 1,
+            needed: 0,
             remaining: reader.remaining(),
         };
         // The decoder asks only after the registry accepted the pair; a pair that is not

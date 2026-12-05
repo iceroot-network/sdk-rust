@@ -9,7 +9,7 @@
 //!   the event sink if one is installed ([`set_event_sink`]), and a rejected input never reaches
 //!   it. What the node does about a nonzero count (halt, alert, an exported metric) is not
 //!   decided here.
-//! - [`verify_recorded`] (test and `difftest` builds only) calls both backends on every input,
+//! - `verify_recorded` (test and `difftest` builds only) calls both backends on every input,
 //!   rejected and malformed ones included, and returns each verdict.
 //!
 //! - The dispatch [`verify`] is the one function in which the authoritative verifier decides; a
@@ -20,7 +20,9 @@
 //! - [`verify`] fails closed: until [`selftest::run`] has passed in this process it refuses every
 //!   signature (and says so once through the event sink), so a role that skipped the start-up
 //!   self-test cannot accept anything. The test seams that bypass the self-test say so explicitly
-//!   ([`assume_self_test_passed`]).
+//!   (`assume_self_test_passed`).
+//! - Signing at this layer can run before the self-test, including during the self-test itself.
+//!   Node roles run the start-up self-test before using their keys.
 //!
 //! Only this module calls the backends, and no type of either library appears outside them.
 
@@ -383,8 +385,8 @@ pub fn signer() -> &'static str {
 /// A hedged signature of `message` (empty context) by `seed`, made by the library [`signer`] names
 /// and verified at once by the authoritative verifier (the usual defence against a fault in the
 /// signer or the hardware): a signature that does not verify is discarded, counted, reported to the
-/// event sink and returned as [`SigError::SigningFailed`]. The check does not go through
-/// [`verify`], so it needs no self-test and moves no verification counter.
+/// event sink and returned as [`SigError::SigningFailed`]. The check calls the backend directly.
+/// It leaves the verification counters alone and can run before the self-test has passed.
 pub fn sign_hedged(seed: &MlDsaSeed, message: &[u8]) -> Result<AnySignature, SigError> {
     seam::count_sign();
     #[cfg(not(target_arch = "wasm32"))]

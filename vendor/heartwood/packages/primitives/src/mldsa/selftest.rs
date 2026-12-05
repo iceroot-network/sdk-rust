@@ -8,7 +8,7 @@
 //! `verify_recorded` are the only places where both verifiers see every input.
 //!
 //! A passing [`run`] is what lets [`super::verify`] decide: until one has passed in the process,
-//! the dispatch refuses every signature. A run over other vectors ([`run_with`], `difftest` builds)
+//! the dispatch refuses every signature. A run over other vectors (`run_with`, `difftest` builds)
 //! does not count.
 //!
 //! The crate has no clock: [`Report::millis`] is 0 here and the caller that timed the run sets it
@@ -24,6 +24,10 @@ use super::backend_awslc;
 
 /// The embedded set.
 static EMBEDDED: &[u8] = include_bytes!("../../vectors/mldsa-selftest.bin");
+
+const VERIFICATION_VECTORS: u32 = 147;
+const CROSS_CHECK_VECTORS: u32 = if cfg!(target_arch = "wasm32") { 0 } else { 145 };
+const KEYGEN_VECTORS: u32 = 39;
 
 /// The form's first eight bytes.
 const MAGIC: &[u8; 8] = b"HWSELFT1";
@@ -340,6 +344,14 @@ fn run_bytes(bytes: &[u8]) -> Result<Report, SelfTestFailure> {
             return Err(vector("sign", g.id));
         }
         report.signing.0 += 1;
+    }
+    let all_passed = |total| (total, total);
+    if report.wycheproof != all_passed(VERIFICATION_VECTORS)
+        || report.cross_check != all_passed(CROSS_CHECK_VECTORS)
+        || report.keygen != all_passed(KEYGEN_VECTORS)
+        || report.signing != all_passed(SIGNING_SEEDS as u32)
+    {
+        return Err(SelfTestFailure::Unreadable);
     }
     Ok(report)
 }

@@ -14,7 +14,7 @@
 //! ascend bytewise by account and each validator's own blocks ascend by height. The tally prunes at
 //! once, so the record is written from what it holds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use heartwood_crypto::errors::UnexpectedEnd;
 use heartwood_crypto::utils::bytes::Reader;
@@ -230,6 +230,11 @@ impl Tally {
         if anchor > finalized || finalized > tip_read || tip_read != tip {
             return Err(Malformed("the anchor, the finalized height and the tip"));
         }
+        if expected < anchor || expected > tip {
+            return Err(Malformed(
+                "the expected prevoted height outside the anchor and the tip",
+            ));
+        }
         let lo = tip.saturating_sub(w).max(1);
         let mut counts = BTreeMap::new();
         for _ in 0..c.u32()? {
@@ -258,6 +263,7 @@ impl Tally {
             return Err(Malformed("more validators than seats"));
         }
         let mut validators: BTreeMap<Address, ValidatorVotes> = BTreeMap::new();
+        let mut own_heights: BTreeSet<u32> = BTreeSet::new();
         let mut total = 0u32;
         for _ in 0..n {
             let account = c.address()?;
@@ -268,6 +274,24 @@ impl Tally {
                 return Err(Malformed("accounts are not in strictly ascending order"));
             }
             let v = read_votes(&mut c, w, (finalized, lo, tip), &mut total)?;
+            if v.max_prevoted > tip || v.max_precommitted > tip || v.last_own > tip {
+                return Err(Malformed("a vote height above the tip"));
+            }
+            if v.seat_start <= anchor || v.seat_start > tip.saturating_add(1) {
+                return Err(Malformed(
+                    "a first voting height outside the anchor and the tip",
+                ));
+            }
+            if v.own_blocks.last().is_some_and(|b| b.height > v.last_own) {
+                return Err(Malformed(
+                    "an own block above the validator's latest own block",
+                ));
+            }
+            for b in &v.own_blocks {
+                if !own_heights.insert(b.height) {
+                    return Err(Malformed("an own-block height held by two validators"));
+                }
+            }
             validators.insert(account, v);
         }
         if total > w.saturating_add(1) {

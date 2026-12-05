@@ -168,6 +168,10 @@ coded_enum! {
     ConflictingFinalizedBlock = "conflicting_finalized_block",
     /// On a synced node, the set id is not above the current set sequence.
     SetIdNotAboveCurrentSequence = "set_id_not_above_current_sequence",
+    /// On a synced node with a set change pending (recorded, not yet in effect), the set id is
+    /// the current set sequence plus 1, the sequence the pending change reaches when it takes
+    /// effect.
+    SetIdReachedByPendingChange = "set_id_reached_by_pending_change",
     /// The round is earlier than the round of the release's or the local finalized height.
     RoundNotFuture = "round_not_future",
     /// The anchor height is below the release's or the local finalized height.
@@ -212,11 +216,28 @@ pub struct InstallFacts {
 /// the anchor not below the release's or the local finalized height, the anchor block present with
 /// its id), then, last and on a synced node only, every listed account a registered validator at
 /// the tip; empty when the record may be installed. The last check is not in the reference's
-/// `install_refusals`, whose records judge only the checks before it.
+/// `install_refusals`, whose records judge only the checks before it. No set change is taken as
+/// pending: [`install_refusals_with_change`] with `change_pending` false.
 pub fn install_refusals(
     record: &Recovery,
     seats: u32,
     facts: &InstallFacts,
+) -> Vec<InstallRefusal> {
+    install_refusals_with_change(record, seats, facts, false)
+}
+
+/// The installation checks of [`install_refusals`], with `change_pending` telling whether a set
+/// change is pending at the installation (recorded, not yet in effect). On a synced node with a
+/// change pending, a set id above the current sequence must also be above the current sequence
+/// plus 1, the sequence the change reaches when it takes effect: a change can take effect before
+/// the record's round while finality stays at or below the anchor, and the record would then be
+/// not applicable at its round (`docs/finality.md` section 14.2, "Installing"). That refusal takes
+/// the place of the sequence's in the order; it changes no decision at the round start.
+pub fn install_refusals_with_change(
+    record: &Recovery,
+    seats: u32,
+    facts: &InstallFacts,
+    change_pending: bool,
 ) -> Vec<InstallRefusal> {
     let mut out = Vec::new();
     if !validators_in_shape(record.validators(), seats) {
@@ -227,6 +248,11 @@ pub fn install_refusals(
     }
     if facts.synced && record.set_id() <= facts.current_sequence {
         out.push(InstallRefusal::SetIdNotAboveCurrentSequence);
+    } else if facts.synced
+        && change_pending
+        && record.set_id() <= facts.current_sequence.saturating_add(1)
+    {
+        out.push(InstallRefusal::SetIdReachedByPendingChange);
     }
     if record.round() < facts.release_round.max(facts.finalized_round) {
         out.push(InstallRefusal::RoundNotFuture);

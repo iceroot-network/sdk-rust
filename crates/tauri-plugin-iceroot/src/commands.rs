@@ -375,6 +375,25 @@ pub(crate) async fn id_draft_transfer<R: Runtime>(
     id::draft_transfer(&state, &page, link, key, &outputs, memo.as_deref()).await
 }
 
+/// Builds a transfer of another asset than ROOT from a held key's account and previews it from
+/// the unsigned bytes, the asset named in the preview's operation. `asset` is the asset id (64
+/// lower-case hexadecimal digits), `outputs` as for `id_draft_transfer` in the asset's base units;
+/// the fee is in ROOT. Built only when the milestone the relay's configuration states has the
+/// asset release on.
+#[command]
+pub(crate) async fn id_draft_asset_transfer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    outputs: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_asset_transfer(&state, &page, link, key, &asset, &outputs, memo.as_deref()).await
+}
+
 /// Builds a burn of ROOT from a held key's account and previews it from the unsigned bytes.
 /// `amount` is a decimal string of base units.
 #[command]

@@ -41,6 +41,7 @@ const COMMANDS: &[&str] = &[
     "id_link_close",
     "id_pending_nonce",
     "id_draft_transfer",
+    "id_draft_asset_transfer",
     "id_draft_burn",
     "id_draft_vote",
     "id_draft_name_register",

@@ -33,6 +33,7 @@ permissions = [
     "allow-id-link-close",
     "allow-id-pending-nonce",
     "allow-id-draft-transfer",
+    "allow-id-draft-asset-transfer",
     "allow-id-draft-burn",
     "allow-id-draft-vote",
     "allow-id-draft-name-register",

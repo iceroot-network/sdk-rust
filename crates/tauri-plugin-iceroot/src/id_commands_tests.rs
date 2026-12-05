@@ -563,6 +563,70 @@ fn a_burn_a_vote_and_a_name_are_previewed_signed_and_read_back() {
 }
 
 #[test]
+fn an_asset_transfer_is_built_only_under_the_asset_release_the_relay_states() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let asset = "ab".repeat(32);
+    let outputs = json!([{ "address": SECOND, "amount": "700" }]).to_string();
+    // The fixture's milestone has no asset release: nothing is built or held.
+    let refused = run(id::draft_asset_transfer(
+        &state, &page, link, key, &asset, &outputs, None,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    assert_eq!(refused.details()["reason"], "asset_not_accepted");
+    assert!(state.with("main", |handles| handles.drafts.is_empty()));
+
+    // The relay's configuration now states a milestone with the release on; it is read again.
+    let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    configuration["milestone"]["seedbed.assets"] = json!(true);
+    *relay.configuration.lock().unwrap() = configuration.to_string();
+    let drafted = run(id::draft_asset_transfer(
+        &state,
+        &page,
+        link,
+        key,
+        &asset,
+        &outputs,
+        Some("stock"),
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &drafted);
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["memo"], "stock");
+    assert_eq!(preview["operation"]["asset"], asset);
+    assert_eq!(preview["operation"]["outputs"][0]["amount"], "700");
+    // The fee is in ROOT, at the floor of a ROOT transfer of the same length, which names no
+    // asset.
+    let root = run(id::draft_transfer(
+        &state,
+        &page,
+        link,
+        key,
+        &outputs,
+        Some("stock"),
+    ))
+    .unwrap();
+    let root: Value = serde_json::from_str(&root.preview).unwrap();
+    assert_eq!(root["fee"], preview["fee"]);
+    assert!(root["operation"].get("asset").is_none());
+    assert_eq!(
+        run(id::draft_asset_transfer(
+            &state,
+            &page,
+            link,
+            key,
+            &"AB".repeat(32),
+            &outputs,
+            None,
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidAsset"
+    );
+}
+
+#[test]
 fn a_name_moves_to_a_new_account_on_an_authorization_the_holder_confirmed() {
     let relay = Relay::start();
     let (state, page, holder, link) = setup(&relay);

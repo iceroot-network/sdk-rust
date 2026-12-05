@@ -32,6 +32,7 @@ needs, is `allow-keystore-decrypt`.
 - `allow-id-link-close`
 - `allow-id-pending-nonce`
 - `allow-id-draft-transfer`
+- `allow-id-draft-asset-transfer`
 - `allow-id-draft-burn`
 - `allow-id-draft-vote`
 - `allow-id-draft-name-register`
@@ -102,6 +103,32 @@ Enables the id_amount_parse command without any pre-configured scope.
 <td>
 
 Denies the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-asset-transfer`
+
+</td>
+<td>
+
+Enables the id_draft_asset_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-asset-transfer`
+
+</td>
+<td>
+
+Denies the id_draft_asset_transfer command without any pre-configured scope.
 
 </td>
 </tr>

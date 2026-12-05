@@ -120,6 +120,7 @@ macro_rules! handler {
             commands::id_link_close,
             commands::id_pending_nonce,
             commands::id_draft_transfer,
+            commands::id_draft_asset_transfer,
             commands::id_draft_burn,
             commands::id_draft_vote,
             commands::id_draft_name_register,

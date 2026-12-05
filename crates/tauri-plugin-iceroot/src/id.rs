@@ -287,6 +287,30 @@ pub(crate) async fn draft_transfer(
     .await
 }
 
+/// Builds a transfer of the asset `asset` (its id, 64 lower-case hexadecimal digits) and previews
+/// it, the asset named in the preview's operation. Another asset than ROOT is built only when the
+/// milestone the relay's configuration states has the asset release on. See [`draft_with`].
+pub(crate) async fn draft_asset_transfer(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    outputs: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.transfer_asset(asset, outputs)?),
+    )
+    .await
+}
+
 /// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
 /// [`draft_with`].
 pub(crate) async fn draft_burn(

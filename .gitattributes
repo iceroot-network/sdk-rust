@@ -1,0 +1,36 @@
+# Every text file is stored and checked out with LF line endings, whatever core.autocrlf says.
+# The BIP39 word list, the test vectors and every file read with include_str! are hashed or
+# sliced byte for byte, so a CRLF checkout (Windows) would corrupt them.
+* text=auto eol=lf
+
+# Inputs that are read as text and must keep LF on every platform.
+*.txt text eol=lf
+*.jsonl text eol=lf
+*.json text eol=lf
+*.irks text eol=lf
+*.sha256 text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.yml text eol=lf
+vectors/** text eol=lf
+crates/**/english.txt text eol=lf
+
+# Binary files are never converted.
+*.bin binary
+*.blb binary
+*.wasm binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.gz binary
+*.zip binary
+*.der binary
+*.so binary
+*.dll binary
+*.a binary

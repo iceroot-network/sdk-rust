@@ -167,6 +167,34 @@ fn the_checked_path_signs_and_the_server_verifies() {
 }
 
 #[test]
+fn verifying_remembers_the_verifier_self_test_and_keeps_deciding() {
+    let (chain, key) = (chain(), key_of("vec/signin"));
+    let text = message_of(&chain, &key, ORIGIN);
+    let signed = signin::sign(&chain, &key, &text, ORIGIN, NOW).unwrap();
+    assert!(message::verify(
+        &chain,
+        &text,
+        &signed.public_key,
+        &signed.signature
+    ));
+    // The pass is kept for the process, so the next call does not run the vectors again, and it
+    // still accepts the signature and still refuses a text that was not signed.
+    assert!(heartwood_primitives::mldsa::self_test_has_passed());
+    assert!(message::verify(
+        &chain,
+        &text,
+        &signed.public_key,
+        &signed.signature
+    ));
+    assert!(!message::verify(
+        &chain,
+        "another text",
+        &signed.public_key,
+        &signed.signature
+    ));
+}
+
+#[test]
 fn the_server_refuses_a_signature_of_another_valid_key() {
     let (chain, key, other) = (chain(), key_of("vec/signin"), key_of("vec/other"));
     let text = message_of(&chain, &key, ORIGIN);

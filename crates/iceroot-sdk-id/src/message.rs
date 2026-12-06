@@ -73,7 +73,8 @@ pub fn verify(
     let Ok(scope) = chain.signing_scope() else {
         return false;
     };
-    if mldsa::selftest::run().is_err() {
+    // The self-test runs once per process: a pass is remembered, and it need not be repeated.
+    if !mldsa::self_test_has_passed() && mldsa::selftest::run().is_err() {
         return false;
     }
     let policy = CrossCheckPolicy {

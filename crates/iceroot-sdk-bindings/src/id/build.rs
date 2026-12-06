@@ -743,8 +743,11 @@ impl Signed {
             None => Authentication::from_carried_key(transaction)
                 .ok_or_else(|| refused("the transaction carries no key and none is on record"))?,
         };
-        mldsa::selftest::run()
-            .map_err(|_| refused("the signature verifier could not be started"))?;
+        // The self-test runs once per process: a pass is remembered, and it need not be repeated.
+        if !mldsa::self_test_has_passed() {
+            mldsa::selftest::run()
+                .map_err(|_| refused("the signature verifier could not be started"))?;
+        }
         let policy = CrossCheckPolicy {
             transactions: Sampling { every: 1 },
             consensus_objects: mldsa::AfterAccept,

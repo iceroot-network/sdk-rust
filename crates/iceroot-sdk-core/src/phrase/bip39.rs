@@ -20,6 +20,31 @@ use crate::error::{Error, PhraseProblem};
 /// The BIP39 English word list, one word per line.
 pub const WORDLIST: &str = include_str!("english.txt");
 
+// The list is cut at single line-feed bytes. A checkout that turned them into CR LF (Windows with
+// `core.autocrlf=true`) would leave a carriage return on every word and break recovery phrases, so
+// such a build must fail loudly instead of running. The root `.gitattributes` keeps the file LF.
+const _: () = assert!(
+    !has_carriage_return(WORDLIST),
+    "the word list contains a carriage return: check out english.txt with LF line endings"
+);
+
+/// Whether `text` has a carriage return (`\r`) anywhere. Evaluated at compile time.
+const fn has_carriage_return(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "evaluated at compile time, where an index out of range is a build error"
+        )]
+        if bytes[at] == b'\r' {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
 /// The number of words in the list.
 const WORD_COUNT: usize = 2048;
 
@@ -324,6 +349,15 @@ impl core::fmt::Write for Wiping {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn carriage_returns_are_found() {
+        assert!(!has_carriage_return(WORDLIST));
+        assert!(!has_carriage_return(""));
+        assert!(!has_carriage_return("abandon\nability\n"));
+        assert!(has_carriage_return("abandon\r\nability\r\n"));
+        assert!(has_carriage_return("abandon\nability\r"));
+    }
 
     #[test]
     fn word_list_is_the_standard_list() {

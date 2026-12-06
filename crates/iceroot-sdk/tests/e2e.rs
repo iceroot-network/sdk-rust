@@ -93,6 +93,21 @@ fn equal<T: PartialEq + Display>(actual: T, wanted: T, what: &str) -> Result<(),
     )
 }
 
+/// How far a balance fell between two snapshots; a balance that rose instead (another party's
+/// deposit on the live chain) is a failed case, not an underflow.
+fn fall(before: u128, after: u128, what: &str) -> Result<u128, Outcome> {
+    before
+        .checked_sub(after)
+        .ok_or_else(|| Outcome::Fail(format!("{what} rose from {before} to {after}")))
+}
+
+/// How far a balance rose between two snapshots; a balance that fell instead is a failed case.
+fn rise(before: u128, after: u128, what: &str) -> Result<u128, Outcome> {
+    after
+        .checked_sub(before)
+        .ok_or_else(|| Outcome::Fail(format!("{what} fell from {before} to {after}")))
+}
+
 type Step = Result<String, Outcome>;
 
 /// The steps of each case, as the TypeScript runs record theirs.
@@ -679,12 +694,12 @@ async fn the_reduced_native_run() {
                 );
                 let fee = draft.fee().base_units();
                 equal(
-                    before.0 - after.0,
+                    fall(before.0, after.0, "the funder's balance")?,
                     amount + fee,
                     "the funder's balance moved by",
                 )?;
                 equal(
-                    after.1 - before.1,
+                    rise(before.1, after.1, "the new account's balance")?,
                     amount,
                     "the new account's balance moved by",
                 )?;
@@ -904,4 +919,17 @@ fn only_the_artifacts_of_the_run_are_read() {
     // A test started by hand has no run and reads what it finds.
     assert!(belongs_to_run(&unmarked, None));
     assert!(belongs_to_run(&earlier, None));
+}
+
+#[test]
+fn a_balance_that_moved_the_wrong_way_fails_the_case_instead_of_underflowing() {
+    assert!(matches!(fall(10, 4, "a"), Ok(6)));
+    assert!(matches!(rise(4, 10, "a"), Ok(6)));
+    assert!(
+        matches!(fall(4, 10, "a"), Err(Outcome::Fail(words)) if words.contains("rose from 4 to 10"))
+    );
+    assert!(
+        matches!(rise(10, 4, "a"), Err(Outcome::Fail(words)) if words.contains("fell from 10 to 4"))
+    );
+    assert!(matches!(fall(0, u128::MAX, "a"), Err(Outcome::Fail(_))));
 }

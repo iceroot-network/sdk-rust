@@ -1081,12 +1081,14 @@ pub fn sign(draft: u32, digest: &str) -> Result<String> {
                 "this draft is a name authorization: it is signed by signNameAuthorization",
             ));
         };
-        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
-        let (signed, read) = sign_checked(transaction, &signer.key, &held.chain, &held.preview)?;
-        state.drafts.items.remove(&draft);
+        // A full table is refused before anything is signed, and the draft stays held, so the
+        // holder can release a signed transaction and confirm the same preview again.
         if state.signed.items.len() >= MAX_HELD {
             return Err(full("signed transactions"));
         }
+        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
+        let (signed, read) = sign_checked(transaction, &signer.key, &held.chain, &held.preview)?;
+        state.drafts.items.remove(&draft);
         let id = signed.id();
         let number = state.number();
         state.signed.items.insert(

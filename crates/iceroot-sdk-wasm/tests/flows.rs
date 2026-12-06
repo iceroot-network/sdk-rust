@@ -335,6 +335,37 @@ fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
     assert_eq!(code(&ops::sign(1, "x").unwrap_err()), "KeyReleased");
 }
 
+#[test]
+fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
+    let (link, fees, key, _) = linked(&profile());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let draft_at = |nonce: u32| {
+        parse(&ops::draft_transfer(link, fees, key, &nonce.to_string(), &outputs, None).unwrap())
+    };
+    let confirm_at = |drafted: &Value| {
+        ops::sign(
+            drafted["draft"].as_u64().unwrap() as u32,
+            drafted["digest"].as_str().unwrap(),
+        )
+    };
+    // The table holds 64 signed transactions.
+    let mut first = None;
+    for nonce in 1..=64 {
+        let signed = parse(&confirm_at(&draft_at(nonce)).unwrap());
+        first.get_or_insert(signed["signed"].as_u64().unwrap() as u32);
+    }
+    let waiting = draft_at(65);
+    let refused = confirm_at(&waiting).unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+    // Nothing was spent: after one signed transaction is released the same preview confirms.
+    ops::signed_release(first.unwrap()).unwrap();
+    let signed = parse(&confirm_at(&waiting).unwrap());
+    assert_eq!(
+        signed["id"],
+        parse(waiting["preview"].as_str().unwrap())["id"]
+    );
+}
+
 /// Signs a drafted transaction (`{ draft, preview, digest }`) by its digest, after the digest of
 /// another preview signed nothing, and checks that what was signed reads back as the preview.
 fn confirm(drafted: &Value) -> Value {

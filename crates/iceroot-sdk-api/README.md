@@ -87,9 +87,9 @@ use iceroot_sdk_api::v2::{ChainPin, Unchecked};
 use iceroot_sdk_api::{HttpClient, Relay};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let relay = Relay::parse("http://127.0.0.1:4003/api")?;
+let relay = Relay::parse("https://api-devnet.iceroot.com/api")?;
 let client = HttpClient::new(vec![relay.clone()])?;
-let unchecked = Unchecked::new(ChainPin::unpinned(), "iceroot-devnet")?;
+let unchecked = Unchecked::new(ChainPin::unpinned(), "devnet")?;
 let checked = client.connect_v2(&relay, &unchecked).await?;
 let status = client.send_v2(&checked, |api| api.status()).await?;
 # let _ = status;

@@ -6,6 +6,7 @@ The IceRoot SDK for Rust provides recovery phrases, ML-DSA-65 keys, Bech32m addr
 
 - Early development. The API may change before 1.0.
 - The one chain is the IceRoot network's own: the profile is `id-devnet`. There is no public testnet or mainnet profile yet.
+- The public devnet is served over HTTPS: the node API at `https://api-devnet.iceroot.com/api` and the indexer at `https://api-devnet.iceroot.com/indexer/api`. The testnet and mainnet will have the same layout at `api-testnet.iceroot.com` and `api-mainnet.iceroot.com`. The old plain-HTTP addresses of the devnet (ports 27669 and 27670) are being closed; do not use them.
 - The ownership proofs of Solar addresses, which the Legacy Signer makes, are the separate crate [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md). The other crates carry none of the formats of the earlier, classical devnet.
 - Nothing is published to crates.io, and there are no release tags yet.
 
@@ -37,7 +38,8 @@ use iceroot_sdk_id::IdAccount;
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::id_devnet(IdDevnetOptions {
-        relays: vec!["http://127.0.0.1:4003/api".to_owned()],
+        relays: vec!["https://api-devnet.iceroot.com/api".to_owned()],
+        indexer: Some("https://api-devnet.iceroot.com/indexer/api".to_owned()),
         ..IdDevnetOptions::default()
     })?;
     let phrase = Mnemonic::generate()?;

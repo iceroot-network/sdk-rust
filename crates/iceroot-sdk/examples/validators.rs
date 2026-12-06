@@ -2,7 +2,7 @@
 //! to the chain whose id and genesis hash are given, and list the validators a page at a time.
 //!
 //! ```sh
-//! ICEROOT_RELAY=http://127.0.0.1:27669/api ICEROOT_CHAIN_ID=27668 ICEROOT_GENESIS_HASH=<64 hex digits> \
+//! ICEROOT_RELAY=https://api-devnet.iceroot.com/api ICEROOT_CHAIN_ID=27668 ICEROOT_GENESIS_HASH=<64 hex digits> \
 //!     cargo run -p iceroot-sdk --features http --example validators
 //! ```
 

@@ -24,7 +24,7 @@
 //!
 //! # Example
 //!
-//! The profile of the IceRoot devnet, and a recovery phrase to make accounts from.
+//! The profile of the IceRoot devnet (HTTPS, node API and indexer), and a recovery phrase to make accounts from.
 //!
 //! ```
 //! use iceroot_sdk::phrase::Mnemonic;
@@ -33,7 +33,8 @@
 //!
 //! # fn main() -> Result<(), iceroot_sdk::Error> {
 //! let profile = Profile::id_devnet(IdDevnetOptions {
-//!     relays: vec!["http://127.0.0.1:4003/api".to_owned()],
+//!     relays: vec!["https://api-devnet.iceroot.com/api".to_owned()],
+//!     indexer: Some("https://api-devnet.iceroot.com/indexer/api".to_owned()),
 //!     ..IdDevnetOptions::default()
 //! })?;
 //! assert!(profile.require(Capability::Transfer).is_ok());

@@ -4,7 +4,7 @@
 //! account holds the amount.
 //!
 //! ```sh
-//! ICEROOT_RELAY=http://127.0.0.1:27669/api \
+//! ICEROOT_RELAY=https://api-devnet.iceroot.com/api \
 //! ICEROOT_FUNDED_SEED=<64 hex digits, a development key> \
 //! ICEROOT_FUNDED_ADDRESS=<its address, checked against the seed> \
 //!     cargo run -p iceroot-sdk --features http --example live_transfer

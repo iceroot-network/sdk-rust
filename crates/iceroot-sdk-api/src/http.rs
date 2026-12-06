@@ -9,10 +9,9 @@
 //! does not redirect), and a relay that answers with one is skipped like a relay that cannot be
 //! reached. An answer is read up to [`MAX_RESPONSE_BYTES`] and never decompressed: a relay that
 //! declares or sends a longer body is skipped the same way, so no relay can make the client hold
-//! more than that. A proxy named in the process's environment (`HTTP_PROXY`, `HTTPS_PROXY` or
-//! `ALL_PROXY`, with `NO_PROXY` for exceptions) is used, as curl uses it: a plain-HTTP request,
-//! its headers included, then passes through that proxy, and an HTTPS request passes through it
-//! encrypted.
+//! more than that. No proxy is used: a proxy named in the process's environment (`HTTP_PROXY`,
+//! `HTTPS_PROXY` or `ALL_PROXY`) or by the system is ignored, and every request goes directly to
+//! the relay it was made for.
 //!
 //! HTTPS certificates are verified by the platform's verifier on Linux, macOS, Windows and iOS
 //! (on Linux that verifier has no revocation lists, so it checks no revocation). On Android, where
@@ -52,7 +51,7 @@ pub struct HttpOptions {
     /// Extra headers sent to every relay with every request, as `(name, value)` pairs: for a
     /// relay behind a proxy that asks for a token. The values never show in the `Debug` output
     /// of the options or of the client (they are marked sensitive). They reach the relays only,
-    /// since the client follows no redirect, and over plain HTTP a proxy the environment names.
+    /// since the client follows no redirect and uses no proxy.
     /// Default: none.
     ///
     /// ```no_run

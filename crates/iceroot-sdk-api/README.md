@@ -80,7 +80,7 @@ Every transport keeps the same bounds: it reads at most `MAX_RESPONSE_BYTES` (8 
 
 ## Feature `http`
 
-`HttpClient` sends the calls of `v2` with reqwest (rustls) to a relay it has checked: `connect_v2` asks a relay for its configuration and gives a `CheckedRelay` only for the pinned chain, `send_v2` sends a call to the relay it was made for, and a 429 is waited out once. Requests keep to the request budget. An answer is read up to `MAX_RESPONSE_BYTES` and never decompressed, and the client follows no redirect. A proxy named by `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` in the environment is used, as curl uses it.
+`HttpClient` sends the calls of `v2` with reqwest (rustls) to a relay it has checked: `connect_v2` asks a relay for its configuration and gives a `CheckedRelay` only for the pinned chain, `send_v2` sends a call to the relay it was made for, and a 429 is waited out once. Requests keep to the request budget. An answer is read up to `MAX_RESPONSE_BYTES` and never decompressed, and the client follows no redirect. No proxy is used: one named by `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` in the environment is ignored, and requests go directly to the relay.
 
 ```rust,no_run
 use iceroot_sdk_api::v2::{ChainPin, Unchecked};

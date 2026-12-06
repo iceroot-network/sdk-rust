@@ -283,32 +283,38 @@ impl Iceroot {
         drop(removed);
     }
 
-    /// Runs `insert` with the handles of `page` if the webview still shows it, and returns a new
-    /// number for the value; otherwise the value is dropped (a key is wiped) and the refusal is
-    /// `gone`.
+    /// Runs `insert` with the handles of `page` if the webview still shows it and `room` finds
+    /// space for the value, and returns a new number for the value; otherwise the value is dropped
+    /// (a key is wiped) and the refusal is the one `room` gave, or `gone` for a page that has
+    /// gone. `room` and the insertion are one step under the state's lock, so concurrent commands
+    /// cannot pass the same check and then all insert.
     fn hold<T>(
         &self,
         page: &Page,
         value: T,
+        room: impl FnOnce(&Handles) -> Result<()>,
         insert: impl FnOnce(&mut Handles, u64, T),
         gone: impl FnOnce() -> Error,
     ) -> Result<u64> {
         let id = self.next_id();
-        let held = self.with(&page.label, |handles| {
+        let refused = self.with(&page.label, |handles| {
+            if let Err(error) = room(handles) {
+                return Some((value, error));
+            }
             // A lock that ran since the command started leaves no key, draft or signed
             // transaction behind: the value of a command that started before it is dropped.
             if handles.page == page.number && handles.lock == page.lock {
                 insert(handles, id, value);
                 None
             } else {
-                Some(value)
+                Some((value, gone()))
             }
         });
-        match held {
+        match refused {
             None => Ok(id),
-            Some(value) => {
+            Some((value, error)) => {
                 drop(value);
-                Err(gone())
+                Err(error)
             }
         }
     }
@@ -398,6 +404,7 @@ impl Iceroot {
         self.hold(
             page,
             (key, tag),
+            |_| Ok(()),
             |handles, id, (key, tag)| {
                 handles.key_tags.insert(id, tag);
                 drop(handles.id_keys.insert(id, key));
@@ -441,15 +448,18 @@ impl Iceroot {
 
     /// Holds a new phrase for `page`.
     pub(crate) fn add_phrase(&self, page: &Page, mnemonic: Mnemonic) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.phrases.len() >= MOST_PHRASES);
-        if full {
-            return Err(Error::too_many("new phrases"));
-        }
         self.hold(
             page,
             HeldPhrase {
                 mnemonic,
                 shown: false,
+            },
+            |handles| {
+                if handles.phrases.len() >= MOST_PHRASES {
+                    Err(Error::too_many("new phrases"))
+                } else {
+                    Ok(())
+                }
             },
             |handles, id, phrase| drop(handles.phrases.insert(id, phrase)),
             Error::key_released,
@@ -492,13 +502,16 @@ impl Iceroot {
 
     /// Holds a node link for `page`.
     pub(crate) fn add_link(&self, page: &Page, link: Link) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.links.len() >= MOST_HELD);
-        if full {
-            return Err(Error::too_many("links"));
-        }
         self.hold(
             page,
             link,
+            |handles| {
+                if handles.links.len() >= MOST_HELD {
+                    Err(Error::too_many("links"))
+                } else {
+                    Ok(())
+                }
+            },
             |handles, id, link| drop(handles.links.insert(id, link)),
             Error::key_released,
         )
@@ -528,13 +541,16 @@ impl Iceroot {
 
     /// Holds a draft for `page`.
     pub(crate) fn add_draft(&self, page: &Page, draft: HeldDraft) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.drafts.len() >= MOST_HELD);
-        if full {
-            return Err(Error::too_many("drafts"));
-        }
         self.hold(
             page,
             draft,
+            |handles| {
+                if handles.drafts.len() >= MOST_HELD {
+                    Err(Error::too_many("drafts"))
+                } else {
+                    Ok(())
+                }
+            },
             |handles, id, draft| drop(handles.drafts.insert(id, draft)),
             Error::key_released,
         )
@@ -542,13 +558,16 @@ impl Iceroot {
 
     /// Holds a signed transaction for `page`.
     pub(crate) fn add_signed(&self, page: &Page, signed: HeldSigned) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.signed.len() >= MOST_HELD);
-        if full {
-            return Err(Error::too_many("signed transactions"));
-        }
         self.hold(
             page,
             signed,
+            |handles| {
+                if handles.signed.len() >= MOST_HELD {
+                    Err(Error::too_many("signed transactions"))
+                } else {
+                    Ok(())
+                }
+            },
             |handles, id, signed| drop(handles.signed.insert(id, signed)),
             Error::key_released,
         )
@@ -573,6 +592,7 @@ impl Iceroot {
         self.hold(
             page,
             key,
+            |_| Ok(()),
             |handles, id, key| drop(handles.proof_keys.insert(id, key)),
             Error::key_released,
         )
@@ -681,6 +701,44 @@ mod tests {
         state.clear("main");
         assert!(state.with_proof_key("main", id, |_| Ok(())).is_err());
         assert_ne!(state.page("main", "main").number, fresh.number);
+    }
+
+    #[test]
+    fn concurrent_commands_never_hold_more_than_the_cap_of_phrases() {
+        let state = Iceroot::default();
+        let page = state.page("main", "main");
+        let held = std::thread::scope(|scope| {
+            let attempts: Vec<_> = (0..16)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mnemonic = Mnemonic::from_entropy(&[7u8; 32]).unwrap();
+                        state.add_phrase(&page, mnemonic)
+                    })
+                })
+                .collect();
+            attempts
+                .into_iter()
+                .map(|attempt| attempt.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let accepted = held.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(accepted, MOST_PHRASES);
+        for refused in held.iter().filter_map(|result| result.as_ref().err()) {
+            assert_eq!(refused.code(), "InvalidArgument");
+        }
+        assert_eq!(
+            state.with("main", |handles| handles.phrases.len()),
+            MOST_PHRASES
+        );
+        // A page that has gone gets KeyReleased.
+        state.clear("main");
+        assert_eq!(
+            state
+                .add_phrase(&page, Mnemonic::from_entropy(&[7u8; 32]).unwrap())
+                .unwrap_err()
+                .code(),
+            "KeyReleased"
+        );
     }
 
     #[test]

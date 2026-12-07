@@ -27,7 +27,7 @@ http = ["iceroot-sdk-api/http"]
 # the SDK's bindings share (see the documentation of `api`).
 serde = ["iceroot-sdk-api/serde"]
 # The reduced native run of the end-to-end test (tests/e2e.rs), driven by the TypeScript
-# repository's `make sdk-3b-e2e`. It needs a chain, or runs dry, and reads the environment that
+# repository's `make e2e`. It needs a chain, or runs dry, and reads the environment that
 # run sets.
 e2e = ["http"]
 

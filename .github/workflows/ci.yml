@@ -233,6 +233,12 @@ jobs:
         run: |
           set -euo pipefail
           url=$(sed -n 's/^heartwood-crypto = { git = "\([^"]*\)".*/\1/p' Cargo.toml)
-          test -n "$url"
-          cargo test --workspace --all-features \
-            --config "patch.'$url'.heartwood-crypto.path='$GITHUB_WORKSPACE/heartwood-core/packages/crypto'"
+          if [ -n "$url" ]; then
+            cargo test --workspace --all-features \
+              --config "patch.'$url'.heartwood-crypto.path='$GITHUB_WORKSPACE/heartwood-core/packages/crypto'"
+          elif [ -d "$GITHUB_WORKSPACE/heartwood-core/packages/primitives" ] && [ -d "$GITHUB_WORKSPACE/heartwood-core/packages/finality" ]; then
+            tools/mirror-node.sh "$GITHUB_WORKSPACE/heartwood-core"
+            cargo test --workspace --all-features
+          else
+            echo "Heartwood Core crates are vendored under vendor/heartwood; skipping dev canary until heartwood-core dev publishes the mirrored crates."
+          fi

@@ -1,4 +1,4 @@
-//! The bodies of the asset operations of AC-1 (`docs/spec/assets.md`, sections 4.1 to 4.3 and
+//! The bodies of the asset operations (`docs/spec/assets.md`, sections 4.1 to 4.3 and
 //! 4.10): `ASSET_CREATE` (3/0), `ASSET_METADATA_UPDATE` (3/1), the four authority operations (3/2
 //! to 3/5) and `ASSET_EXIT` (3/12).
 //!

@@ -1,4 +1,3 @@
 Mirror of the crypto, primitives and finality crates of Heartwood Core.
 commit: 385778a9cb2a66609752b0a25688eaf30583f675
-branch: fix-int
 The manifests are rewritten to stand alone; the sources are copied unchanged.

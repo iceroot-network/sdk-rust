@@ -1,6 +1,6 @@
 # iceroot-sdk-legacy
 
-The legacy proof package of the IceRoot SDK: the ownership proofs of Solar addresses (version 1), exactly as the SDK made and checked them before it moved to the IceRoot chain's own formats. The [Legacy Signer](https://github.com/iceroot-network/browser-wallet) makes these proofs, and a holder of a Solar key shows one to bind the holding to an IceRoot account. The format is in [docs/ownership-proofs.md](../../docs/ownership-proofs.md).
+The legacy proof package of the IceRoot SDK: the ownership proofs of Solar addresses (version 1), exactly as the SDK made and checked them before it moved to the IceRoot chain's own formats. The Legacy Signer ([IceRoot Browser Wallet](https://docs.iceroot.com/wallets/browser/)) makes these proofs, and a holder of a Solar key shows one to bind the holding to an IceRoot account. The format is in [docs/ownership-proofs.md](../../docs/ownership-proofs.md).
 
 - `ownership`: `build`, `parse`, `sign` and `verify` for the nine-line proof message and the signed proof (`{type, version, network, address, publicKey, algorithm, message, signature}`); `SolarKey::from_passphrase` (the SHA-256 of the exact text); `source_address` (network byte 63); `IceRootAccount`, the `ice1...` or `tice1...` account a proof names; `OwnershipProof::from_signature`, for a proof signed on a device such as a Ledger.
 - `address`: the Base58Check address of the classical release.

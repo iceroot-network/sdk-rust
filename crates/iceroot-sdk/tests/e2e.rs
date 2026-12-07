@@ -17,7 +17,7 @@
 //! artifacts directory, in the form of the TypeScript runs' results. Without a chain (the dry run)
 //! the steps that need one are NOT RUN with the reason `chain`.
 //!
-//! It runs only with the `e2e` feature, driven by the TypeScript repository's `make sdk-3b-e2e`,
+//! It runs only with the `e2e` feature, driven by the TypeScript repository's `make e2e`,
 //! which sets the environment:
 //!
 //! ```sh

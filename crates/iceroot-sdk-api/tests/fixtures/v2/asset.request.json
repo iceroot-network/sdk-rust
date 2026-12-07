@@ -1,0 +1,7 @@
+{
+  "network_identifier": {
+    "blockchain": "iceroot",
+    "network": "iceroot-devnet"
+  },
+  "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+}

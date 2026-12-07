@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-wallet-reveal"
+description = "Enables the wallet_reveal command without any pre-configured scope."
+commands.allow = ["wallet_reveal"]
+
+[[permission]]
+identifier = "deny-wallet-reveal"
+description = "Denies the wallet_reveal command without any pre-configured scope."
+commands.deny = ["wallet_reveal"]

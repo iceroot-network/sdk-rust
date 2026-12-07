@@ -242,11 +242,8 @@ impl Request {
 }
 
 /// The largest answer body the client reads, in bytes: 8 MiB. The largest answers of the node API
-/// (pages of 100 records, the crypto configuration) are far smaller. [`Call::decode`] refuses a
-/// longer body with [`ApiError::BadResponse`] before parsing it, and a transport reads no further:
-/// the `http` feature's client stops at the limit and tries the next relay.
-///
-/// [`Call::decode`]: crate::Call::decode
+/// are far smaller. A call's decoder refuses a longer body with [`ApiError::BadResponse`] before
+/// parsing it, and a transport reads no further: the `http` feature's client stops at the limit.
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// An HTTP response as the host's transport received it.
@@ -322,18 +319,6 @@ pub(crate) fn encode_component(value: &str, out: &mut String) {
     }
 }
 
-/// Encodes one dynamic path segment. Values that would change the route (`.` and `..`) are refused.
-pub(crate) fn segment(value: &str) -> Result<String, ApiError> {
-    if value.is_empty() || value == "." || value == ".." {
-        return Err(ApiError::InvalidRequest {
-            reason: format!("{value:?} is not a valid path segment"),
-        });
-    }
-    let mut out = String::with_capacity(value.len());
-    encode_component(value, &mut out);
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,7 +346,7 @@ mod tests {
     #[test]
     fn url_encoding() {
         let relay = Relay::parse("http://h:1/api").unwrap();
-        let request = Request::get(format!("/delegates/{}", segment("a b/c").unwrap()))
+        let request = Request::get("/delegates/a%20b%2Fc".to_owned())
             .with_query("page", 2)
             .with_query("q", "x&y=z");
         assert_eq!(
@@ -372,8 +357,6 @@ mod tests {
             request.path_and_query(),
             "/delegates/a%20b%2Fc?page=2&q=x%26y%3Dz"
         );
-        assert!(segment("..").is_err());
-        assert!(segment("").is_err());
     }
 
     #[cfg(feature = "serde")]

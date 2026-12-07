@@ -1,52 +1,17 @@
 ## Default Permission
 
-Every command of the SDK: keys, signing, drafts, the node API client, the vote library, the
-keystore and ownership proofs, except two. Connecting to a network also needs the relays it may
-reach, as the `allow` scope of `allow-net-connect`: no relay is reachable by default. Reading the
-recovery phrase out of a keystore, which only a backup screen needs, is `allow-keystore-decrypt`:
-keys open from a keystore without it.
+Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership
+proofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and
+name authorizations. Reading the recovery phrase out of a keystore, which only a backup screen
+needs, is `allow-keystore-decrypt`.
 
 #### This default permission set includes the following:
 
 - `allow-version`
 - `allow-profile-capabilities`
-- `allow-profile-message-network`
-- `allow-profile-message-algorithm`
 - `allow-phrase-generate`
 - `allow-phrase-check`
-- `allow-address-parse`
-- `allow-address-from-public-key`
-- `allow-amount-parse`
-- `allow-amount-format`
-- `allow-message-verify`
-- `allow-signin-build`
-- `allow-signin-parse`
-- `allow-key-from-phrase`
-- `allow-key-from-legacy-passphrase`
-- `allow-key-from-keystore`
-- `allow-key-sign-message`
-- `allow-key-sign-sign-in`
-- `allow-key-release`
-- `allow-chain-load`
-- `allow-chain-stage-at`
-- `allow-chain-rules`
-- `allow-chain-economics`
-- `allow-chain-free`
-- `allow-draft-build`
-- `allow-draft-deserialize`
-- `allow-draft-online-facts`
-- `allow-draft-sign`
-- `allow-signed-deserialize`
-- `allow-signed-from-json`
-- `allow-signed-decode`
-- `allow-signed-verify-second-signature`
-- `allow-net-read`
-- `allow-net-node-configuration`
-- `allow-net-submit`
-- `allow-net-close`
 - `allow-vote-call`
-- `allow-vote-rules-at`
-- `allow-vote-snapshot-from-validators`
 - `allow-keystore-encrypt`
 - `allow-keystore-inspect`
 - `allow-keystore-change-password`
@@ -59,6 +24,27 @@ keys open from a keystore without it.
 - `allow-proof-key-from-passphrase`
 - `allow-proof-key-sign`
 - `allow-proof-key-release`
+- `allow-id-key-from-phrase`
+- `allow-id-key-unlock`
+- `allow-id-key-info`
+- `allow-id-key-release`
+- `allow-id-link-open`
+- `allow-id-link-close`
+- `allow-id-pending-nonce`
+- `allow-id-draft-transfer`
+- `allow-id-draft-asset-transfer`
+- `allow-id-draft-burn`
+- `allow-id-draft-vote`
+- `allow-id-draft-name-register`
+- `allow-id-draft-name-claim`
+- `allow-id-draft-name-authorization`
+- `allow-id-name-authorization-sign`
+- `allow-id-draft-sign`
+- `allow-id-draft-release`
+- `allow-id-signed-submit`
+- `allow-id-signed-release`
+- `allow-id-amount-parse`
+- `allow-id-amount-format`
 
 ## Permission Table
 
@@ -72,25 +58,12 @@ keys open from a keystore without it.
 <tr>
 <td>
 
-`iceroot:allow-address-from-public-key`
+`iceroot:allow-id-amount-format`
 
 </td>
 <td>
 
-Enables the address_from_public_key command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-address-from-public-key`
-
-</td>
-<td>
-
-Denies the address_from_public_key command without any pre-configured scope.
+Enables the id_amount_format command without any pre-configured scope.
 
 </td>
 </tr>
@@ -98,25 +71,12 @@ Denies the address_from_public_key command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-address-parse`
+`iceroot:deny-id-amount-format`
 
 </td>
 <td>
 
-Enables the address_parse command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-address-parse`
-
-</td>
-<td>
-
-Denies the address_parse command without any pre-configured scope.
+Denies the id_amount_format command without any pre-configured scope.
 
 </td>
 </tr>
@@ -124,25 +84,12 @@ Denies the address_parse command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-amount-format`
+`iceroot:allow-id-amount-parse`
 
 </td>
 <td>
 
-Enables the amount_format command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-amount-format`
-
-</td>
-<td>
-
-Denies the amount_format command without any pre-configured scope.
+Enables the id_amount_parse command without any pre-configured scope.
 
 </td>
 </tr>
@@ -150,25 +97,12 @@ Denies the amount_format command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-amount-parse`
+`iceroot:deny-id-amount-parse`
 
 </td>
 <td>
 
-Enables the amount_parse command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-amount-parse`
-
-</td>
-<td>
-
-Denies the amount_parse command without any pre-configured scope.
+Denies the id_amount_parse command without any pre-configured scope.
 
 </td>
 </tr>
@@ -176,25 +110,12 @@ Denies the amount_parse command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-chain-economics`
+`iceroot:allow-id-draft-asset-transfer`
 
 </td>
 <td>
 
-Enables the chain_economics command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-chain-economics`
-
-</td>
-<td>
-
-Denies the chain_economics command without any pre-configured scope.
+Enables the id_draft_asset_transfer command without any pre-configured scope.
 
 </td>
 </tr>
@@ -202,25 +123,12 @@ Denies the chain_economics command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-chain-free`
+`iceroot:deny-id-draft-asset-transfer`
 
 </td>
 <td>
 
-Enables the chain_free command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-chain-free`
-
-</td>
-<td>
-
-Denies the chain_free command without any pre-configured scope.
+Denies the id_draft_asset_transfer command without any pre-configured scope.
 
 </td>
 </tr>
@@ -228,25 +136,12 @@ Denies the chain_free command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-chain-load`
+`iceroot:allow-id-draft-burn`
 
 </td>
 <td>
 
-Enables the chain_load command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-chain-load`
-
-</td>
-<td>
-
-Denies the chain_load command without any pre-configured scope.
+Enables the id_draft_burn command without any pre-configured scope.
 
 </td>
 </tr>
@@ -254,25 +149,12 @@ Denies the chain_load command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-chain-rules`
+`iceroot:deny-id-draft-burn`
 
 </td>
 <td>
 
-Enables the chain_rules command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-chain-rules`
-
-</td>
-<td>
-
-Denies the chain_rules command without any pre-configured scope.
+Denies the id_draft_burn command without any pre-configured scope.
 
 </td>
 </tr>
@@ -280,25 +162,12 @@ Denies the chain_rules command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-chain-stage-at`
+`iceroot:allow-id-draft-name-authorization`
 
 </td>
 <td>
 
-Enables the chain_stage_at command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-chain-stage-at`
-
-</td>
-<td>
-
-Denies the chain_stage_at command without any pre-configured scope.
+Enables the id_draft_name_authorization command without any pre-configured scope.
 
 </td>
 </tr>
@@ -306,25 +175,12 @@ Denies the chain_stage_at command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-draft-build`
+`iceroot:deny-id-draft-name-authorization`
 
 </td>
 <td>
 
-Enables the draft_build command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-draft-build`
-
-</td>
-<td>
-
-Denies the draft_build command without any pre-configured scope.
+Denies the id_draft_name_authorization command without any pre-configured scope.
 
 </td>
 </tr>
@@ -332,25 +188,12 @@ Denies the draft_build command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-draft-deserialize`
+`iceroot:allow-id-draft-name-claim`
 
 </td>
 <td>
 
-Enables the draft_deserialize command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-draft-deserialize`
-
-</td>
-<td>
-
-Denies the draft_deserialize command without any pre-configured scope.
+Enables the id_draft_name_claim command without any pre-configured scope.
 
 </td>
 </tr>
@@ -358,25 +201,12 @@ Denies the draft_deserialize command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-draft-online-facts`
+`iceroot:deny-id-draft-name-claim`
 
 </td>
 <td>
 
-Enables the draft_online_facts command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-draft-online-facts`
-
-</td>
-<td>
-
-Denies the draft_online_facts command without any pre-configured scope.
+Denies the id_draft_name_claim command without any pre-configured scope.
 
 </td>
 </tr>
@@ -384,25 +214,12 @@ Denies the draft_online_facts command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-draft-sign`
+`iceroot:allow-id-draft-name-register`
 
 </td>
 <td>
 
-Enables the draft_sign command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-draft-sign`
-
-</td>
-<td>
-
-Denies the draft_sign command without any pre-configured scope.
+Enables the id_draft_name_register command without any pre-configured scope.
 
 </td>
 </tr>
@@ -410,25 +227,12 @@ Denies the draft_sign command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-key-from-keystore`
+`iceroot:deny-id-draft-name-register`
 
 </td>
 <td>
 
-Enables the key_from_keystore command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-key-from-keystore`
-
-</td>
-<td>
-
-Denies the key_from_keystore command without any pre-configured scope.
+Denies the id_draft_name_register command without any pre-configured scope.
 
 </td>
 </tr>
@@ -436,25 +240,12 @@ Denies the key_from_keystore command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-key-from-legacy-passphrase`
+`iceroot:allow-id-draft-release`
 
 </td>
 <td>
 
-Enables the key_from_legacy_passphrase command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-key-from-legacy-passphrase`
-
-</td>
-<td>
-
-Denies the key_from_legacy_passphrase command without any pre-configured scope.
+Enables the id_draft_release command without any pre-configured scope.
 
 </td>
 </tr>
@@ -462,25 +253,12 @@ Denies the key_from_legacy_passphrase command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-key-from-phrase`
+`iceroot:deny-id-draft-release`
 
 </td>
 <td>
 
-Enables the key_from_phrase command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-key-from-phrase`
-
-</td>
-<td>
-
-Denies the key_from_phrase command without any pre-configured scope.
+Denies the id_draft_release command without any pre-configured scope.
 
 </td>
 </tr>
@@ -488,25 +266,12 @@ Denies the key_from_phrase command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-key-release`
+`iceroot:allow-id-draft-sign`
 
 </td>
 <td>
 
-Enables the key_release command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-key-release`
-
-</td>
-<td>
-
-Denies the key_release command without any pre-configured scope.
+Enables the id_draft_sign command without any pre-configured scope.
 
 </td>
 </tr>
@@ -514,25 +279,12 @@ Denies the key_release command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-key-sign-message`
+`iceroot:deny-id-draft-sign`
 
 </td>
 <td>
 
-Enables the key_sign_message command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-key-sign-message`
-
-</td>
-<td>
-
-Denies the key_sign_message command without any pre-configured scope.
+Denies the id_draft_sign command without any pre-configured scope.
 
 </td>
 </tr>
@@ -540,12 +292,12 @@ Denies the key_sign_message command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-key-sign-sign-in`
+`iceroot:allow-id-draft-transfer`
 
 </td>
 <td>
 
-Enables the key_sign_sign_in command without any pre-configured scope.
+Enables the id_draft_transfer command without any pre-configured scope.
 
 </td>
 </tr>
@@ -553,12 +305,298 @@ Enables the key_sign_sign_in command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:deny-key-sign-sign-in`
+`iceroot:deny-id-draft-transfer`
 
 </td>
 <td>
 
-Denies the key_sign_sign_in command without any pre-configured scope.
+Denies the id_draft_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-vote`
+
+</td>
+<td>
+
+Enables the id_draft_vote command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-vote`
+
+</td>
+<td>
+
+Denies the id_draft_vote command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-from-phrase`
+
+</td>
+<td>
+
+Enables the id_key_from_phrase command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-from-phrase`
+
+</td>
+<td>
+
+Denies the id_key_from_phrase command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-info`
+
+</td>
+<td>
+
+Enables the id_key_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-info`
+
+</td>
+<td>
+
+Denies the id_key_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-release`
+
+</td>
+<td>
+
+Enables the id_key_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-release`
+
+</td>
+<td>
+
+Denies the id_key_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-unlock`
+
+</td>
+<td>
+
+Enables the id_key_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-unlock`
+
+</td>
+<td>
+
+Denies the id_key_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-link-close`
+
+</td>
+<td>
+
+Enables the id_link_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-link-close`
+
+</td>
+<td>
+
+Denies the id_link_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-link-open`
+
+</td>
+<td>
+
+Enables the id_link_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-link-open`
+
+</td>
+<td>
+
+Denies the id_link_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-name-authorization-sign`
+
+</td>
+<td>
+
+Enables the id_name_authorization_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-name-authorization-sign`
+
+</td>
+<td>
+
+Denies the id_name_authorization_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-pending-nonce`
+
+</td>
+<td>
+
+Enables the id_pending_nonce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-pending-nonce`
+
+</td>
+<td>
+
+Denies the id_pending_nonce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-signed-release`
+
+</td>
+<td>
+
+Enables the id_signed_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-signed-release`
+
+</td>
+<td>
+
+Denies the id_signed_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-signed-submit`
+
+</td>
+<td>
+
+Enables the id_signed_submit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-signed-submit`
+
+</td>
+<td>
+
+Denies the id_signed_submit command without any pre-configured scope.
 
 </td>
 </tr>
@@ -800,162 +838,6 @@ Denies the keystore_reencrypt command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-message-verify`
-
-</td>
-<td>
-
-Enables the message_verify command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-message-verify`
-
-</td>
-<td>
-
-Denies the message_verify command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-net-close`
-
-</td>
-<td>
-
-Enables the net_close command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-net-close`
-
-</td>
-<td>
-
-Denies the net_close command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-net-connect`
-
-</td>
-<td>
-
-Enables the net_connect command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-net-connect`
-
-</td>
-<td>
-
-Denies the net_connect command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-net-node-configuration`
-
-</td>
-<td>
-
-Enables the net_node_configuration command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-net-node-configuration`
-
-</td>
-<td>
-
-Denies the net_node_configuration command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-net-read`
-
-</td>
-<td>
-
-Enables the net_read command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-net-read`
-
-</td>
-<td>
-
-Denies the net_read command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-net-submit`
-
-</td>
-<td>
-
-Enables the net_submit command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-net-submit`
-
-</td>
-<td>
-
-Denies the net_submit command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `iceroot:allow-ownership-call`
 
 </td>
@@ -1060,58 +942,6 @@ Denies the profile_capabilities command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-profile-message-algorithm`
-
-</td>
-<td>
-
-Enables the profile_message_algorithm command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-profile-message-algorithm`
-
-</td>
-<td>
-
-Denies the profile_message_algorithm command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-profile-message-network`
-
-</td>
-<td>
-
-Enables the profile_message_network command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-profile-message-network`
-
-</td>
-<td>
-
-Denies the profile_message_network command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `iceroot:allow-proof-key-from-passphrase`
 
 </td>
@@ -1190,162 +1020,6 @@ Denies the proof_key_sign command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-signed-decode`
-
-</td>
-<td>
-
-Enables the signed_decode command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-signed-decode`
-
-</td>
-<td>
-
-Denies the signed_decode command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-signed-deserialize`
-
-</td>
-<td>
-
-Enables the signed_deserialize command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-signed-deserialize`
-
-</td>
-<td>
-
-Denies the signed_deserialize command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-signed-from-json`
-
-</td>
-<td>
-
-Enables the signed_from_json command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-signed-from-json`
-
-</td>
-<td>
-
-Denies the signed_from_json command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-signed-verify-second-signature`
-
-</td>
-<td>
-
-Enables the signed_verify_second_signature command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-signed-verify-second-signature`
-
-</td>
-<td>
-
-Denies the signed_verify_second_signature command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-signin-build`
-
-</td>
-<td>
-
-Enables the signin_build command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-signin-build`
-
-</td>
-<td>
-
-Denies the signin_build command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-signin-parse`
-
-</td>
-<td>
-
-Enables the signin_parse command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-signin-parse`
-
-</td>
-<td>
-
-Denies the signin_parse command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `iceroot:allow-version`
 
 </td>
@@ -1398,25 +1072,12 @@ Denies the vote_call command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-vote-rules-at`
+`iceroot:allow-wallet-export`
 
 </td>
 <td>
 
-Enables the vote_rules_at command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-vote-rules-at`
-
-</td>
-<td>
-
-Denies the vote_rules_at command without any pre-configured scope.
+Enables the wallet_export command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1424,12 +1085,12 @@ Denies the vote_rules_at command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-vote-snapshot-from-validators`
+`iceroot:deny-wallet-export`
 
 </td>
 <td>
 
-Enables the vote_snapshot_from_validators command without any pre-configured scope.
+Denies the wallet_export command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1437,12 +1098,233 @@ Enables the vote_snapshot_from_validators command without any pre-configured sco
 <tr>
 <td>
 
-`iceroot:deny-vote-snapshot-from-validators`
+`iceroot:allow-wallet-lock`
 
 </td>
 <td>
 
-Denies the vote_snapshot_from_validators command without any pre-configured scope.
+Enables the wallet_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-lock`
+
+</td>
+<td>
+
+Denies the wallet_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-discard`
+
+</td>
+<td>
+
+Enables the wallet_phrase_discard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-discard`
+
+</td>
+<td>
+
+Denies the wallet_phrase_discard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-new`
+
+</td>
+<td>
+
+Enables the wallet_phrase_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-new`
+
+</td>
+<td>
+
+Denies the wallet_phrase_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-words`
+
+</td>
+<td>
+
+Enables the wallet_phrase_words command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-words`
+
+</td>
+<td>
+
+Denies the wallet_phrase_words command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-restore`
+
+</td>
+<td>
+
+Enables the wallet_restore command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-restore`
+
+</td>
+<td>
+
+Denies the wallet_restore command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-reveal`
+
+</td>
+<td>
+
+Enables the wallet_reveal command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-reveal`
+
+</td>
+<td>
+
+Denies the wallet_reveal command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-seal-new`
+
+</td>
+<td>
+
+Enables the wallet_seal_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-seal-new`
+
+</td>
+<td>
+
+Denies the wallet_seal_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-seal-typed`
+
+</td>
+<td>
+
+Enables the wallet_seal_typed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-seal-typed`
+
+</td>
+<td>
+
+Denies the wallet_seal_typed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-unlock`
+
+</td>
+<td>
+
+Enables the wallet_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-unlock`
+
+</td>
+<td>
+
+Denies the wallet_unlock command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1455,7 +1337,7 @@ Denies the vote_snapshot_from_validators command without any pre-configured scop
 </td>
 <td>
 
-The commands of the plugin's test build (the feature `test-seams`), for the SDK's own tests: signatures and ownership proofs with fixed auxiliary randomness, keystores with given salts and nonces under lowered bounds, and the constants of the vote library and the keystore. A build without the feature has none of these commands, so this permission allows nothing there. Never grant it in an application.
+The commands of the plugin's test build (the feature `test-seams`), for the SDK's own tests: ownership proofs with fixed auxiliary randomness, keystores with given salts and nonces under lowered bounds, and the constants of the vote library and the keystore. A build without the feature has none of these commands, so this permission allows nothing there. Never grant it in an application.
 
 
 </td>

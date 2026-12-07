@@ -1,0 +1,8 @@
+{
+  "network_identifier": {
+    "blockchain": "iceroot",
+    "network": "iceroot-devnet"
+  },
+  "offset": 0,
+  "limit": 100
+}

@@ -1,0 +1,17 @@
+{
+  "block_identifier": {
+    "index": 1,
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "timestamp": 1767225608000,
+  "rules_from": true,
+  "rules_from_height": 1,
+  "threshold": 36,
+  "implied_vote_reach": 24,
+  "seats_per_change": 1,
+  "election_check_rounds": 10,
+  "stall_alert_rounds": 6,
+  "stall_pause_rounds": 20,
+  "jail_election_checks": 2,
+  "withheld_rounds": 30
+}

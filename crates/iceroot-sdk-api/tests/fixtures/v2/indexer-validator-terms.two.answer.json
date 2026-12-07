@@ -1,0 +1,55 @@
+{
+  "block_identifier": {
+    "index": 238126,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "timestamp": 1769130600000,
+  "in_force": {
+    "block_identifier": {
+      "index": 33025,
+      "hash": "8888888888888888888888888888888888888888888888888888888888888888"
+    },
+    "timestamp": 1767489800000,
+    "transaction_identifier": {
+      "hash": "9999999999999999999999999999999999999999999999999999999999999999"
+    },
+    "share_basis_points": 1500,
+    "interval_days": 7,
+    "payout_address": "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6",
+    "effective_from_ms": 1767830400000,
+    "effective_from_seconds": 604800
+  },
+  "terms": [
+    {
+      "block_identifier": {
+        "index": 12500,
+        "hash": "6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "timestamp": 1767325600000,
+      "transaction_identifier": {
+        "hash": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "share_basis_points": 2000,
+      "interval_days": 1,
+      "payout_address": "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6",
+      "effective_from_ms": 1767484800000,
+      "effective_from_seconds": 259200
+    },
+    {
+      "block_identifier": {
+        "index": 33025,
+        "hash": "8888888888888888888888888888888888888888888888888888888888888888"
+      },
+      "timestamp": 1767489800000,
+      "transaction_identifier": {
+        "hash": "9999999999999999999999999999999999999999999999999999999999999999"
+      },
+      "share_basis_points": 1500,
+      "interval_days": 7,
+      "payout_address": "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6",
+      "effective_from_ms": 1767830400000,
+      "effective_from_seconds": 604800
+    }
+  ],
+  "total_count": 2
+}

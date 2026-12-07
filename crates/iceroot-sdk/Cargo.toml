@@ -26,10 +26,9 @@ http = ["iceroot-sdk-api/http"]
 # Serialize and Deserialize on the node API client's request values and answers, in the JSON form
 # the SDK's bindings share (see the documentation of `api`).
 serde = ["iceroot-sdk-api/serde"]
-# Test seam of the bindings only: see the feature of the same name in iceroot-sdk-core.
-fixed-aux = ["iceroot-sdk-core/fixed-aux"]
-# The devnet end-to-end test (tests/e2e.rs), over the HTTP transport. It needs a running devnet,
-# which tools/e2e/devnet.sh starts and stops, and runs only when asked for (`-- --ignored`).
+# The reduced native run of the end-to-end test (tests/e2e.rs), driven by the TypeScript
+# repository's `make sdk-3b-e2e`. It needs a chain, or runs dry, and reads the environment that
+# run sets.
 e2e = ["http"]
 
 [dependencies]
@@ -39,5 +38,15 @@ iceroot-sdk-core.workspace = true
 iceroot-vote.workspace = true
 
 [dev-dependencies]
+iceroot-sdk-id.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "time"] }
+
+# The node API client's HTTP transport is behind the `http` feature.
+[[example]]
+name = "validators"
+required-features = ["http"]
+
+[[example]]
+name = "live_transfer"
+required-features = ["http"]

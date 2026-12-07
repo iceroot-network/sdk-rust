@@ -6,9 +6,6 @@ use std::time::Duration;
 /// keeps. Longer text is cut and ends with `…`.
 pub const MAX_NODE_TEXT_CHARS: usize = 200;
 
-/// The most characters of a decoder's explanation of an answer it refuses.
-const MAX_DETAIL_CHARS: usize = 300;
-
 /// An error from building a request, from the node's answer, or (with the `http` feature) from the
 /// transport.
 ///
@@ -115,13 +112,7 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn bad(status: u16, detail: impl Into<String>) -> Self {
-        ApiError::BadResponse {
-            status,
-            detail: bounded(&detail.into(), MAX_DETAIL_CHARS),
-        }
-    }
-
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
     pub(crate) fn invalid(reason: impl Into<String>) -> Self {
         ApiError::InvalidRequest {
             reason: reason.into(),

@@ -1,0 +1,28 @@
+{
+  "accepted": [],
+  "broadcast": [],
+  "excess": [
+    {
+      "transaction_identifier": {
+        "hash": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+      },
+      "reason": "pool_full"
+    }
+  ],
+  "invalid": [
+    {
+      "index": 0,
+      "transaction_identifier": {
+        "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "error": {
+        "code": 3000,
+        "message": "transaction_refused",
+        "retriable": false,
+        "details": {
+          "refusal": "already_confirmed"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-pending-nonce"
+description = "Enables the id_pending_nonce command without any pre-configured scope."
+commands.allow = ["id_pending_nonce"]
+
+[[permission]]
+identifier = "deny-id-pending-nonce"
+description = "Denies the id_pending_nonce command without any pre-configured scope."
+commands.deny = ["id_pending_nonce"]

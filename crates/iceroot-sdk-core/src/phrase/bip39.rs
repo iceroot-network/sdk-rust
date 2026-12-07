@@ -8,6 +8,8 @@
 //! white space separates words, and letters may be upper or lower case. The seed is always computed
 //! from the canonical phrase, the list's own words joined by single spaces.
 
+use core::fmt::Write as _;
+
 use hmac::Hmac;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use sha2::{Digest, Sha256, Sha512};
@@ -17,6 +19,31 @@ use crate::error::{Error, PhraseProblem};
 
 /// The BIP39 English word list, one word per line.
 pub const WORDLIST: &str = include_str!("english.txt");
+
+// The list is cut at single line-feed bytes. A checkout that turned them into CR LF (Windows with
+// `core.autocrlf=true`) would leave a carriage return on every word and break recovery phrases, so
+// such a build must fail loudly instead of running. The root `.gitattributes` keeps the file LF.
+const _: () = assert!(
+    !has_carriage_return(WORDLIST),
+    "the word list contains a carriage return: check out english.txt with LF line endings"
+);
+
+/// Whether `text` has a carriage return (`\r`) anywhere. Evaluated at compile time.
+const fn has_carriage_return(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "evaluated at compile time, where an index out of range is a build error"
+        )]
+        if bytes[at] == b'\r' {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
 
 /// The number of words in the list.
 const WORD_COUNT: usize = 2048;
@@ -158,8 +185,13 @@ pub(crate) struct Decoded {
 /// does not define, a bad checksum.
 pub(crate) fn decode(text: &str) -> Result<Decoded, PhraseProblem> {
     let normalized = nfkd(text);
-    let mut indexes = Zeroizing::new(Vec::with_capacity(24));
-    for (position, word) in normalized.split_whitespace().enumerate() {
+    // Made at its final size: a vector that grows leaves the shorter one, with the phrase's
+    // indexes, in the block it moved out of. A text of any number of words is read (and refused
+    // below), so the number is counted first.
+    let mut indexes = Zeroizing::new(Vec::with_capacity(
+        normalized.as_str().split_whitespace().count(),
+    ));
+    for (position, word) in normalized.as_str().split_whitespace().enumerate() {
         match index_of(word) {
             Some(index) => indexes.push(index),
             None => {
@@ -252,14 +284,14 @@ pub fn mnemonic_to_seed(text: &str, passphrase: &str) -> Result<Seed, Error> {
 
 /// The seed of the canonical phrase `canonical` (ASCII words joined by single spaces).
 pub(crate) fn seed(canonical: &str, passphrase: &str) -> Result<Seed, Error> {
-    let mut salt = Zeroizing::new(String::with_capacity(8 + passphrase.len() * 2));
-    salt.push_str("mnemonic");
+    let mut salt = Wiping::with_capacity(8 + passphrase.len() * 2);
+    let _ = salt.write_str("mnemonic");
     push_nfkd(&mut salt, passphrase);
     let mut out = Zeroizing::new([0u8; 64]);
     // HMAC accepts keys of every length, so PBKDF2 does not fail; the error is still passed on.
     pbkdf2::pbkdf2::<Hmac<Sha512>>(
         canonical.as_bytes(),
-        salt.as_bytes(),
+        salt.as_str().as_bytes(),
         SEED_ROUNDS,
         out.as_mut_slice(),
     )
@@ -270,28 +302,67 @@ pub(crate) fn seed(canonical: &str, passphrase: &str) -> Result<Seed, Error> {
 }
 
 /// The NFKD form of `text`, wiped when dropped.
-fn nfkd(text: &str) -> Zeroizing<String> {
-    let mut out = Zeroizing::new(String::with_capacity(text.len() * 2));
+fn nfkd(text: &str) -> Wiping {
+    let mut out = Wiping::with_capacity(text.len() * 2);
     push_nfkd(&mut out, text);
     out
 }
 
 /// Append the NFKD form of `text` to `out`.
-fn push_nfkd(out: &mut String, text: &str) {
-    // Writing to a String never fails, so the result carries nothing.
+fn push_nfkd(out: &mut Wiping, text: &str) {
+    // Writing to the buffer never fails, so the result carries nothing.
     let _ = DecomposingNormalizerBorrowed::new_nfkd().normalize_to(text, out);
+}
+
+/// A text buffer of secret text that wipes the block it grows out of, and itself when dropped.
+/// Normalizing can make text several times longer than it was (a Hangul syllable of 3 bytes
+/// becomes up to 9, one Arabic ligature of 3 bytes becomes 33), and a `String` that grows leaves
+/// the shorter text, in whole, in the block it moved out of.
+struct Wiping(Zeroizing<Vec<u8>>);
+
+impl Wiping {
+    fn with_capacity(capacity: usize) -> Wiping {
+        Wiping(Zeroizing::new(Vec::with_capacity(capacity)))
+    }
+
+    /// The text written so far (only whole characters are ever written).
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl core::fmt::Write for Wiping {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        if self.0.capacity() - self.0.len() < text.len() {
+            let wanted = (self.0.len() + text.len()).max(self.0.capacity().saturating_mul(2));
+            let mut larger = Zeroizing::new(Vec::with_capacity(wanted));
+            larger.extend_from_slice(&self.0);
+            // The old block is wiped when `self.0` is dropped by the assignment.
+            self.0 = larger;
+        }
+        self.0.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use heartwood_crypto::utils::hex;
 
     use super::*;
 
     #[test]
+    fn carriage_returns_are_found() {
+        assert!(!has_carriage_return(WORDLIST));
+        assert!(!has_carriage_return(""));
+        assert!(!has_carriage_return("abandon\nability\n"));
+        assert!(has_carriage_return("abandon\r\nability\r\n"));
+        assert!(has_carriage_return("abandon\nability\r"));
+    }
+
+    #[test]
     fn word_list_is_the_standard_list() {
         assert_eq!(
-            hex::encode(&<[u8; 32]>::from(Sha256::digest(WORDLIST.as_bytes()))),
+            hex::encode(<[u8; 32]>::from(Sha256::digest(WORDLIST.as_bytes()))),
             "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
         );
         let words: Vec<&str> = (0..WORD_COUNT as u16).map(word).collect();

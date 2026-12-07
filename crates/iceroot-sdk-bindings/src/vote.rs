@@ -9,17 +9,12 @@
 //! `DoesNotFit`, `BreaksRules`, and the core's `InvalidVote` for a split that cannot be made); a
 //! value of the wrong shape is `InvalidArgument`.
 
-use iceroot_sdk::Chain;
-use iceroot_sdk::api::{
-    Earnings, Production as ApiProduction, ValidatorInfo, ValidatorStatus as ApiStatus,
-};
 use iceroot_sdk::vote::{
     self, Candidate, Declarations, Dimension, Finding, LIBRARY_VERSION, Mode, NameRule, Payouts,
-    Penalties, Pick, PickSource, Problem, Production, Reason, RelayValidator, SelectError,
-    SelectRequest, Selection, Shortfall, SnapshotError, SnapshotSource, SplitError,
-    ValidatorRecord, ValidatorStatus, VoteEntry, VoteRules, VoteSnapshot, Voter,
+    Penalties, Pick, PickSource, Problem, Production, Reason, SelectError, SelectRequest,
+    Selection, Shortfall, SnapshotError, SnapshotSource, SplitError, ValidatorRecord,
+    ValidatorStatus, VoteEntry, VoteRules, VoteSnapshot, Voter,
 };
-use iceroot_sdk::voting;
 use serde_json::{Map, Value};
 
 use crate::error::{BindingError, Result};
@@ -143,42 +138,6 @@ pub fn vote_split(validators: &str) -> Result<String> {
 pub fn vote_voter(snapshot: &str, address: &str) -> Result<String> {
     let snapshot = snapshot_from_json(snapshot)?;
     Ok(voter_id(snapshot.voter(address)).to_owned())
-}
-
-/// The vote rules in force at `height` of `chain`, as a vote rules object in JSON: the limits of
-/// the milestone, and the name rule and whether validators may vote of the format stage.
-pub fn vote_rules_at(chain: &Chain, height: u32) -> String {
-    rules_json(&voting::vote_rules(&chain.rules(height)))
-}
-
-/// A snapshot of a node's validator list, marked `relay-approximate`: `validators` is every
-/// registered validator as the node API client decodes them (a JSON array of validator records in
-/// the client's JSON form, of which the fields the snapshot uses are read: `name`, `address`,
-/// `rank`, `status`, `voteWeight`, `voters`, `production` and `version`), read at `height` of
-/// `chain`, whose milestone gives the seats and the block time. `lookups` (JSON) maps a
-/// validator's name to what the caller looked up: `{ registeredHeight?, firstForgedHeight? }`,
-/// heights as decimal strings. A validator a vote may not name now (not resigned, and listed
-/// without a node version: the node refuses a vote naming it) is left out, as
-/// `iceroot_sdk::voting::relay_validator` does.
-pub fn vote_snapshot_from_validators(
-    chain: &Chain,
-    height: u32,
-    validators: &str,
-    lookups: &str,
-) -> Result<String> {
-    let items = list(validators, "the validators")?;
-    let lookups = object_of(lookups, "the lookups")?;
-    let mut validators = Vec::with_capacity(items.len());
-    for item in &items {
-        let info = validator_info(as_object(item, "a validator")?)?;
-        if let Some(mut validator) = voting::relay_validator(&info) {
-            apply_lookups(&mut validator, &lookups)?;
-            validators.push(validator);
-        }
-    }
-    Ok(snapshot_json(&voting::relay_snapshot(
-        chain, height, validators,
-    )))
 }
 
 /// Checks a snapshot (JSON) as every function of the library does before using it:
@@ -375,54 +334,6 @@ fn record_from_json(record: &Map<String, Value>) -> Read<ValidatorRecord> {
     })
 }
 
-/// A validator of the node API client's list, from its JSON form: the fields a relay snapshot
-/// reads (its node version included, which says whether a vote may name it), the others left
-/// empty.
-fn validator_info(validator: &Map<String, Value>) -> Read<ValidatorInfo> {
-    let status = match text(validator, "status")? {
-        "active" => ApiStatus::Active,
-        "standby" => ApiStatus::Standby,
-        "resigned-temporary" => ApiStatus::ResignedTemporary,
-        "resigned-permanent" => ApiStatus::ResignedPermanent,
-        _ => return Err(Bad("status")),
-    };
-    let production = as_object(field(validator, "production")?, "production")?;
-    Ok(ValidatorInfo {
-        name: text(validator, "name")?.to_owned(),
-        address: text(validator, "address")?.to_owned(),
-        public_key: String::new(),
-        rank: opt_int(validator, "rank")?,
-        status,
-        vote_weight: dec(validator, "voteWeight")?,
-        vote_share_basis_points: 0,
-        voters: dec(validator, "voters")?,
-        production: ApiProduction {
-            produced: dec(production, "produced")?,
-            missed: dec(production, "missed")?,
-            productivity_basis_points: None,
-            last_block: None,
-        },
-        earnings: Earnings {
-            rewards: 0,
-            fees: 0,
-            burned_fees: 0,
-            donations: 0,
-            total: 0,
-        },
-        version: opt_text(validator, "version")?,
-    })
-}
-
-/// Sets what the caller looked up for `validator`, from `lookups[validator.name]`.
-fn apply_lookups(validator: &mut RelayValidator, lookups: &Map<String, Value>) -> Read<()> {
-    if let Some(found) = opt_field(lookups, &validator.name) {
-        let found = as_object(found, "a lookup")?;
-        validator.registered_height = opt_dec(found, "registeredHeight")?;
-        validator.first_forged_height = opt_dec(found, "firstForgedHeight")?;
-    }
-    Ok(())
-}
-
 fn rules_from_object(rules: &Map<String, Value>) -> Read<VoteRules> {
     let names = match text(rules, "names")? {
         "solar-compatible" => NameRule::SolarCompatible,
@@ -518,6 +429,7 @@ fn write_rules(json: &mut Json, rules: &VoteRules) {
         .close();
 }
 
+#[cfg(test)]
 fn rules_json(rules: &VoteRules) -> String {
     let mut json = Json::new();
     write_rules(&mut json, rules);
@@ -541,7 +453,8 @@ fn entries_json(entries: &[VoteEntry]) -> String {
     json.finish()
 }
 
-fn snapshot_json(snapshot: &VoteSnapshot) -> String {
+#[cfg(any(feature = "id", feature = "fixed-aux", test))]
+pub(crate) fn snapshot_json(snapshot: &VoteSnapshot) -> String {
     let mut json = Json::new();
     json.open()
         .field_big("height", snapshot.height)
@@ -558,6 +471,7 @@ fn snapshot_json(snapshot: &VoteSnapshot) -> String {
     json.finish()
 }
 
+#[cfg(any(feature = "id", feature = "fixed-aux", test))]
 fn write_record(json: &mut Json, record: &ValidatorRecord) {
     json.open()
         .field_str("name", &record.name)
@@ -926,7 +840,7 @@ pub mod testing {
                 Some(Some("permanent")) => Some(Resignation::Permanent),
                 Some(_) => return Err(Bad("resignation")),
             };
-            validators.push(RelayValidator {
+            validators.push(vote::RelayValidator {
                 name: text(validator, "name")?.to_owned(),
                 address: text(validator, "address")?.to_owned(),
                 rank: opt_int(validator, "rank")?,
@@ -951,7 +865,6 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain::tests::devnet;
     use serde_json::json;
 
     fn value(text: &str) -> Value {
@@ -1084,65 +997,11 @@ mod tests {
         assert!(vote_validate(&entries, &iceroot().to_string(), "nobody").is_err());
     }
 
+    #[cfg(feature = "fixed-aux")]
     #[test]
-    fn the_devnet_s_rules_and_a_validator_list() {
-        let chain = devnet();
-        assert_eq!(
-            value(&vote_rules_at(&chain, 2)),
-            value(&rules_json(&VoteRules::SOLAR_COMPATIBLE))
-        );
-        #[cfg(feature = "fixed-aux")]
-        {
-            let library = value(&testing::vote_library());
-            assert_eq!(library["modeNames"]["maximum-rewards"], "Maximum Rewards");
-            assert_eq!(library["iceroot"], iceroot());
-        }
-        let validators = json!([{
-            "name": "genesis_1", "address": "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn",
-            "publicKey": "03287bfebba4c7881a0509717e71b34b63f31e40021c321f89ae04f84be6d6ac37",
-            "rank": 1, "status": "active", "voteWeight": "100", "voteShareBasisPoints": 1,
-            "voters": "1", "production": { "produced": "5", "missed": "1" },
-            "earnings": { "rewards": "0", "fees": "0", "burnedFees": "0", "donations": "0", "total": "0" },
-            "version": "4.3.1",
-        }, {
-            // Its node was never seen: a vote may not name it, so the snapshot leaves it out.
-            "name": "unseen", "address": "dUnseenValidatorAddress",
-            "publicKey": "02287bfebba4c7881a0509717e71b34b63f31e40021c321f89ae04f84be6d6ac37",
-            "rank": 2, "status": "active", "voteWeight": "50", "voteShareBasisPoints": 1,
-            "voters": "1", "production": { "produced": "0", "missed": "0" },
-            "earnings": { "rewards": "0", "fees": "0", "burnedFees": "0", "donations": "0", "total": "0" },
-        }, {
-            // Resigned: kept, so a check reports it as resigned.
-            "name": "resigned", "address": "dResignedValidatorAddress",
-            "publicKey": "02387bfebba4c7881a0509717e71b34b63f31e40021c321f89ae04f84be6d6ac37",
-            "status": "resigned-permanent", "voteWeight": "0", "voteShareBasisPoints": 0,
-            "voters": "0", "production": { "produced": "0", "missed": "0" },
-            "earnings": { "rewards": "0", "fees": "0", "burnedFees": "0", "donations": "0", "total": "0" },
-        }]);
-        let lookups = json!({ "genesis_1": { "registeredHeight": "1", "firstForgedHeight": "2" } });
-        let snapshot: Value = serde_json::from_str(
-            &vote_snapshot_from_validators(
-                &chain,
-                100,
-                &validators.to_string(),
-                &lookups.to_string(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(snapshot["source"], "relay-approximate");
-        assert_eq!(snapshot["seats"], 53);
-        let names: Vec<&str> = snapshot["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|record| record["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, ["genesis_1", "resigned"]);
-        let record = &snapshot["records"][0];
-        assert_eq!(record["registeredHeight"], "1");
-        assert_eq!(record["production"], json!({ "forged": 5, "assigned": 6 }));
-        assert_eq!(record["seatedDaysInWindow"], 0);
-        assert_eq!(record["status"], "active");
+    fn the_library_constants_cross_the_boundary() {
+        let library = value(&testing::vote_library());
+        assert_eq!(library["modeNames"]["maximum-rewards"], "Maximum Rewards");
+        assert_eq!(library["iceroot"], iceroot());
     }
 }

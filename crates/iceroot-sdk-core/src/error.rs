@@ -11,8 +11,9 @@ use std::fmt;
 
 use serde_json::{Value, json};
 
+use iceroot_sdk_api::ApiError;
+
 use crate::profile::Capability;
-use crate::transaction::OperationKind;
 
 /// A stable error code. The string form ([`ErrorCode::as_str`]) is part of the SDK's API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,36 +25,12 @@ pub enum ErrorCode {
     PhraseTooShort,
     /// An account or address index is out of range.
     InvalidPath,
-    /// An address does not parse, or belongs to another network.
-    InvalidAddress,
     /// An amount does not parse or is out of range.
     InvalidAmount,
-    /// A public key is not valid.
-    InvalidKey,
-    /// A memo is longer than the network allows.
-    MemoTooLong,
-    /// A transfer has no recipient.
-    NoRecipients,
-    /// A transfer has more recipients than the network allows.
-    TooManyRecipients,
     /// A vote breaks the network's vote rules.
     InvalidVote,
-    /// A validator name breaks the network's name rules.
-    InvalidName,
-    /// A fee choice is not valid.
-    InvalidFee,
-    /// No fee can be resolved for the operation.
-    FeeUnavailable,
-    /// A serialized draft or signed transaction is malformed.
-    InvalidDraft,
-    /// A transaction's bytes or JSON are refused.
-    InvalidTransaction,
     /// A sign-in message fails a check.
     InvalidSignIn,
-    /// An ownership proof or its message fails a check.
-    InvalidProof,
-    /// An account link, its revocation or its signed record fails a check.
-    InvalidLink,
     /// A request to a node could not be built from its arguments.
     InvalidRequest,
     /// A network profile is incomplete or malformed.
@@ -73,12 +50,6 @@ pub enum ErrorCode {
     NotFound,
     /// The node refused the request.
     Refused,
-    /// The node or the data belongs to another network than the profile.
-    NetworkMismatch,
-    /// The node refused a submitted transaction.
-    TxRejected,
-    /// The nonce, fee or milestone changed since the draft was built.
-    StaleDraft,
     /// The network does not support the operation.
     UnsupportedOnNetwork,
     /// The WebAssembly module was used before it was initialized.
@@ -87,8 +58,6 @@ pub enum ErrorCode {
     RandomnessUnavailable,
     /// A signature could not be made.
     SigningFailed,
-    /// A draft was signed with a key it does not name.
-    WrongKey,
     /// A key was used after it was released.
     KeyReleased,
 }
@@ -100,21 +69,9 @@ impl ErrorCode {
             ErrorCode::InvalidPhrase => "InvalidPhrase",
             ErrorCode::PhraseTooShort => "PhraseTooShort",
             ErrorCode::InvalidPath => "InvalidPath",
-            ErrorCode::InvalidAddress => "InvalidAddress",
             ErrorCode::InvalidAmount => "InvalidAmount",
-            ErrorCode::InvalidKey => "InvalidKey",
-            ErrorCode::MemoTooLong => "MemoTooLong",
-            ErrorCode::NoRecipients => "NoRecipients",
-            ErrorCode::TooManyRecipients => "TooManyRecipients",
             ErrorCode::InvalidVote => "InvalidVote",
-            ErrorCode::InvalidName => "InvalidName",
-            ErrorCode::InvalidFee => "InvalidFee",
-            ErrorCode::FeeUnavailable => "FeeUnavailable",
-            ErrorCode::InvalidDraft => "InvalidDraft",
-            ErrorCode::InvalidTransaction => "InvalidTransaction",
             ErrorCode::InvalidSignIn => "InvalidSignIn",
-            ErrorCode::InvalidProof => "InvalidProof",
-            ErrorCode::InvalidLink => "InvalidLink",
             ErrorCode::InvalidRequest => "InvalidRequest",
             ErrorCode::InvalidProfile => "InvalidProfile",
             ErrorCode::InvalidArgument => "InvalidArgument",
@@ -124,14 +81,10 @@ impl ErrorCode {
             ErrorCode::BadResponse => "BadResponse",
             ErrorCode::NotFound => "NotFound",
             ErrorCode::Refused => "Refused",
-            ErrorCode::NetworkMismatch => "NetworkMismatch",
-            ErrorCode::TxRejected => "TxRejected",
-            ErrorCode::StaleDraft => "StaleDraft",
             ErrorCode::UnsupportedOnNetwork => "UnsupportedOnNetwork",
             ErrorCode::SdkNotInitialized => "SdkNotInitialized",
             ErrorCode::RandomnessUnavailable => "RandomnessUnavailable",
             ErrorCode::SigningFailed => "SigningFailed",
-            ErrorCode::WrongKey => "WrongKey",
             ErrorCode::KeyReleased => "KeyReleased",
         }
     }
@@ -142,20 +95,9 @@ impl ErrorCode {
             ErrorCode::InvalidPhrase
             | ErrorCode::PhraseTooShort
             | ErrorCode::InvalidPath
-            | ErrorCode::InvalidAddress
             | ErrorCode::InvalidAmount
-            | ErrorCode::InvalidKey
-            | ErrorCode::MemoTooLong
-            | ErrorCode::NoRecipients
-            | ErrorCode::TooManyRecipients
             | ErrorCode::InvalidVote
-            | ErrorCode::InvalidName
-            | ErrorCode::InvalidFee
-            | ErrorCode::InvalidDraft
-            | ErrorCode::InvalidTransaction
             | ErrorCode::InvalidSignIn
-            | ErrorCode::InvalidProof
-            | ErrorCode::InvalidLink
             | ErrorCode::InvalidRequest
             | ErrorCode::InvalidProfile
             | ErrorCode::InvalidArgument => ErrorGroup::Input,
@@ -164,15 +106,10 @@ impl ErrorCode {
             | ErrorCode::Timeout
             | ErrorCode::BadResponse
             | ErrorCode::NotFound
-            | ErrorCode::Refused
-            | ErrorCode::NetworkMismatch => ErrorGroup::Network,
-            ErrorCode::TxRejected | ErrorCode::StaleDraft | ErrorCode::FeeUnavailable => {
-                ErrorGroup::Submission
-            }
+            | ErrorCode::Refused => ErrorGroup::Network,
             ErrorCode::UnsupportedOnNetwork | ErrorCode::SdkNotInitialized => ErrorGroup::Support,
             ErrorCode::RandomnessUnavailable
             | ErrorCode::SigningFailed
-            | ErrorCode::WrongKey
             | ErrorCode::KeyReleased => ErrorGroup::Crypto,
         }
     }
@@ -191,8 +128,6 @@ pub enum ErrorGroup {
     Input,
     /// The node or the network is not usable.
     Network,
-    /// A transaction could not be prepared or submitted.
-    Submission,
     /// The network or the runtime does not support the call.
     Support,
     /// A key or signature operation failed.
@@ -225,42 +160,11 @@ pub enum Error {
         /// The address index given.
         index: u32,
     },
-    /// An address does not parse, or belongs to another network.
-    #[error("invalid address: {problem}")]
-    InvalidAddress {
-        /// What is wrong with it.
-        problem: AddressProblem,
-    },
     /// An amount does not parse or is out of range.
     #[error("invalid amount: {problem}")]
     InvalidAmount {
         /// What is wrong with it.
         problem: AmountProblem,
-    },
-    /// A public key is not a valid key.
-    #[error("invalid public key")]
-    InvalidKey,
-    /// A memo is longer than the network allows.
-    #[error("the memo is {bytes} bytes of UTF-8; at most {maximum} are allowed")]
-    MemoTooLong {
-        /// Length of the memo in UTF-8 bytes.
-        bytes: usize,
-        /// The most bytes allowed.
-        maximum: usize,
-    },
-    /// A transfer has no recipient.
-    #[error("a transfer needs at least {minimum} recipient")]
-    NoRecipients {
-        /// The fewest recipients allowed.
-        minimum: usize,
-    },
-    /// A transfer has more recipients than the network allows.
-    #[error("{count} recipients; at most {maximum} are allowed")]
-    TooManyRecipients {
-        /// Recipients given.
-        count: usize,
-        /// The most recipients allowed.
-        maximum: usize,
     },
     /// A vote breaks the network's vote rules.
     #[error("invalid vote: {problem}")]
@@ -268,58 +172,11 @@ pub enum Error {
         /// What is wrong with it.
         problem: VoteProblem,
     },
-    /// A validator name breaks the network's name rules.
-    #[error("invalid validator name {name:?}: {reason}")]
-    InvalidName {
-        /// The name given.
-        name: String,
-        /// The rule it breaks.
-        reason: &'static str,
-    },
-    /// A fee choice is not valid.
-    #[error("invalid fee: {reason}")]
-    InvalidFee {
-        /// The rule it breaks.
-        reason: &'static str,
-    },
-    /// No minimum fee can be resolved for the operation: the milestone in force has no enabled
-    /// dynamic fee table, so no floor is in force and the node's pool applies settings of its
-    /// own, or the exact fee floor is above the largest fee a transaction can carry. An explicit
-    /// fee still works.
-    #[error("no fee can be resolved for {operation}; pass an explicit fee")]
-    FeeUnavailable {
-        /// The operation.
-        operation: OperationKind,
-    },
-    /// A serialized draft or signed transaction is malformed.
-    #[error("invalid serialized transaction: {reason}")]
-    InvalidDraft {
-        /// What is wrong with it.
-        reason: String,
-    },
-    /// A transaction's bytes or JSON are refused.
-    #[error("invalid transaction: {problem}")]
-    InvalidTransaction {
-        /// Why it is refused.
-        problem: TransactionProblem,
-    },
     /// A sign-in message fails a check.
     #[error("invalid sign-in message: {problem}")]
     InvalidSignIn {
         /// The check it fails.
         problem: SignInProblem,
-    },
-    /// An ownership proof or its message fails a check.
-    #[error("invalid ownership proof: {problem}")]
-    InvalidProof {
-        /// The check it fails.
-        problem: ProofProblem,
-    },
-    /// An account link, its revocation or its signed record fails a check.
-    #[error("invalid account link: {problem}")]
-    InvalidLink {
-        /// The check it fails.
-        problem: LinkProblem,
     },
     /// A request to a node could not be built from its arguments, such as a relay URL without
     /// a scheme or a page out of range.
@@ -328,8 +185,8 @@ pub enum Error {
         /// What is wrong.
         reason: String,
     },
-    /// A network profile is incomplete or malformed, such as a network hash to pin that is not 64
-    /// hex digits.
+    /// A network profile is incomplete or malformed: a relay or indexer URL that is not usable, or
+    /// a chain id or genesis hash to pin that is not valid.
     #[error("invalid profile: {reason}")]
     InvalidProfile {
         /// What is wrong.
@@ -381,29 +238,6 @@ pub enum Error {
         /// the details, never in the error's message.
         message: String,
     },
-    /// The node or the data belongs to another network than the profile.
-    #[error("another network: {problem}")]
-    NetworkMismatch {
-        /// What differs.
-        problem: MismatchProblem,
-    },
-    /// The node refused a submitted transaction.
-    #[error("the node refused the transaction ({reason})")]
-    TxRejected {
-        /// The normalized reason.
-        reason: RejectReason,
-        /// The node's own error code, at most 200 characters and escaped.
-        node_code: String,
-        /// The node's message, at most 200 characters and escaped. Text a node chose: it is in
-        /// the details, never in the error's message.
-        message: String,
-    },
-    /// The nonce, fee or milestone changed since the draft was built.
-    #[error("the draft is stale: {reason}")]
-    StaleDraft {
-        /// What changed.
-        reason: String,
-    },
     /// The network does not support the operation.
     #[error("{capability} is not supported on the network {profile}")]
     UnsupportedOnNetwork {
@@ -424,12 +258,6 @@ pub enum Error {
         /// What happened.
         reason: String,
     },
-    /// A draft was signed with a key it does not name, or without a key it needs.
-    #[error("wrong key: {reason}")]
-    WrongKey {
-        /// What is wrong.
-        reason: &'static str,
-    },
     /// A key was used after it was released.
     #[error("the key was released")]
     KeyReleased,
@@ -442,21 +270,9 @@ impl Error {
             Error::InvalidPhrase { .. } => ErrorCode::InvalidPhrase,
             Error::PhraseTooShort { .. } => ErrorCode::PhraseTooShort,
             Error::InvalidPath { .. } => ErrorCode::InvalidPath,
-            Error::InvalidAddress { .. } => ErrorCode::InvalidAddress,
             Error::InvalidAmount { .. } => ErrorCode::InvalidAmount,
-            Error::InvalidKey => ErrorCode::InvalidKey,
-            Error::MemoTooLong { .. } => ErrorCode::MemoTooLong,
-            Error::NoRecipients { .. } => ErrorCode::NoRecipients,
-            Error::TooManyRecipients { .. } => ErrorCode::TooManyRecipients,
             Error::InvalidVote { .. } => ErrorCode::InvalidVote,
-            Error::InvalidName { .. } => ErrorCode::InvalidName,
-            Error::InvalidFee { .. } => ErrorCode::InvalidFee,
-            Error::FeeUnavailable { .. } => ErrorCode::FeeUnavailable,
-            Error::InvalidDraft { .. } => ErrorCode::InvalidDraft,
-            Error::InvalidTransaction { .. } => ErrorCode::InvalidTransaction,
             Error::InvalidSignIn { .. } => ErrorCode::InvalidSignIn,
-            Error::InvalidProof { .. } => ErrorCode::InvalidProof,
-            Error::InvalidLink { .. } => ErrorCode::InvalidLink,
             Error::InvalidRequest { .. } => ErrorCode::InvalidRequest,
             Error::InvalidProfile { .. } => ErrorCode::InvalidProfile,
             Error::InvalidArgument { .. } => ErrorCode::InvalidArgument,
@@ -466,14 +282,10 @@ impl Error {
             Error::BadResponse { .. } => ErrorCode::BadResponse,
             Error::NotFound { .. } => ErrorCode::NotFound,
             Error::Refused { .. } => ErrorCode::Refused,
-            Error::NetworkMismatch { .. } => ErrorCode::NetworkMismatch,
-            Error::TxRejected { .. } => ErrorCode::TxRejected,
-            Error::StaleDraft { .. } => ErrorCode::StaleDraft,
             Error::UnsupportedOnNetwork { .. } => ErrorCode::UnsupportedOnNetwork,
             Error::SdkNotInitialized => ErrorCode::SdkNotInitialized,
             Error::RandomnessUnavailable => ErrorCode::RandomnessUnavailable,
             Error::SigningFailed { .. } => ErrorCode::SigningFailed,
-            Error::WrongKey { .. } => ErrorCode::WrongKey,
             Error::KeyReleased => ErrorCode::KeyReleased,
         }
     }
@@ -487,54 +299,57 @@ impl Error {
                 json!({ "words": words, "minimum": minimum })
             }
             Error::InvalidPath { account, index } => json!({ "account": account, "index": index }),
-            Error::InvalidAddress { problem } => problem.details(),
             Error::InvalidAmount { problem } => problem.details(),
-            Error::InvalidKey
-            | Error::Timeout
+            Error::Timeout
             | Error::SdkNotInitialized
             | Error::RandomnessUnavailable
             | Error::KeyReleased => json!({}),
-            Error::MemoTooLong { bytes, maximum } => json!({ "bytes": bytes, "maximum": maximum }),
-            Error::NoRecipients { minimum } => json!({ "minimum": minimum }),
-            Error::TooManyRecipients { count, maximum } => {
-                json!({ "count": count, "maximum": maximum })
-            }
             Error::InvalidVote { problem } => problem.details(),
-            Error::InvalidName { name, reason } => json!({ "name": name, "reason": reason }),
-            Error::InvalidFee { reason }
-            | Error::InvalidProfile { reason }
-            | Error::InvalidArgument { reason } => {
+            Error::InvalidProfile { reason } | Error::InvalidArgument { reason } => {
                 json!({ "reason": reason })
             }
-            Error::FeeUnavailable { operation } => json!({ "operation": operation.as_str() }),
-            Error::InvalidDraft { reason }
-            | Error::InvalidRequest { reason }
+            Error::InvalidRequest { reason }
             | Error::NodeUnavailable { reason }
             | Error::BadResponse { reason }
-            | Error::StaleDraft { reason }
             | Error::SigningFailed { reason } => json!({ "reason": reason }),
-            Error::InvalidTransaction { problem } => {
-                json!({ "reason": problem.as_str(), "message": problem.to_string() })
-            }
             Error::InvalidSignIn { problem } => json!({ "reason": problem.as_str() }),
-            Error::InvalidProof { problem } => json!({ "reason": problem.as_str() }),
-            Error::InvalidLink { problem } => json!({ "reason": problem.as_str() }),
             Error::RateLimited {
                 retry_after_seconds,
             } => json!({ "retryAfterSeconds": retry_after_seconds }),
-            Error::NetworkMismatch { problem } => problem.details(),
             Error::NotFound { message } => json!({ "message": message }),
             Error::Refused { status, message } => json!({ "status": status, "message": message }),
-            Error::TxRejected {
-                reason,
-                node_code,
-                message,
-            } => json!({ "reason": reason.as_str(), "nodeCode": node_code, "message": message }),
             Error::UnsupportedOnNetwork {
                 capability,
                 profile,
             } => json!({ "capability": capability.as_str(), "profile": profile }),
-            Error::WrongKey { reason } => json!({ "reason": reason }),
+        }
+    }
+}
+
+impl From<ApiError> for Error {
+    /// The error with the client's code: `InvalidRequest`, `RateLimited`, `NotFound`, `Refused`,
+    /// `BadResponse`, `NodeUnavailable` or `Timeout`.
+    fn from(error: ApiError) -> Error {
+        match error {
+            ApiError::InvalidRequest { reason } => Error::InvalidRequest { reason },
+            ApiError::RateLimited { retry_after } => Error::RateLimited {
+                retry_after_seconds: retry_after.map(|wait| {
+                    wait.as_secs()
+                        .saturating_add(u64::from(wait.subsec_nanos() > 0))
+                }),
+            },
+            ApiError::NotFound { message } => Error::NotFound { message },
+            ApiError::Refused {
+                status, message, ..
+            } => Error::Refused { status, message },
+            ApiError::BadResponse { status, detail } => Error::BadResponse {
+                reason: format!("HTTP {status}: {detail}"),
+            },
+            ApiError::NodeUnavailable { detail } => Error::NodeUnavailable { reason: detail },
+            ApiError::Timeout => Error::Timeout,
+            other => Error::BadResponse {
+                reason: other.to_string(),
+            },
         }
     }
 }
@@ -610,75 +425,6 @@ impl fmt::Display for PhraseProblem {
                 write!(f, "{words} words; keys need 18, 21 or 24")
             }
             PhraseProblem::Checksum => f.write_str("the checksum does not match"),
-        }
-    }
-}
-
-/// What is wrong with an address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum AddressProblem {
-    /// The text is not in the address format (for example, a character outside Base58).
-    Format {
-        /// 0-based index of the first bad character, when one is to blame.
-        position: Option<usize>,
-    },
-    /// The checksum does not match: a character is mistyped.
-    Checksum,
-    /// The address has the wrong length.
-    Length {
-        /// Length of the payload in bytes.
-        bytes: usize,
-    },
-    /// The address belongs to another network.
-    WrongNetwork {
-        /// The network byte of the profile.
-        expected: u8,
-        /// The network byte of the address.
-        actual: u8,
-    },
-}
-
-impl AddressProblem {
-    /// A stable string for the problem: `format`, `checksum`, `length` or `wrong-network`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            AddressProblem::Format { .. } => "format",
-            AddressProblem::Checksum => "checksum",
-            AddressProblem::Length { .. } => "length",
-            AddressProblem::WrongNetwork { .. } => "wrong-network",
-        }
-    }
-
-    fn details(self) -> Value {
-        match self {
-            AddressProblem::Format { position } => {
-                json!({ "reason": self.as_str(), "position": position })
-            }
-            AddressProblem::Checksum => json!({ "reason": self.as_str() }),
-            AddressProblem::Length { bytes } => json!({ "reason": self.as_str(), "bytes": bytes }),
-            AddressProblem::WrongNetwork { expected, actual } => {
-                json!({ "reason": self.as_str(), "expected": expected, "actual": actual })
-            }
-        }
-    }
-}
-
-impl fmt::Display for AddressProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AddressProblem::Format {
-                position: Some(position),
-            } => write!(f, "character {position} is not allowed in an address"),
-            AddressProblem::Format { position: None } => f.write_str("not an address"),
-            AddressProblem::Checksum => f.write_str("the checksum does not match"),
-            AddressProblem::Length { bytes } => {
-                write!(f, "the address holds {bytes} bytes, not 21")
-            }
-            AddressProblem::WrongNetwork { expected, actual } => write!(
-                f,
-                "the address is for network byte {actual}, not this network's {expected}"
-            ),
         }
     }
 }
@@ -882,206 +628,6 @@ impl fmt::Display for VoteProblem {
     }
 }
 
-/// Why a transaction's bytes or JSON are refused.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum TransactionProblem {
-    /// The bytes end inside a field.
-    Truncated,
-    /// A version other than 3.
-    UnsupportedVersion(u8),
-    /// A header type other than the standard header.
-    UnsupportedHeader(u8),
-    /// A type the network no longer carries.
-    RemovedType {
-        /// Wire type group.
-        type_group: u32,
-        /// Wire type.
-        type_id: u16,
-    },
-    /// A type no network defines.
-    UnknownType {
-        /// Wire type group.
-        type_group: u32,
-        /// Wire type.
-        type_id: u16,
-    },
-    /// The sender key is not a valid public key.
-    SenderKey,
-    /// The memo is not valid UTF-8.
-    InvalidMemo,
-    /// The memo is too long.
-    MemoTooLong,
-    /// The vote field is over its size limit.
-    VoteTooLarge,
-    /// A transfer has more items than the network allows.
-    TooManyTransfers,
-    /// Bytes are left after the signatures.
-    TrailingBytes,
-    /// Multi-signature entries, which no account can use.
-    MultiSignature,
-    /// The transaction is larger than the size limit.
-    TooLarge,
-    /// A value does not fit its field, or the id cannot be computed.
-    OutOfRange(String),
-    /// A transaction rule refuses it.
-    Rules(String),
-    /// The JSON form is malformed.
-    Json(String),
-    /// The transaction carries no signature where one is required, or signatures where none may
-    /// be.
-    Signatures,
-    /// The transaction is not in canonical form.
-    NotCanonical,
-}
-
-impl TransactionProblem {
-    /// A stable string for the problem.
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            TransactionProblem::Truncated => "truncated",
-            TransactionProblem::UnsupportedVersion(_) => "version",
-            TransactionProblem::UnsupportedHeader(_) => "header",
-            TransactionProblem::RemovedType { .. } => "removed-type",
-            TransactionProblem::UnknownType { .. } => "unknown-type",
-            TransactionProblem::SenderKey => "sender-key",
-            TransactionProblem::InvalidMemo => "memo",
-            TransactionProblem::MemoTooLong => "memo-too-long",
-            TransactionProblem::VoteTooLarge => "vote-too-large",
-            TransactionProblem::TooManyTransfers => "too-many-transfers",
-            TransactionProblem::TrailingBytes => "trailing-bytes",
-            TransactionProblem::MultiSignature => "multi-signature",
-            TransactionProblem::TooLarge => "too-large",
-            TransactionProblem::OutOfRange(_) => "out-of-range",
-            TransactionProblem::Rules(_) => "rules",
-            TransactionProblem::Json(_) => "json",
-            TransactionProblem::Signatures => "signatures",
-            TransactionProblem::NotCanonical => "not-canonical",
-        }
-    }
-}
-
-impl fmt::Display for TransactionProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TransactionProblem::Truncated => f.write_str("the bytes end inside a field"),
-            TransactionProblem::UnsupportedVersion(version) => {
-                write!(f, "version {version} is not supported")
-            }
-            TransactionProblem::UnsupportedHeader(header) => {
-                write!(f, "header type {header} is not supported")
-            }
-            TransactionProblem::RemovedType {
-                type_group,
-                type_id,
-            } => write!(f, "type {type_group}/{type_id} is no longer carried"),
-            TransactionProblem::UnknownType {
-                type_group,
-                type_id,
-            } => write!(f, "type {type_group}/{type_id} is unknown"),
-            TransactionProblem::SenderKey => f.write_str("the sender key is not valid"),
-            TransactionProblem::InvalidMemo => f.write_str("the memo is not UTF-8"),
-            TransactionProblem::MemoTooLong => f.write_str("the memo is too long"),
-            TransactionProblem::VoteTooLarge => f.write_str("the vote is too large"),
-            TransactionProblem::TooManyTransfers => f.write_str("too many transfer items"),
-            TransactionProblem::TrailingBytes => f.write_str("bytes after the signatures"),
-            TransactionProblem::MultiSignature => {
-                f.write_str("multi-signature entries are not accepted")
-            }
-            TransactionProblem::TooLarge => f.write_str("the transaction is too large"),
-            TransactionProblem::OutOfRange(what)
-            | TransactionProblem::Rules(what)
-            | TransactionProblem::Json(what) => f.write_str(what),
-            TransactionProblem::Signatures => f.write_str("wrong signatures for this form"),
-            TransactionProblem::NotCanonical => f.write_str("not in canonical form"),
-        }
-    }
-}
-
-/// What differs between a profile and the network it meets.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum MismatchProblem {
-    /// Another network byte.
-    NetworkByte {
-        /// The profile's network byte.
-        expected: u8,
-        /// The one found.
-        actual: u8,
-    },
-    /// Another network hash: a different chain, or a devnet that was generated again.
-    Nethash {
-        /// The pinned network hash.
-        expected: String,
-        /// The one found.
-        actual: String,
-    },
-    /// Data made for another profile.
-    Profile {
-        /// The profile id.
-        expected: String,
-        /// The profile id the data names.
-        actual: String,
-    },
-    /// The profile has no pinned chain identity, so data made for a network cannot be matched to
-    /// it.
-    NotPinned,
-    /// A serialized draft carries another network configuration (network description or
-    /// milestones) than the chain it is read on: the same chain's identity, with other rules,
-    /// such as another fee table.
-    Configuration,
-}
-
-impl MismatchProblem {
-    /// A stable string for the problem: `network-byte`, `nethash`, `profile`, `not-pinned` or
-    /// `configuration`.
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            MismatchProblem::NetworkByte { .. } => "network-byte",
-            MismatchProblem::Nethash { .. } => "nethash",
-            MismatchProblem::Profile { .. } => "profile",
-            MismatchProblem::NotPinned => "not-pinned",
-            MismatchProblem::Configuration => "configuration",
-        }
-    }
-
-    fn details(&self) -> Value {
-        let reason = self.as_str();
-        match self {
-            MismatchProblem::NetworkByte { expected, actual } => {
-                json!({ "reason": reason, "expected": expected, "actual": actual })
-            }
-            MismatchProblem::Nethash { expected, actual }
-            | MismatchProblem::Profile { expected, actual } => {
-                json!({ "reason": reason, "expected": expected, "actual": actual })
-            }
-            MismatchProblem::NotPinned | MismatchProblem::Configuration => {
-                json!({ "reason": reason })
-            }
-        }
-    }
-}
-
-impl fmt::Display for MismatchProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            MismatchProblem::NetworkByte { expected, actual } => {
-                write!(f, "network byte {actual}, expected {expected}")
-            }
-            MismatchProblem::Nethash { expected, actual } => {
-                write!(f, "network hash {actual}, expected {expected}")
-            }
-            MismatchProblem::Profile { expected, actual } => {
-                write!(f, "made for profile {actual:?}, expected {expected:?}")
-            }
-            MismatchProblem::NotPinned => f.write_str("the profile has no pinned chain identity"),
-            MismatchProblem::Configuration => f.write_str(
-                "the configuration differs from the chain's (milestones or network description)",
-            ),
-        }
-    }
-}
-
 /// The check a sign-in message fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -1132,176 +678,6 @@ impl fmt::Display for SignInProblem {
     }
 }
 
-/// The check an ownership proof or its message fails (see [`crate::ownership`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ProofProblem {
-    /// Not a proof message of the supported version: its length, its characters (printable ASCII
-    /// lines only), its number of lines or its fixed text.
-    Format,
-    /// A field line does not start with its label.
-    Field,
-    /// The source network is not Solar mainnet.
-    SourceNetwork,
-    /// The source address is not a Solar mainnet address.
-    Address,
-    /// The IceRoot account is not a valid account in lowercase: a typing error, another prefix
-    /// or another length.
-    Account,
-    /// The nonce is not 64 lowercase hex digits.
-    Nonce,
-    /// The issue time is malformed, or more than five minutes ahead of the reader's clock.
-    IssuedAt,
-    /// The source address is not the one expected: the signing key's, or the proof's own.
-    Mismatch,
-    /// The public key is not a valid compressed key in lowercase hex.
-    Key,
-    /// The signature is malformed or does not verify.
-    Signature,
-    /// The signed proof's JSON is not a proof of the supported version: its type, version,
-    /// network, algorithm or fields.
-    Json,
-}
-
-impl ProofProblem {
-    /// A stable string for the problem: `format`, `field`, `source-network`, `address`,
-    /// `account`, `nonce`, `issued-at`, `mismatch`, `key`, `signature` or `json`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ProofProblem::Format => "format",
-            ProofProblem::Field => "field",
-            ProofProblem::SourceNetwork => "source-network",
-            ProofProblem::Address => "address",
-            ProofProblem::Account => "account",
-            ProofProblem::Nonce => "nonce",
-            ProofProblem::IssuedAt => "issued-at",
-            ProofProblem::Mismatch => "mismatch",
-            ProofProblem::Key => "key",
-            ProofProblem::Signature => "signature",
-            ProofProblem::Json => "json",
-        }
-    }
-}
-
-impl fmt::Display for ProofProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            ProofProblem::Format => "not an ownership proof message of a supported version",
-            ProofProblem::Field => "a field is missing its label",
-            ProofProblem::SourceNetwork => "the source network is not Solar mainnet",
-            ProofProblem::Address => "the source address is not a Solar mainnet address",
-            ProofProblem::Account => {
-                "the IceRoot account has a typing error or is not in lowercase"
-            }
-            ProofProblem::Nonce => "the nonce is not 64 lowercase hex digits",
-            ProofProblem::IssuedAt => "the issue time is malformed or ahead of the clock",
-            ProofProblem::Mismatch => "the source address is not the one expected",
-            ProofProblem::Key => "the public key is malformed",
-            ProofProblem::Signature => "the signature is malformed or does not verify",
-            ProofProblem::Json => "not a signed ownership proof of a supported version",
-        })
-    }
-}
-
-/// The check an account link, its revocation or its signed record fails (see [`crate::link`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum LinkProblem {
-    /// Not a link or revocation message of the supported version: its length, a carriage
-    /// return, its number of lines or its fixed lines.
-    Format,
-    /// A field line does not start with its label, or its value is empty or has a space or tab
-    /// around it.
-    Field,
-    /// The message names another network than the reader's.
-    Network,
-    /// The GitHub user id is not a decimal integer from 1 to 2^53 - 1 without leading zeros.
-    GithubId,
-    /// The public key is not a valid key in the profile's canonical form.
-    Key,
-    /// The account is not the address of the public key on the network.
-    Address,
-    /// The issue time is not a real UTC time written as `YYYY-MM-DDTHH:MM:SSZ`.
-    IssuedAt,
-    /// The issue time is more than 30 seconds ahead of the reader's clock.
-    Future,
-    /// The issue time of the link a revocation ends is malformed, or not earlier than the
-    /// revocation's own.
-    EndsLink,
-    /// The kind, GitHub user id, public key or account differs from the one expected.
-    Mismatch,
-    /// The signed record's JSON is not an object of exactly the format's five text members.
-    Json,
-    /// The signed record's public key, network or algorithm differs from its message's or the
-    /// reader's.
-    Record,
-    /// The signature is malformed or does not verify.
-    Signature,
-    /// The issue time is not later than every link and revocation already recorded for the same
-    /// GitHub user id, account and network.
-    Replay,
-    /// A revocation names the issue time of no recorded link of the same GitHub user id, account
-    /// and network.
-    UnknownLink,
-}
-
-impl LinkProblem {
-    /// A stable string for the problem: `format`, `field`, `network`, `github-id`, `key`,
-    /// `address`, `issued-at`, `future`, `ends-link`, `mismatch`, `json`, `record`, `signature`,
-    /// `replay` or `unknown-link`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            LinkProblem::Format => "format",
-            LinkProblem::Field => "field",
-            LinkProblem::Network => "network",
-            LinkProblem::GithubId => "github-id",
-            LinkProblem::Key => "key",
-            LinkProblem::Address => "address",
-            LinkProblem::IssuedAt => "issued-at",
-            LinkProblem::Future => "future",
-            LinkProblem::EndsLink => "ends-link",
-            LinkProblem::Mismatch => "mismatch",
-            LinkProblem::Json => "json",
-            LinkProblem::Record => "record",
-            LinkProblem::Signature => "signature",
-            LinkProblem::Replay => "replay",
-            LinkProblem::UnknownLink => "unknown-link",
-        }
-    }
-}
-
-impl fmt::Display for LinkProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            LinkProblem::Format => "not an account link or revocation of a supported version",
-            LinkProblem::Field => "a field is missing its label or has spaces around it",
-            LinkProblem::Network => "the message is for another network",
-            LinkProblem::GithubId => "the GitHub user id is not a valid numeric id",
-            LinkProblem::Key => "the public key is malformed",
-            LinkProblem::Address => "the account is not the address of the public key",
-            LinkProblem::IssuedAt => "the issue time is malformed",
-            LinkProblem::Future => "the issue time is more than 30 seconds ahead of the clock",
-            LinkProblem::EndsLink => {
-                "the issue time of the ended link is malformed or not earlier than the revocation"
-            }
-            LinkProblem::Mismatch => "the kind, GitHub user id or account is not the one expected",
-            LinkProblem::Json => "not a signed account link record",
-            LinkProblem::Record => {
-                "the record's public key, network or algorithm does not match its message"
-            }
-            LinkProblem::Signature => "the signature is malformed or does not verify",
-            LinkProblem::Replay => {
-                "the issue time is not later than a link or revocation already recorded"
-            }
-            LinkProblem::UnknownLink => "the revocation names no recorded link",
-        })
-    }
-}
-
-/// The normalized reason of a node's refusal of a submitted transaction. The node API client
-/// and the core share this type.
-pub use iceroot_sdk_api::RejectReason;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1326,31 +702,19 @@ mod tests {
             error.to_string(),
             "the recovery phrase is not valid: word 3 is not in the BIP39 English list"
         );
-        let error = Error::InvalidAddress {
-            problem: AddressProblem::WrongNetwork {
-                expected: 90,
-                actual: 63,
-            },
+        let error = Error::RateLimited {
+            retry_after_seconds: Some(3),
         };
-        assert_eq!(error.code(), ErrorCode::InvalidAddress);
+        assert_eq!(error.code().as_str(), "RateLimited");
+        assert_eq!(error.code().group(), ErrorGroup::Network);
+        assert_eq!(error.details(), json!({ "retryAfterSeconds": 3 }));
         assert_eq!(
-            error.details(),
-            json!({ "reason": "wrong-network", "expected": 90, "actual": 63 })
-        );
-        let error = Error::InvalidProof {
-            problem: ProofProblem::IssuedAt,
-        };
-        assert_eq!(error.code().as_str(), "InvalidProof");
-        assert_eq!(error.code().group(), ErrorGroup::Input);
-        assert_eq!(error.details(), json!({ "reason": "issued-at" }));
-        assert_eq!(
-            Error::TxRejected {
-                reason: RejectReason::LowFee,
-                node_code: "ERR_LOW_FEE".into(),
-                message: "fee too low".into()
+            Error::Refused {
+                status: 422,
+                message: "no".into()
             }
             .details(),
-            json!({ "reason": "low-fee", "nodeCode": "ERR_LOW_FEE", "message": "fee too low" })
+            json!({ "status": 422, "message": "no" })
         );
     }
 }

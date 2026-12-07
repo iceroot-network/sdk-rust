@@ -13,25 +13,13 @@ use iceroot_sdk::vote::{self, SelectError, SnapshotError, SplitError};
 use iceroot_sdk::{Error, ErrorCode};
 
 /// The codes of the core, as `ErrorCode::as_str` gives them.
-const CORE: [ErrorCode; 36] = [
+const CORE: [ErrorCode; 20] = [
     ErrorCode::InvalidPhrase,
     ErrorCode::PhraseTooShort,
     ErrorCode::InvalidPath,
-    ErrorCode::InvalidAddress,
     ErrorCode::InvalidAmount,
-    ErrorCode::InvalidKey,
-    ErrorCode::MemoTooLong,
-    ErrorCode::NoRecipients,
-    ErrorCode::TooManyRecipients,
     ErrorCode::InvalidVote,
-    ErrorCode::InvalidName,
-    ErrorCode::InvalidFee,
-    ErrorCode::FeeUnavailable,
-    ErrorCode::InvalidDraft,
-    ErrorCode::InvalidTransaction,
     ErrorCode::InvalidSignIn,
-    ErrorCode::InvalidProof,
-    ErrorCode::InvalidLink,
     ErrorCode::InvalidRequest,
     ErrorCode::InvalidProfile,
     ErrorCode::InvalidArgument,
@@ -41,14 +29,10 @@ const CORE: [ErrorCode; 36] = [
     ErrorCode::BadResponse,
     ErrorCode::NotFound,
     ErrorCode::Refused,
-    ErrorCode::NetworkMismatch,
-    ErrorCode::TxRejected,
-    ErrorCode::StaleDraft,
     ErrorCode::UnsupportedOnNetwork,
     ErrorCode::SdkNotInitialized,
     ErrorCode::RandomnessUnavailable,
     ErrorCode::SigningFailed,
-    ErrorCode::WrongKey,
     ErrorCode::KeyReleased,
 ];
 
@@ -164,39 +148,5 @@ fn the_keystore_shares_only_the_core_s_randomness_unavailable() {
     // No code of the keystore is a code of the vote library.
     for (code, _) in vote_errors() {
         assert!(errors.iter().all(|error| error.code() != code), "{code}");
-    }
-}
-
-#[test]
-fn plain_signing_refuses_sign_in_text() {
-    use iceroot_sdk::keys::Account;
-    use iceroot_sdk::profile::DevnetOptions;
-    use iceroot_sdk::{Aux, Profile, message, signin};
-
-    let profile = Profile::devnet(DevnetOptions::default());
-    let account = Account::from_legacy_passphrase(&profile, "example").unwrap();
-    let text = signin::build(
-        &profile,
-        &signin::SignInRequest {
-            origin: "https://validators.example",
-            public_key: account.public_key(),
-            nonce: &"ab".repeat(32),
-            issued_at: 1_790_426_096,
-            expires_at: 1_790_426_396,
-        },
-    )
-    .unwrap();
-    for result in [
-        message::sign(&profile, &account, &text),
-        message::sign_with(&profile, &account, &text, Aux::random()),
-        message::sign_bytes(&profile, &account, text.as_bytes()),
-        message::sign_bytes_with(&profile, &account, text.as_bytes(), Aux::random()),
-    ] {
-        let error = result.unwrap_err();
-        let reason = "a sign-in message is signed only for the page that asks for it, never as a plain message";
-        assert_eq!(error, Error::InvalidArgument { reason });
-        assert_eq!(error.code(), ErrorCode::InvalidArgument);
-        assert_eq!(error.code().as_str(), "InvalidArgument");
-        assert_eq!(error.details(), serde_json::json!({"reason": reason}));
     }
 }

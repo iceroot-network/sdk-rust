@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-wallet-phrase-new"
+description = "Enables the wallet_phrase_new command without any pre-configured scope."
+commands.allow = ["wallet_phrase_new"]
+
+[[permission]]
+identifier = "deny-wallet-phrase-new"
+description = "Denies the wallet_phrase_new command without any pre-configured scope."
+commands.deny = ["wallet_phrase_new"]

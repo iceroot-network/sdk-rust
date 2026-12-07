@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-key-release"
+description = "Enables the id_key_release command without any pre-configured scope."
+commands.allow = ["id_key_release"]
+
+[[permission]]
+identifier = "deny-id-key-release"
+description = "Denies the id_key_release command without any pre-configured scope."
+commands.deny = ["id_key_release"]

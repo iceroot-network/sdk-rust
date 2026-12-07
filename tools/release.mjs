@@ -98,7 +98,7 @@ function releaseNotes(tag, version, head) {
 iceroot-sdk = { git = "https://github.com/${repository}", tag = "${tag}" }
 \`\`\`
 
-Building it fetches heartwood-core from the public HTTPS repository without credentials. The TypeScript package built from this release is attached to the release of the same tag in [sdk-typescript](https://github.com/iceroot-network/sdk-typescript/releases).
+The node's crypto, primitives and finality crates are mirrored under \`vendor/heartwood/\`, so building fetches nothing from heartwood-core. The TypeScript package built from this release is attached to the release of the same tag in [sdk-typescript](https://github.com/iceroot-network/sdk-typescript/releases).
 
 ## Contents
 
@@ -118,18 +118,26 @@ function versionNotes(tag) {
   return existsSync(file) ? readFileSync(file, "utf8").trim() : null;
 }
 
-// Where heartwood-crypto comes from, as Cargo.lock records it.
+// Where heartwood-crypto comes from, as Cargo.lock or vendor/heartwood/SOURCE records it.
 function heartwoodSource(lock) {
   const match = /\[\[package\]\]\nname = "heartwood-crypto"\nversion = "([^"]+)"\nsource = "git\+([^"]+)"/.exec(lock);
-  if (match === null) {
-    fail("Cargo.lock has no git source for heartwood-crypto");
+  if (match !== null) {
+    const [, crateVersion, source] = match;
+    const [location, commit] = source.split("#");
+    const url = new URL(location.replace(/^ssh:\/\/git@[^/]+\//, "https://github.com/"));
+    const pin = url.searchParams.get("tag") ?? url.searchParams.get("rev") ?? url.searchParams.get("branch");
+    const repo = `${url.origin}${url.pathname.replace(/\.git$/, "")}`;
+    return `${crateVersion} from ${repo}${pin ? ` at ${pin}` : ""} (commit ${commit})`;
   }
-  const [, crateVersion, source] = match;
-  const [location, commit] = source.split("#");
-  const url = new URL(location.replace(/^ssh:\/\/git@[^/]+\//, "https://github.com/"));
-  const pin = url.searchParams.get("tag") ?? url.searchParams.get("rev") ?? url.searchParams.get("branch");
-  const repo = `${url.origin}${url.pathname.replace(/\.git$/, "")}`;
-  return `${crateVersion} from ${repo}${pin ? ` at ${pin}` : ""} (commit ${commit})`;
+  const vendored = /\[\[package\]\]\nname = "heartwood-crypto"\nversion = "([^"]+)"/.exec(lock);
+  const sourceFile = join(root, "vendor", "heartwood", "SOURCE");
+  if (vendored !== null && existsSync(sourceFile)) {
+    const commit = /^commit:\s*([0-9a-f]{40})$/m.exec(readFileSync(sourceFile, "utf8"))?.[1];
+    if (commit) {
+      return `${vendored[1]} vendored under vendor/heartwood (commit ${commit})`;
+    }
+  }
+  fail("Cargo.lock has no git source and vendor/heartwood/SOURCE has no commit for heartwood-crypto");
 }
 
 function rustVersion() {

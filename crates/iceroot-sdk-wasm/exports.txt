@@ -1,0 +1,57 @@
+# The exact export section of the built module (wasm-bindgen 0.2.129), one name per line.
+# The module's functions come first; `runtime:` names are the toolchain's own, listed so that
+# nothing else can appear. tests/node/module.test.mjs compares this file with the built module;
+# the unit test in src/lib.rs compares the functions with EXPORTS.
+phraseNew
+phraseWords
+phraseVerify
+phraseDiscard
+phraseCheck
+walletSeal
+walletSealTyped
+walletUnlock
+walletReveal
+walletChangePassword
+walletExport
+walletRestore
+keyInfo
+keyRelease
+lock
+wipeStack
+amountParse
+amountFormat
+linkNetworkList
+linkNew
+linkConfiguration
+linkAccept
+linkPin
+linkPrepare
+callDecode
+callRelease
+feesNew
+signingFacts
+draftTransfer
+draftAssetTransfer
+draftBurn
+draftVote
+draftNameRegister
+draftNameClaim
+draftNameAuthorization
+signNameAuthorization
+sign
+draftRelease
+submitRequest
+submitOutcome
+signedRelease
+messageSign
+signInCheck
+signInSign
+walletAbi
+runtime:memory
+runtime:__abort_handler
+runtime:__instance_terminated
+runtime:__wbindgen_export
+runtime:__wbindgen_export2
+runtime:__wbindgen_export3
+runtime:__wbindgen_export4
+runtime:__wbindgen_add_to_stack_pointer

@@ -1,0 +1,194 @@
+//! The chain an ID profile is bound to, as the node API client (`iceroot_sdk_api::v2`) needs it,
+//! and the fee floor read from the node's configuration.
+//!
+//! The client holds each relay to a [`ChainPin`]: [`pin_of_profile`] takes it from the profile's
+//! options (the values the validated constructors checked), [`pin_of_chain`] from a loaded
+//! [`IdChain`]. [`check_configuration`] holds a relay's checked configuration to an [`IdChain`]
+//! once more (address prefix, network name), [`fee_schedule`] reads the fee floor from the
+//! milestone the configuration states, with the same code the builders use, and
+//! [`milestone_facts`] reads from it whether the asset release is on and the name lists' version.
+
+use heartwood_crypto::managers::Milestones;
+use heartwood_crypto::transactions::registry::OperationKind;
+use heartwood_crypto::utils::fee_floor::addon_key;
+use heartwood_primitives::address::Hrp as WireHrp;
+use iceroot_sdk_api::v2::{AccountDetails, ChainPin, Configuration, Fees, Transaction};
+use iceroot_sdk_core::profile::Profile;
+use serde_json::{Map, Value, json};
+
+use crate::chain::IdChain;
+use crate::error::{BuildProblem, ChainProblem, Error, FeeProblem};
+use crate::fee::FeeSchedule;
+
+const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1";
+
+/// The pin of a profile: its chain id and genesis hash, whichever it has. A profile with neither
+/// pins by the first relay it checks.
+pub fn pin_of_profile(profile: &Profile) -> Result<ChainPin, Error> {
+    pin(
+        profile.chain().pinned_chain_id()?,
+        profile.chain().pinned_genesis_hash()?,
+    )
+}
+
+/// The pin of a loaded chain: its chain id and, if it has a genesis, its genesis hash.
+pub fn pin_of_chain(chain: &IdChain) -> Result<ChainPin, Error> {
+    pin(Some(chain.chain_id()), chain.genesis_hash())
+}
+
+fn pin(chain_id: Option<u64>, genesis_hash: Option<[u8; 32]>) -> Result<ChainPin, Error> {
+    ChainPin::new(chain_id, genesis_hash).map_err(|_| {
+        iceroot_sdk_core::Error::InvalidProfile {
+            reason: CHAIN_ID_REASON,
+        }
+        .into()
+    })
+}
+
+/// Whether `configuration` is the configuration of `chain`: its chain id and genesis hash
+/// (`IdChain::check_identity`), its network name, address prefix and epoch. The ceremony id is
+/// not compared: it is made from the ceremony's nonce, which a network description does not
+/// carry.
+pub fn check_configuration(chain: &IdChain, configuration: &Configuration) -> Result<(), Error> {
+    chain.check_identity(
+        configuration.chain_id,
+        configuration.genesis_hash.as_bytes(),
+    )?;
+    if configuration.hrp != chain.hrp().as_str() {
+        return Err(ChainProblem::Prefix {
+            expected: chain.hrp().as_str(),
+            actual: hrp_of(&configuration.hrp).map_or("an unknown prefix", WireHrp::as_str),
+        }
+        .into());
+    }
+    if configuration.network != chain.name() {
+        return Err(ChainProblem::NetworkName.into());
+    }
+    let network = chain.network();
+    if configuration.epoch != network.epoch
+        || configuration.epoch_unix != u64::from(network.epoch_seconds)
+    {
+        return Err(ChainProblem::Epoch.into());
+    }
+    Ok(())
+}
+
+/// The address prefix a configuration names.
+fn hrp_of(text: &str) -> Option<WireHrp> {
+    match text {
+        "ice" => Some(WireHrp::Ice),
+        "tice" => Some(WireHrp::Tice),
+        _ => None,
+    }
+}
+
+/// The fee floor the node's configuration states: the milestone in force at the tip, read with
+/// [`FeeSchedule::from_params`].
+///
+/// The values are those of the tip. The next block is judged by the next milestone when the
+/// configuration names one at the next height (`next_milestone`): a builder that is about to
+/// sign across a milestone reads `/network/fees` and the configuration again.
+pub fn fee_schedule(configuration: &Configuration) -> Result<FeeSchedule, Error> {
+    Ok(FeeSchedule::from_params(
+        tip_milestone(configuration)?.at(1),
+    )?)
+}
+
+/// The milestone the configuration states, loaded with Heartwood Core's loader as a file of one
+/// entry at height 1.
+fn tip_milestone(configuration: &Configuration) -> Result<Milestones, Error> {
+    let hrp = hrp_of(&configuration.hrp).ok_or(ChainProblem::NoPrefix)?;
+    let mut entry: Map<String, Value> = configuration.milestone.clone();
+    entry.insert("height".to_owned(), json!(1));
+    let document = json!({ "milestones": [Value::Object(entry)] });
+    Ok(Milestones::load(&document.to_string(), hrp)?)
+}
+
+/// What a builder takes from the milestone in force besides the fee floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MilestoneFacts {
+    /// Whether the asset release's `seedbed.assets` is on: a transfer of another asset than ROOT
+    /// is read by the node only then (`IdBuilder::with_assets`).
+    pub assets: bool,
+    /// The version of the name lists (`names.listVersion`), when the milestone sets one
+    /// (`NameRules::for_version`).
+    pub name_list_version: Option<u32>,
+}
+
+/// The facts of [`MilestoneFacts`] the node's configuration states: the milestone in force at
+/// the tip, read with Heartwood Core's loader as [`fee_schedule`] reads it. Like the fee floor,
+/// they are the tip's: a builder about to sign across a milestone reads the configuration again.
+pub fn milestone_facts(configuration: &Configuration) -> Result<MilestoneFacts, Error> {
+    let milestones = tip_milestone(configuration)?;
+    let params = milestones.at(1);
+    Ok(MilestoneFacts {
+        assets: params.seedbed_features().assets,
+        name_list_version: params.names_list_version.map(u32::from),
+    })
+}
+
+/// The fee floor for the next block, from `/network/fees`: the base rate, the allowance per
+/// ML-DSA-65 signature and the surcharge of each operation the answer names (an operation it
+/// does not name is an error), with the same [`FeeSchedule`] the builders use.
+///
+/// Unlike [`fee_schedule`], which states the tip's values, this is the schedule that judges the
+/// next block, so it is the one to sign against when `next_milestone` of the configuration is at
+/// the next height.
+pub fn fee_schedule_for_next_block(fees: &Fees) -> Result<FeeSchedule, Error> {
+    let parameters = &fees.fees;
+    let mut schedule =
+        FeeSchedule::new(parameters.min_fee, parameters.witness_allowance.ml_dsa_65)?;
+    for kind in OperationKind::ALL {
+        // A ROOT burn, a resignation, the genesis issue and `EVIDENCE` (on a network that enforces
+        // finality) have no surcharge key: the answer lists them with 0 and they are skipped,
+        // never read as a surcharge to apply or as an operation the schedule is missing.
+        if addon_key(kind).is_none() {
+            continue;
+        }
+        // The answer names every operation of the registry; one it leaves out is no schedule.
+        let value = parameters
+            .add_on_bytes
+            .get(kind.name())
+            .ok_or(FeeProblem::Unset("dynamicFees.addonBytes"))?;
+        let bytes = value.as_u64().ok_or(FeeProblem::AddonRange)?;
+        schedule = schedule.with_addon_bytes(kind, bytes)?;
+    }
+    Ok(schedule)
+}
+
+/// What a signer needs from the node before it builds a transaction: the nonce, whether the
+/// transaction must carry the account's key, and the fee floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningFacts {
+    /// The nonce of the next transaction.
+    pub nonce: u64,
+    /// Whether the transaction carries the account key: exactly when its nonce is 1.
+    pub carries_key: bool,
+    /// The least fee, in base units, of the transaction of the size asked for.
+    pub fee_floor: u128,
+}
+
+/// The nonce and the fee floor of the account's next transaction of `kind`, `length` bytes long
+/// with `signatures` signatures.
+///
+/// The nonce is one above the highest of the account's nonce in the node's pool
+/// (`mempool_nonce`) and the nonces of `pending`, its transactions read from `/mempool/transaction`;
+/// the node's pool nonce is local to the node that answered, so with several relays a signer
+/// asks each one. The floor is `schedule`'s ([`fee_schedule`] or [`fee_schedule_for_next_block`]).
+pub fn signing_facts(
+    details: &AccountDetails,
+    pending: &[Transaction],
+    schedule: &FeeSchedule,
+    kind: OperationKind,
+    length: usize,
+    signatures: usize,
+) -> Result<SigningFacts, Error> {
+    let nonce = details
+        .next_nonce_with(pending)
+        .ok_or(BuildProblem::NonceExhausted)?;
+    Ok(SigningFacts {
+        nonce,
+        carries_key: nonce == 1,
+        fee_floor: schedule.floor(kind, length, signatures)?,
+    })
+}

@@ -1,0 +1,32 @@
+[package]
+name = "iceroot-sdk-id"
+description = "The IceRoot SDK for the network's own chain: ML-DSA-65 accounts and signing, Bech32m addresses, ROOT amounts and the chain identity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heartwood-crypto.workspace = true
+heartwood-primitives.workspace = true
+iceroot-sdk-api.workspace = true
+iceroot-sdk-core.workspace = true
+iceroot-vote.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+# In a browser, a worker or Node, randomness comes from crypto.getRandomValues.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[dev-dependencies]
+hex.workspace = true

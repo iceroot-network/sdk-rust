@@ -9,11 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
-use heartwood_crypto::utils::hex;
-use iceroot_sdk_core::profile::DevnetOptions;
-use iceroot_sdk_core::{Chain, Profile};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -47,7 +43,7 @@ pub fn check_manifest(dir: &Path) {
     for (file, hash) in listed {
         let bytes = std::fs::read(dir.join(&file)).expect("a listed file");
         assert_eq!(
-            hex::encode(&Sha256::digest(&bytes)),
+            hex_encode(&Sha256::digest(&bytes)),
             hash,
             "{file}: changed since the manifest was written"
         );
@@ -164,48 +160,6 @@ fn parse_record(class: &str, line: usize, text: &str) -> Record {
     }
 }
 
-/// The devnet of the vector files: the network description and milestones of the first chain
-/// definition in Heartwood's V10 class, whose milestone file the oracle ran under (the meta
-/// record of every class names its SHA-256).
-pub struct Devnet {
-    /// The chain, loaded through the SDK.
-    pub chain: Chain,
-    /// SHA-256 of the milestone file, in hex.
-    pub milestones_sha256: String,
-}
-
-pub static DEVNET: LazyLock<Devnet> = LazyLock::new(|| {
-    let file = VectorFile::load("heartwood", "V10-genesis");
-    let record = file.records.first().expect("a chain definition");
-    let files = &record.expected.as_ref().expect("an output")["files"];
-    let network = files["crypto/network.json"].as_str().expect("network.json");
-    let milestones = files["crypto/milestones.json"]
-        .as_str()
-        .expect("milestones.json");
-    let chain = Chain::from_parts(&devnet_profile(), network, milestones)
-        .expect("the devnet configuration loads");
-    Devnet {
-        chain,
-        milestones_sha256: hex::encode(&Sha256::digest(milestones.as_bytes())),
-    }
-});
-
-/// The built-in devnet profile, nothing pinned.
-pub fn devnet_profile() -> Profile {
-    Profile::devnet(DevnetOptions::default())
-}
-
-/// Check that `file` was generated under the devnet milestones of [`DEVNET`].
-pub fn check_devnet(file: &VectorFile) {
-    assert_eq!(
-        file.meta["network"]["milestonesSha256"].as_str(),
-        Some(DEVNET.milestones_sha256.as_str()),
-        "{}: generated under other devnet milestones",
-        file.class
-    );
-    assert_eq!(file.meta["network"]["pubKeyHash"], 90);
-}
-
 /// The JSON text of `value`, keys in their order.
 pub fn json_text(value: &Value) -> String {
     serde_json::to_string(value).expect("JSON text")
@@ -277,4 +231,12 @@ pub fn compare(expected: &Value, actual: &Value) -> Outcome {
             json_text(actual)
         ))
     }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        write!(out, "{byte:02x}").expect("a string");
+        out
+    })
 }

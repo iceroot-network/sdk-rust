@@ -1,0 +1,8 @@
+{
+  "block_identifier": { "index": 2, "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe" },
+  "timestamp": 1767225608000,
+  "account_balances": [
+    { "balance_type": "spendable",
+      "balances": [ { "value": "40000000000000000000000000", "currency": { "symbol": "ROOT", "decimals": 18, "metadata": { "asset_id": "0000000000000000000000000000000000000000000000000000000000000000" } } } ] }
+  ]
+}

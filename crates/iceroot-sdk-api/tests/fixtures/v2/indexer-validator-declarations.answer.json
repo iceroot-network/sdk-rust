@@ -1,0 +1,19 @@
+{
+  "block_identifier": { "index": 100, "hash": "2222222222222222222222222222222222222222222222222222222222222222" },
+  "timestamp": 1767226400000,
+  "current": {
+    "block_identifier": { "index": 100, "hash": "2222222222222222222222222222222222222222222222222222222222222222" }, "timestamp": 1767226400000,
+    "transaction_identifier": { "hash": "3333333333333333333333333333333333333333333333333333333333333333" },
+    "memo": "iceroot:decl:v1 operator=Example%20Operator host=Example%20Hosting country=DE", "parsed": true,
+    "operator": "Example Operator", "host": "Example Hosting", "country": "DE", "complete": true
+  },
+  "declarations": [
+    {
+      "block_identifier": { "index": 100, "hash": "2222222222222222222222222222222222222222222222222222222222222222" }, "timestamp": 1767226400000,
+      "transaction_identifier": { "hash": "3333333333333333333333333333333333333333333333333333333333333333" },
+      "memo": "iceroot:decl:v1 operator=Example%20Operator host=Example%20Hosting country=DE", "parsed": true,
+      "operator": "Example Operator", "host": "Example Hosting", "country": "DE", "complete": true
+    }
+  ],
+  "total_count": 1
+}

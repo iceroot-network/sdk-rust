@@ -1,0 +1,9 @@
+{
+  "network_identifier": {
+    "blockchain": "iceroot",
+    "network": "iceroot-devnet"
+  },
+  "validator_identifier": {
+    "name": "exampleval"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "block_identifier": { "index": 2, "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe" },
+  "timestamp": 1767225608000,
+  "asset": {
+    "currency": { "symbol": "ROOT", "decimals": 18, "metadata": { "asset_id": "0000000000000000000000000000000000000000000000000000000000000000" } },
+    "counters": { "issued": "100000001800000000000000000", "burned": "0", "migrated_out": "0", "hosted": "100000001800000000000000000" },
+    "supply": "100000001800000000000000000",
+    "root": { "block_rewards": "1800000000000000000", "burned_fees": "0", "donations": "90000000000000000" }
+  }
+}

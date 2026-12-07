@@ -1,0 +1,7 @@
+{
+  "code": 5000,
+  "message": "rate_limited",
+  "description": "This client is on ice for a moment. If you are not a bot, slow down a little and try again.",
+  "retriable": true,
+  "details": { "retry_after_seconds": 60 }
+}

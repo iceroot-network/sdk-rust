@@ -2,7 +2,7 @@
 
 use iceroot_sdk_bindings::BindingError;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// A refusal of a command, as the webview receives it: the stable code of the SDK error, its
 /// message and its structured details. The TypeScript guest code turns it into the SDK's own
@@ -35,27 +35,20 @@ impl Error {
         BindingError::argument(message).into()
     }
 
+    /// A refusal with its own stable code and a fixed message, which never holds a secret, a
+    /// value the page sent or text a node sent.
+    pub(crate) fn coded(code: &'static str, message: &'static str) -> Error {
+        BindingError::new(code, message).into()
+    }
+
+    /// A page that holds as many values of one kind as it may.
+    pub(crate) fn too_many(what: &'static str) -> Error {
+        BindingError::argument(format!("too many {what} are held: release some first")).into()
+    }
+
     /// A key handle that was released, or never belonged to the calling webview.
     pub(crate) fn key_released() -> Error {
         iceroot_sdk::Error::KeyReleased.into()
-    }
-
-    /// A command whose page loaded another page (or whose window closed) before it was done: what
-    /// it made is dropped, and nobody is left to receive this refusal.
-    pub(crate) fn page_gone() -> Error {
-        Error::argument("the page that made the call has gone: it loaded another page")
-    }
-
-    /// A relay the application's capabilities do not allow the plugin to reach.
-    pub(crate) fn relay_not_allowed(relay: &str) -> Error {
-        Error {
-            code: "InvalidProfile",
-            message: format!(
-                "the relay {relay} is not allowed: add it to the iceroot plugin's scope in the \
-                 application's capabilities"
-            ),
-            details: json!({ "relay": relay, "reason": "not-allowed" }),
-        }
     }
 }
 
@@ -75,12 +68,6 @@ impl From<iceroot_sdk::Error> for Error {
     }
 }
 
-impl From<iceroot_sdk::api::ApiError> for Error {
-    fn from(error: iceroot_sdk::api::ApiError) -> Error {
-        iceroot_sdk::Error::from(error).into()
-    }
-}
-
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
@@ -95,6 +82,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn errors_keep_the_core_code_and_details() {
@@ -109,7 +97,5 @@ mod tests {
         assert_eq!(text["details"]["minimum"], 18);
         assert_eq!(Error::key_released().code(), "KeyReleased");
         assert_eq!(Error::argument("x").code(), "InvalidArgument");
-        let refused = Error::relay_not_allowed("http://h/api");
-        assert_eq!(refused.details()["reason"], "not-allowed");
     }
 }

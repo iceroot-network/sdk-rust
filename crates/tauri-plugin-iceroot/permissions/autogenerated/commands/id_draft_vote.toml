@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-draft-vote"
+description = "Enables the id_draft_vote command without any pre-configured scope."
+commands.allow = ["id_draft_vote"]
+
+[[permission]]
+identifier = "deny-id-draft-vote"
+description = "Denies the id_draft_vote command without any pre-configured scope."
+commands.deny = ["id_draft_vote"]

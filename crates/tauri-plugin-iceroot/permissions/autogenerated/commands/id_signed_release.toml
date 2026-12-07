@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-signed-release"
+description = "Enables the id_signed_release command without any pre-configured scope."
+commands.allow = ["id_signed_release"]
+
+[[permission]]
+identifier = "deny-id-signed-release"
+description = "Denies the id_signed_release command without any pre-configured scope."
+commands.deny = ["id_signed_release"]

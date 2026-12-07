@@ -1,0 +1,36 @@
+[package]
+name = "iceroot-sdk-legacy"
+description = "The legacy proof package of the IceRoot SDK: ownership proofs of Solar addresses, in the formats of the last classical release"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Test seam: signing with chosen auxiliary randomness (`Aux::fixed`), so that the vector tests and
+# the bindings' tests compare signatures byte for byte. Only test builds enable it; no published
+# build does, and tools/check-deps.sh refuses it in the default build.
+fixed-aux = ["heartwood-crypto/fixed-aux"]
+
+[dependencies]
+# The byte-exact layer of the classical release: Solar's keys, Base58Check addresses and BIP340
+# signatures. This package is pinned to that release (vendor/heartwood-classical, the code of the tag `crypto-v0.1.0`), which is what the
+# proofs made so far were made with; no other crate of the SDK depends on it.
+heartwood-crypto = { package = "heartwood-crypto-classic", path = "../../vendor/heartwood-classical" }
+getrandom.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# In a browser, a worker or Node, randomness comes from crypto.getRandomValues.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[dev-dependencies]
+heartwood-crypto = { package = "heartwood-crypto-classic", path = "../../vendor/heartwood-classical", features = ["fixed-aux"] }
+iceroot-sdk-legacy = { path = ".", features = ["fixed-aux"] }

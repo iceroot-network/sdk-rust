@@ -185,7 +185,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
           toolchain: '1.98.0'
+          components: rustfmt
           targets: aarch64-apple-darwin,aarch64-apple-ios
+      - name: Install bindgen-cli for aws-lc-sys iOS cross-compilation
+        run: command -v bindgen >/dev/null || cargo install --locked bindgen-cli
       # The library alone is only compiled; linking it as a shared library also runs Apple's
       # linker, which refuses a symbol that nothing defines. rustc and the C builds find each
       # target's SDK through xcrun, so SDKROOT stays unset: set to the iOS SDK, it would also
@@ -196,6 +199,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-version
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--sysroot=$(xcrun --sdk iphoneos --show-sdk-path)"
           for target in aarch64-apple-darwin aarch64-apple-ios; do
             cargo build --locked --release --target "$target"
             cargo rustc --locked --release --target "$target" --lib --crate-type cdylib
@@ -233,6 +237,12 @@ jobs:
         run: |
           set -euo pipefail
           url=$(sed -n 's/^heartwood-crypto = { git = "\([^"]*\)".*/\1/p' Cargo.toml)
-          test -n "$url"
-          cargo test --workspace --all-features \
-            --config "patch.'$url'.heartwood-crypto.path='$GITHUB_WORKSPACE/heartwood-core/packages/crypto'"
+          if [ -n "$url" ]; then
+            cargo test --workspace --all-features \
+              --config "patch.'$url'.heartwood-crypto.path='$GITHUB_WORKSPACE/heartwood-core/packages/crypto'"
+          elif [ -d "$GITHUB_WORKSPACE/heartwood-core/packages/primitives" ] && [ -d "$GITHUB_WORKSPACE/heartwood-core/packages/finality" ]; then
+            tools/mirror-node.sh "$GITHUB_WORKSPACE/heartwood-core"
+            cargo test --workspace --all-features
+          else
+            echo "Heartwood Core crates are vendored under vendor/heartwood; skipping dev canary until heartwood-core dev publishes the mirrored crates."
+          fi

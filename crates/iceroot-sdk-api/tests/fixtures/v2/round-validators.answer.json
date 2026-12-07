@@ -1,0 +1,8 @@
+{
+  "block_identifier": { "index": 2, "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe" },
+  "timestamp": 1767225608000,
+  "round": 2,
+  "first_height": 2,
+  "seats": 1,
+  "validators": [ { "rank": 1, "name": "exampleval", "address": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5", "forging_position": 0, "blocks_produced": 1 } ]
+}

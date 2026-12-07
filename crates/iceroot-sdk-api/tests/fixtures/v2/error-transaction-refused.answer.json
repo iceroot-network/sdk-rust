@@ -1,0 +1,6 @@
+{
+  "code": 3000,
+  "message": "transaction_refused",
+  "retriable": false,
+  "details": { "refusal": "bad_nonce", "index": 0 }
+}

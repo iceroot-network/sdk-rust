@@ -1,0 +1,880 @@
+//! The module's operations on real code: the same tests run natively and, under Node, inside
+//! WebAssembly (`wasm-bindgen-test-runner`), so a secret-bearing answer is checked against the
+//! code the browser runs and not against a mock.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use iceroot_sdk::Profile;
+use iceroot_sdk::profile::IdDevnetOptions;
+use iceroot_sdk_wasm::ops;
+use serde_json::{Value, json};
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+const PHRASE: &str = include_str!("data/devnet-phrase.txt");
+const CONFIGURATION: &str = include_str!("data/configuration.json");
+const FEES: &str = include_str!("data/fees.json");
+const PASSWORD: &str = "correct horse battery";
+const GENESIS: &str = "6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0";
+/// The addresses of the genesis accounts 0, 1 and 2 of the devnet phrase (the last two are also
+/// the donation addresses of the configuration the node serves).
+const ADDRESSES: [&str; 3] = [
+    "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de",
+    "tice1xrrcjmrhxnpuf7c6sxm3g6p8gj87kfufdz22gu4ln36fefxdrmwq2cpjpk",
+    "tice1agtt88gymt5gya9zpxkrn2r664mz8psp3eaef7lwfz44u8g8tfnqmmga4p",
+];
+
+fn profile() -> String {
+    let profile = Profile::id_devnet(IdDevnetOptions {
+        chain_id: Some("27668".to_owned()),
+        genesis_hash: Some(GENESIS.to_owned()),
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    iceroot_sdk_bindings::profile::to_json(&profile)
+}
+
+fn unpinned() -> String {
+    iceroot_sdk_bindings::profile::to_json(&Profile::id_devnet(IdDevnetOptions::default()).unwrap())
+}
+
+fn bytes(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+fn parse(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn code(error: &iceroot_sdk_bindings::BindingError) -> &'static str {
+    error.code()
+}
+
+/// The keystore of the fixture phrase at the web preset, written by the module.
+fn sealed() -> Value {
+    let mut phrase = bytes(PHRASE.trim());
+    let mut password = bytes(PASSWORD);
+    parse(&ops::wallet_seal_typed(&profile(), &mut phrase, &mut password).unwrap())
+}
+
+#[test]
+fn the_fixture_phrase_gives_the_genesis_addresses_and_the_secrets_are_wiped() {
+    let mut phrase = bytes(PHRASE.trim());
+    let mut password = bytes(PASSWORD);
+    let sealed = parse(&ops::wallet_seal_typed(&profile(), &mut phrase, &mut password).unwrap());
+    // Both secrets were overwritten by the call.
+    assert!(phrase.iter().all(|byte| *byte == 0));
+    assert!(password.iter().all(|byte| *byte == 0));
+    assert_eq!(sealed["address"], ADDRESSES[0]);
+    let keystore = sealed["keystore"].as_str().unwrap();
+    assert!(keystore.starts_with("irks:"));
+    // At the web preset: 64 MiB, 4 passes, 4 lanes.
+    let header = iceroot_sdk_bindings::keystore::keystore_inspect(
+        &iceroot_sdk_bindings::keystore::keystore_dearmor(keystore).unwrap(),
+    )
+    .unwrap();
+    let header = parse(&header);
+    assert_eq!(header["memoryKib"], 64 * 1024);
+    assert_eq!(header["iterations"], 4);
+    assert_eq!(header["parallelism"], 4);
+
+    let mut password = bytes(PASSWORD);
+    let listed = ops::wallet_unlock(&profile(), keystore, &mut password, 3).unwrap();
+    assert!(password.iter().all(|byte| *byte == 0));
+    let listed = parse(&listed);
+    for (index, expected) in ADDRESSES.iter().enumerate() {
+        assert_eq!(listed[index]["address"], *expected);
+    }
+    // The answer holds handles, addresses and public keys: no word of the phrase, no password.
+    let raw = listed.to_string();
+    assert!(!raw.contains(PASSWORD));
+    for word in PHRASE.split_whitespace() {
+        if word.len() > 4 {
+            assert!(!raw.contains(word), "a recovery word is in the answer");
+        }
+    }
+    ops::lock().unwrap();
+}
+
+#[test]
+fn a_wrong_password_has_one_stable_code_and_a_short_password_is_refused_on_every_write() {
+    let sealed = sealed();
+    let keystore = sealed["keystore"].as_str().unwrap().to_owned();
+    let mut wrong = bytes("not the password!");
+    let refused = ops::wallet_unlock(&profile(), &keystore, &mut wrong, 1).unwrap_err();
+    assert_eq!(code(&refused), "WrongPasswordOrCorrupt");
+    assert!(wrong.iter().all(|byte| *byte == 0));
+
+    let short = || bytes("elevenchars");
+    // Seal (typed), change, export and restore are the writes; each refuses 11 characters.
+    let mut phrase = bytes(PHRASE.trim());
+    let refused = ops::wallet_seal_typed(&profile(), &mut phrase, &mut short()).unwrap_err();
+    assert_eq!(code(&refused), "InvalidPassword");
+    let refused =
+        ops::wallet_change_password(&profile(), &keystore, &mut bytes(PASSWORD), &mut short())
+            .unwrap_err();
+    assert_eq!(code(&refused), "InvalidPassword");
+    let refused = ops::wallet_export(&keystore, &mut short()).unwrap_err();
+    assert_eq!(code(&refused), "InvalidPassword");
+    // A restore under a password of this wallet's rule moves nothing of a web keystore. The caller
+    // stores what a restore returns, so a keystore that opens only under a short password is
+    // refused at every preset, moved or not.
+    let kept = parse(&ops::wallet_restore(&profile(), &keystore, &mut bytes(PASSWORD)).unwrap());
+    assert_eq!(kept["moved"], false);
+    assert_eq!(kept["keystore"], keystore);
+    for preset in [
+        iceroot_sdk::keystore::Preset::Web,
+        iceroot_sdk::keystore::Preset::Mobile,
+    ] {
+        let params = format!(
+            "{{\"memoryKib\":{},\"iterations\":{},\"parallelism\":{}}}",
+            preset.params().memory_kib(),
+            preset.params().iterations(),
+            preset.params().parallelism()
+        );
+        let weak = iceroot_sdk_bindings::keystore::keystore_encrypt(
+            &mut bytes(PHRASE.trim()),
+            &mut short(),
+            &params,
+        )
+        .unwrap();
+        let weak = iceroot_sdk_bindings::keystore::keystore_armor(&weak);
+        let mut password = short();
+        let refused = ops::wallet_restore(&profile(), &weak, &mut password).unwrap_err();
+        assert_eq!(code(&refused), "InvalidPassword");
+        assert!(password.iter().all(|byte| *byte == 0));
+    }
+}
+
+#[test]
+fn change_password_and_export_open_with_the_new_password_only() {
+    let sealed = sealed();
+    let keystore = sealed["keystore"].as_str().unwrap().to_owned();
+    let changed = parse(
+        &ops::wallet_change_password(
+            &profile(),
+            &keystore,
+            &mut bytes(PASSWORD),
+            &mut bytes("another long password"),
+        )
+        .unwrap(),
+    );
+    assert_eq!(changed["address"], ADDRESSES[0]);
+    let moved = changed["keystore"].as_str().unwrap().to_owned();
+    assert_ne!(moved, keystore);
+    let refused = ops::wallet_unlock(&profile(), &moved, &mut bytes(PASSWORD), 1).unwrap_err();
+    assert_eq!(code(&refused), "WrongPasswordOrCorrupt");
+    let listed = ops::wallet_unlock(&profile(), &moved, &mut bytes("another long password"), 1);
+    assert_eq!(parse(&listed.unwrap())[0]["address"], ADDRESSES[0]);
+    let exported = ops::wallet_export(&moved, &mut bytes("another long password")).unwrap();
+    assert!(exported.starts_with("irks:"));
+    ops::lock().unwrap();
+}
+
+#[test]
+fn a_new_phrase_is_shown_once_verified_and_sealed_by_its_handle() {
+    let handle = ops::phrase_new().unwrap();
+    let words = ops::phrase_words(handle).unwrap();
+    assert_eq!(words.split(|byte| *byte == b' ').count(), 24);
+    assert_eq!(
+        code(&ops::phrase_words(handle).unwrap_err()),
+        "AlreadyShown"
+    );
+    // The retyped words verify; a wrong one does not, and a typed copy is overwritten.
+    let mut typed = words.to_vec();
+    assert!(ops::phrase_verify(handle, &mut typed).unwrap());
+    assert!(typed.iter().all(|byte| *byte == 0));
+    let mut wrong = bytes(PHRASE.trim());
+    assert!(!ops::phrase_verify(handle, &mut wrong).unwrap());
+    let sealed = parse(&ops::wallet_seal(&profile(), handle, &mut bytes(PASSWORD)).unwrap());
+    // The phrase is spent by its keystore.
+    assert_eq!(code(&ops::phrase_words(handle).unwrap_err()), "KeyReleased");
+    // And the words come back only through the password: reveal gives the same 24 words.
+    let again = ops::wallet_reveal(
+        &profile(),
+        sealed["keystore"].as_str().unwrap(),
+        &mut bytes(PASSWORD),
+        0,
+        sealed["address"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(again.as_slice(), words.as_slice());
+    // Another wallet's address refuses.
+    let refused = ops::wallet_reveal(
+        &profile(),
+        sealed["keystore"].as_str().unwrap(),
+        &mut bytes(PASSWORD),
+        0,
+        ADDRESSES[1],
+    )
+    .unwrap_err();
+    assert_eq!(code(&refused), "WrongWallet");
+}
+
+/// A decoded answer for a prepared call, from a fixture body.
+fn answer(call: &str, body: &str) -> String {
+    let call = parse(call)["call"].as_u64().unwrap() as u32;
+    let decoded = ops::call_decode(call, 200, "[]", body.as_bytes()).unwrap();
+    ops::call_release(call).unwrap();
+    decoded
+}
+
+/// A link accepted against the configuration fixture, with the fee schedule and the key of
+/// account 0 held.
+fn linked(profile: &str) -> (u32, u32, u32, u32) {
+    let link = ops::link_new(profile, "devnet").unwrap();
+    let call = ops::link_configuration(link).unwrap();
+    let call = parse(&call)["call"].as_u64().unwrap() as u32;
+    ops::link_accept(link, 200, "[]", CONFIGURATION.as_bytes()).unwrap();
+    let _ = call;
+    let fees = ops::link_prepare(link, "networkFees", "{}").unwrap();
+    let fees = ops::fees_new(&answer(&fees, FEES)).unwrap();
+    let listed = parse(
+        &ops::wallet_unlock(
+            profile,
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            2,
+        )
+        .unwrap(),
+    );
+    let key = listed[0]["key"].as_u64().unwrap() as u32;
+    let other = listed[1]["key"].as_u64().unwrap() as u32;
+    (link, fees, key, other)
+}
+
+#[test]
+fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
+    let (link, fees, key, _) = linked(&profile());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let first = parse(&ops::draft_transfer(link, fees, key, "1", &outputs, Some("hello")).unwrap());
+    let second = parse(&ops::draft_transfer(link, fees, key, "2", &outputs, None).unwrap());
+    let preview = parse(first["preview"].as_str().unwrap());
+    assert_eq!(preview["sender"], ADDRESSES[0]);
+    assert_eq!(preview["nonce"], "1");
+    assert_eq!(preview["memo"], "hello");
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(preview["genesisHash"], GENESIS);
+    assert_eq!(preview["network"], "devnet");
+    assert_eq!(
+        preview["operation"]["outputs"][0]["amount"],
+        "1000000000000000000"
+    );
+    // The confirmation of the first preview does not sign the second draft.
+    let refused = ops::sign(
+        second["draft"].as_u64().unwrap() as u32,
+        first["digest"].as_str().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(code(&refused), "PreviewMismatch");
+    // A made-up digest signs nothing either.
+    let refused = ops::sign(first["draft"].as_u64().unwrap() as u32, &"0".repeat(64)).unwrap_err();
+    assert_eq!(code(&refused), "PreviewMismatch");
+
+    let signed = parse(
+        &ops::sign(
+            first["draft"].as_u64().unwrap() as u32,
+            first["digest"].as_str().unwrap(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(signed["id"], preview["id"]);
+    // The summary read back from the signed bytes agrees with what was shown, and holds no
+    // signature: nothing of the answer is long enough to be one.
+    for member in ["id", "kind", "sender", "nonce", "fee", "memo", "operation"] {
+        assert_eq!(signed["summary"][member], preview[member], "{member}");
+    }
+    let raw = signed.to_string();
+    assert!(
+        !raw.contains("\"signature\"") && !raw.contains("witness"),
+        "{raw}"
+    );
+    assert!(raw.len() < 2000);
+    // The draft was spent.
+    let refused = ops::sign(
+        first["draft"].as_u64().unwrap() as u32,
+        first["digest"].as_str().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(code(&refused), "KeyReleased");
+
+    // The submission is a request carrying the signed bytes, from the handle only.
+    let request = ops::submit_request(link, signed["signed"].as_u64().unwrap() as u32).unwrap();
+    let request = parse(&request);
+    assert!(
+        request["request"].to_string().len() > 6000,
+        "a first transaction is large"
+    );
+    let refused = ops::link_prepare(link, "submit", "{\"transactions\":[\"00\"]}").unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+
+    // A relay's answer that holds no verdict for this transaction is not a refusal of it: the
+    // outcome stays unknown (`NoVerdict`), and the signed transaction is kept to be looked up.
+    let held = request["call"].as_u64().unwrap() as u32;
+    let other = "ab".repeat(32);
+    let none =
+        format!(r#"{{"accepted":[{{"hash":"{other}"}}],"broadcast":[],"excess":[],"invalid":[]}}"#);
+    let silent = ops::submit_outcome(
+        signed["signed"].as_u64().unwrap() as u32,
+        held,
+        200,
+        "[]",
+        none.as_bytes(),
+    )
+    .unwrap_err();
+    assert_eq!(code(&silent), "NoVerdict", "{silent:?}");
+    ops::lock().unwrap();
+    // After a lock every number is refused.
+    assert_eq!(code(&ops::sign(1, "x").unwrap_err()), "KeyReleased");
+}
+
+#[test]
+fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
+    let (link, fees, key, _) = linked(&profile());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let draft_at = |nonce: u32| {
+        parse(&ops::draft_transfer(link, fees, key, &nonce.to_string(), &outputs, None).unwrap())
+    };
+    let confirm_at = |drafted: &Value| {
+        ops::sign(
+            drafted["draft"].as_u64().unwrap() as u32,
+            drafted["digest"].as_str().unwrap(),
+        )
+    };
+    // The table holds 64 signed transactions.
+    let mut first = None;
+    for nonce in 1..=64 {
+        let signed = parse(&confirm_at(&draft_at(nonce)).unwrap());
+        first.get_or_insert(signed["signed"].as_u64().unwrap() as u32);
+    }
+    let waiting = draft_at(65);
+    let refused = confirm_at(&waiting).unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+    // Nothing was spent: after one signed transaction is released the same preview confirms.
+    ops::signed_release(first.unwrap()).unwrap();
+    let signed = parse(&confirm_at(&waiting).unwrap());
+    assert_eq!(
+        signed["id"],
+        parse(waiting["preview"].as_str().unwrap())["id"]
+    );
+}
+
+/// Signs a drafted transaction (`{ draft, preview, digest }`) by its digest, after the digest of
+/// another preview signed nothing, and checks that what was signed reads back as the preview.
+fn confirm(drafted: &Value) -> Value {
+    let draft = drafted["draft"].as_u64().unwrap() as u32;
+    let refused = ops::sign(draft, &"0".repeat(64)).unwrap_err();
+    assert_eq!(code(&refused), "PreviewMismatch");
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    let signed = parse(&ops::sign(draft, drafted["digest"].as_str().unwrap()).unwrap());
+    for member in ["id", "kind", "sender", "nonce", "fee", "memo", "operation"] {
+        assert_eq!(signed["summary"][member], preview[member], "{member}");
+    }
+    let raw = signed.to_string();
+    assert!(
+        !raw.contains("\"signature\"") && !raw.contains("witness"),
+        "{raw}"
+    );
+    // The draft was spent.
+    assert_eq!(
+        code(&ops::sign(draft, drafted["digest"].as_str().unwrap()).unwrap_err()),
+        "KeyReleased"
+    );
+    signed
+}
+
+#[test]
+fn a_burn_a_vote_and_a_name_are_previewed_confirmed_by_digest_and_signed() {
+    let (link, fees, key, _) = linked(&profile());
+    let burn =
+        parse(&ops::draft_burn(link, fees, key, "2", "20000000000000000", Some("gone")).unwrap());
+    let preview = parse(burn["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "burn");
+    assert_eq!(preview["nonce"], "2");
+    assert_eq!(preview["memo"], "gone");
+    assert_eq!(
+        preview["operation"],
+        json!({ "amount": "20000000000000000" })
+    );
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(preview["genesisHash"], GENESIS);
+    assert_eq!(preview["network"], "devnet");
+    confirm(&burn);
+
+    let entries: Vec<Value> = (0..20u8)
+        .map(|i| json!({ "validator": format!("v{}", char::from(b'a' + i)), "basisPoints": 500 }))
+        .collect();
+    let entries = Value::Array(entries).to_string();
+    let vote = parse(&ops::draft_vote(link, fees, key, "3", &entries, None).unwrap());
+    let preview = parse(vote["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "vote");
+    assert_eq!(
+        preview["operation"]["entries"].as_array().unwrap().len(),
+        20
+    );
+    confirm(&vote);
+    // A vote that breaks the rules is refused before anything is held; no entries withdraws it.
+    let few = json!([{ "validator": "va", "basisPoints": 10_000 }]).to_string();
+    assert_eq!(
+        code(&ops::draft_vote(link, fees, key, "3", &few, None).unwrap_err()),
+        "BuildRefused"
+    );
+    let withdrawal = parse(&ops::draft_vote(link, fees, key, "4", "[]", None).unwrap());
+    confirm(&withdrawal);
+
+    // A name is judged by the lists of the milestone the relay's configuration states.
+    let name = parse(&ops::draft_name_register(link, fees, key, "5", "alice", None).unwrap());
+    let preview = parse(name["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "name-register");
+    assert_eq!(preview["operation"], json!({ "name": "alice" }));
+    confirm(&name);
+    for refused in ["Alice", "iceroothq"] {
+        let error = ops::draft_name_register(link, fees, key, "5", refused, None).unwrap_err();
+        assert_eq!(code(&error), "InvalidName", "{refused}");
+    }
+    // A zero burn is refused by the body reader.
+    assert_eq!(
+        code(&ops::draft_burn(link, fees, key, "6", "0", None).unwrap_err()),
+        "BuildRefused"
+    );
+    ops::lock().unwrap();
+    assert_eq!(
+        code(&ops::draft_burn(link, fees, key, "6", "1", None).unwrap_err()),
+        "KeyReleased"
+    );
+}
+
+#[test]
+fn an_asset_transfer_is_built_only_under_the_asset_release_the_relay_states() {
+    let (link, fees, key, other) = linked(&profile());
+    let to = parse(&ops::key_info(other).unwrap())["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asset = "ab".repeat(32);
+    let outputs = json!([{ "address": to, "amount": "700" }]).to_string();
+    // The configuration fixture's milestone has no asset release: nothing is built or held.
+    let refused = ops::draft_asset_transfer(link, fees, key, "2", &asset, &outputs, None);
+    let refused = refused.unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert_eq!(refused.details()["reason"], "asset_not_accepted");
+    // The asset id of ROOT is the transfer of ROOT, the same transaction as `draftTransfer`'s.
+    let root = parse(
+        &ops::draft_asset_transfer(link, fees, key, "2", &"0".repeat(64), &outputs, None).unwrap(),
+    );
+    let plain = parse(&ops::draft_transfer(link, fees, key, "2", &outputs, None).unwrap());
+    let (root_preview, plain_preview) = (
+        parse(root["preview"].as_str().unwrap()),
+        parse(plain["preview"].as_str().unwrap()),
+    );
+    assert_eq!(root_preview["id"], plain_preview["id"]);
+    assert!(root_preview["operation"].get("asset").is_none());
+
+    // A relay whose milestone has the asset release on.
+    let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    configuration["milestone"]["seedbed.assets"] = json!(true);
+    let released = ops::link_new(&profile(), "devnet").unwrap();
+    ops::link_configuration(released).unwrap();
+    ops::link_accept(released, 200, "[]", configuration.to_string().as_bytes()).unwrap();
+    let drafted = parse(
+        &ops::draft_asset_transfer(released, fees, key, "2", &asset, &outputs, Some("stock"))
+            .unwrap(),
+    );
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["memo"], "stock");
+    assert_eq!(preview["operation"]["asset"], asset);
+    assert_eq!(preview["operation"]["outputs"][0]["amount"], "700");
+    // The fee is in ROOT, at the floor of a ROOT transfer of the same length.
+    let same =
+        parse(&ops::draft_transfer(released, fees, key, "2", &outputs, Some("stock")).unwrap());
+    assert_eq!(
+        preview["fee"],
+        parse(same["preview"].as_str().unwrap())["fee"]
+    );
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["operation"]["asset"], asset);
+    // An asset id that is not 64 lower-case hexadecimal digits is refused.
+    for bad in ["AB".repeat(32), "ab".repeat(31)] {
+        assert!(
+            ops::draft_asset_transfer(released, fees, key, "2", &bad, &outputs, None).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_name_moves_to_a_new_account_on_an_authorization_the_holder_confirmed() {
+    let (link, fees, holder, claimant) = linked(&profile());
+    let drafted = parse(
+        &ops::draft_name_authorization(link, holder, "alice", ADDRESSES[1], "4", 1_000).unwrap(),
+    );
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "name-authorization");
+    assert_eq!(preview["name"], "alice");
+    assert_eq!(preview["holder"], ADDRESSES[0]);
+    assert_eq!(preview["claimant"], ADDRESSES[1]);
+    assert_eq!(preview["holderNonce"], "4");
+    assert_eq!(preview["expiry"], 1_000);
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(preview["genesisHash"], GENESIS);
+    let draft = drafted["draft"].as_u64().unwrap() as u32;
+    let digest = drafted["digest"].as_str().unwrap();
+    // An authorization is not a transaction, and a made-up digest signs nothing.
+    assert_eq!(
+        code(&ops::sign(draft, digest).unwrap_err()),
+        "InvalidArgument"
+    );
+    assert_eq!(
+        code(&ops::sign_name_authorization(draft, &"0".repeat(64)).unwrap_err()),
+        "PreviewMismatch"
+    );
+    let authorization = ops::sign_name_authorization(draft, digest).unwrap();
+    let carried = parse(&authorization);
+    assert_eq!(carried["holder"], ADDRESSES[0]);
+    assert_eq!(carried["claimant"], ADDRESSES[1]);
+    assert_eq!(carried["entries"][0]["member"], 0);
+    // Spent.
+    assert_eq!(
+        code(&ops::sign_name_authorization(draft, digest).unwrap_err()),
+        "KeyReleased"
+    );
+    // The holder cannot be the claimant, in the authorization or in the claim.
+    assert_eq!(
+        code(
+            &ops::draft_name_authorization(link, holder, "alice", ADDRESSES[0], "4", 1_000)
+                .unwrap_err()
+        ),
+        "BuildRefused"
+    );
+    let refused =
+        ops::draft_name_claim(link, fees, holder, &authorization, "4", "10", None).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    // A holder whose nonce moved on, or a height at the expiry, voids it.
+    let stale =
+        ops::draft_name_claim(link, fees, claimant, &authorization, "5", "10", None).unwrap_err();
+    assert_eq!(stale.details()["problem"], "stale-authorization");
+    let expired =
+        ops::draft_name_claim(link, fees, claimant, &authorization, "4", "1000", None).unwrap_err();
+    assert_eq!(expired.details()["problem"], "authorization-expired");
+
+    let claim = parse(
+        &ops::draft_name_claim(link, fees, claimant, &authorization, "4", "10", None).unwrap(),
+    );
+    let preview = parse(claim["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "name-claim");
+    assert_eq!(preview["sender"], ADDRESSES[1]);
+    assert_eq!(preview["nonce"], "1");
+    assert_eq!(
+        preview["operation"],
+        json!({ "name": "alice", "holder": ADDRESSES[0], "holderNonce": "4", "expiry": 1_000 })
+    );
+    // A transaction draft is not an authorization.
+    let claim_draft = claim["draft"].as_u64().unwrap() as u32;
+    assert_eq!(
+        code(
+            &ops::sign_name_authorization(claim_draft, claim["digest"].as_str().unwrap())
+                .unwrap_err()
+        ),
+        "InvalidArgument"
+    );
+    confirm(&claim);
+    ops::lock().unwrap();
+}
+
+/// The chain the fixture link serves, made the way a website's server makes it.
+fn server_chain() -> iceroot_sdk_bindings::id::chain::IdChainHandle {
+    let network = format!(
+        r#"{{"name":"devnet","chainId":27668,"hrp":"tice","genesisHash":"{GENESIS}","epoch":"2026-01-01T00:00:00Z","token":{{"symbol":"ROOT","decimals":18}},"slip44":1}}"#
+    );
+    let profile = iceroot_sdk_bindings::profile::from_json(&profile()).unwrap();
+    iceroot_sdk_bindings::id::chain::IdChainHandle::load(&profile, &network).unwrap()
+}
+
+const ORIGIN: &str = "https://validators.example";
+const NONCE: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const ISSUED: u64 = 1_790_426_096;
+const NOW: f64 = 1_790_426_097_000.0;
+
+fn sign_in_text(public_key: &str, origin: &str) -> String {
+    iceroot_sdk_bindings::id::signin::build_sign_in(
+        &server_chain(),
+        &json!({
+            "origin": origin, "publicKey": public_key, "nonce": NONCE,
+            "issuedAt": ISSUED, "expiresAt": ISSUED + 300,
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_message_is_signed_for_the_held_key_and_verifies_and_a_sign_in_is_refused_here() {
+    let (link, _fees, key, other) = linked(&profile());
+    let info = parse(&ops::key_info(key).unwrap());
+    let signed = parse(&ops::message_sign(link, key, "hello website").unwrap());
+    assert_eq!(signed["address"], ADDRESSES[0]);
+    assert_eq!(signed["publicKey"], info["publicKey"]);
+    assert_eq!(signed["algorithm"], "ml-dsa-65");
+    assert_eq!(signed["network"], "devnet");
+    assert!(iceroot_sdk_bindings::id::signin::verify_message(
+        &server_chain(),
+        b"hello website",
+        signed["publicKey"].as_str().unwrap(),
+        signed["signature"].as_str().unwrap(),
+    ));
+    // Not the signature of another text, and not of the other key's.
+    assert!(!iceroot_sdk_bindings::id::signin::verify_message(
+        &server_chain(),
+        b"hello websitf",
+        signed["publicKey"].as_str().unwrap(),
+        signed["signature"].as_str().unwrap(),
+    ));
+    let other_info = parse(&ops::key_info(other).unwrap());
+    assert!(!iceroot_sdk_bindings::id::signin::verify_message(
+        &server_chain(),
+        b"hello website",
+        other_info["publicKey"].as_str().unwrap(),
+        signed["signature"].as_str().unwrap(),
+    ));
+    // Control characters are signed as given; the screen of the wallet shows them escaped.
+    ops::message_sign(link, key, "line one\nline\u{202e}two").unwrap();
+
+    // The answer is public data only: no seed, no phrase word, nothing but the five members.
+    let members: Vec<&String> = signed.as_object().unwrap().keys().collect();
+    assert_eq!(members.len(), 5, "{members:?}");
+    for word in PHRASE.split_whitespace() {
+        if word.len() > 4 {
+            assert!(!signed.to_string().contains(word));
+        }
+    }
+
+    // The size limit: 4096 bytes are signed, one byte more has one stable code.
+    ops::message_sign(link, key, &"a".repeat(4096)).unwrap();
+    let refused = ops::message_sign(link, key, &"a".repeat(4097)).unwrap_err();
+    assert_eq!(code(&refused), "MessageTooLong");
+    // Bytes, not characters.
+    let refused = ops::message_sign(link, key, &"\u{e9}".repeat(2049)).unwrap_err();
+    assert_eq!(code(&refused), "MessageTooLong");
+
+    // A sign-in message is signed by the sign-in call only.
+    let text = sign_in_text(info["publicKey"].as_str().unwrap(), ORIGIN);
+    let refused = ops::message_sign(link, key, &text).unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+    // Released handles and a link whose relay was not read are refused.
+    let fresh = ops::link_new(&profile(), "devnet").unwrap();
+    assert_eq!(
+        code(&ops::message_sign(fresh, key, "x").unwrap_err()),
+        "RelayNotChecked"
+    );
+    ops::lock().unwrap();
+    assert_eq!(
+        code(&ops::message_sign(link, key, "x").unwrap_err()),
+        "KeyReleased"
+    );
+}
+
+#[test]
+fn a_sign_in_is_checked_for_origin_key_network_and_time_and_signed_only_when_every_check_passes() {
+    let (link, _fees, key, other) = linked(&profile());
+    let info = parse(&ops::key_info(key).unwrap());
+    let public_key = info["publicKey"].as_str().unwrap().to_owned();
+    let text = sign_in_text(&public_key, ORIGIN);
+
+    let fields = parse(&ops::sign_in_check(link, key, &text, ORIGIN, NOW).unwrap());
+    assert_eq!(fields["origin"], ORIGIN);
+    assert_eq!(fields["uri"], format!("{ORIGIN}/login"));
+    assert_eq!(fields["network"], "devnet");
+    assert_eq!(fields["address"], ADDRESSES[0]);
+    assert_eq!(fields["publicKey"], public_key);
+
+    let signed = parse(&ops::sign_in_sign(link, key, &text, ORIGIN, NOW).unwrap());
+    assert_eq!(signed["address"], ADDRESSES[0]);
+    let verified = iceroot_sdk_bindings::id::signin::verify_sign_in(
+        &server_chain(),
+        &text,
+        &json!({ "origin": ORIGIN, "publicKey": public_key, "address": ADDRESSES[0] }).to_string(),
+        NOW,
+        signed["signature"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(parse(&verified)["nonce"], NONCE);
+
+    // Every refusal is InvalidSignIn, from the check and again from the signing call.
+    let refuse = |message: &str, origin: &str, key: u32, now: f64| {
+        let check = ops::sign_in_check(link, key, message, origin, now).unwrap_err();
+        let sign = ops::sign_in_sign(link, key, message, origin, now).unwrap_err();
+        assert_eq!(code(&check), "InvalidSignIn", "{check:?}");
+        assert_eq!(code(&sign), "InvalidSignIn", "{sign:?}");
+    };
+    // Another origin than the page's: the text names a site that is not the one asking.
+    refuse(&text, "https://evil.example", key, NOW);
+    refuse(&text, "https://validators.example.evil.example", key, NOW);
+    refuse(&text, "http://validators.example", key, NOW);
+    refuse(&text, "https://validators.example:8443", key, NOW);
+    // A text for another site, asked by this one.
+    let elsewhere = sign_in_text(&public_key, "https://other.example");
+    refuse(&elsewhere, ORIGIN, key, NOW);
+    // The text's URI is not the origin's login page.
+    let moved = text.replace(&format!("{ORIGIN}/login"), &format!("{ORIGIN}/steal"));
+    refuse(&moved, ORIGIN, key, NOW);
+    // Another key than the one named.
+    refuse(&text, ORIGIN, other, NOW);
+    // Expired, and not yet issued.
+    refuse(&text, ORIGIN, key, NOW + 400_000.0);
+    refuse(&text, ORIGIN, key, NOW - 120_000.0);
+    // Another network.
+    let network = text.replace("Network: devnet", "Network: mainnet");
+    refuse(&network, ORIGIN, key, NOW);
+    // Not a sign-in at all.
+    refuse("hello", ORIGIN, key, NOW);
+    // A time that is not a whole number of milliseconds.
+    assert!(ops::sign_in_sign(link, key, &text, ORIGIN, 1.5).is_err());
+    ops::lock().unwrap();
+}
+
+#[test]
+fn a_relay_that_is_not_root_with_eighteen_decimals_is_refused_and_an_unpinned_chain_signs_nothing()
+{
+    let link = ops::link_new(&profile(), "devnet").unwrap();
+    let eight = CONFIGURATION.replacen("\"decimals\":18", "\"decimals\":8", 1);
+    assert_ne!(eight, CONFIGURATION);
+    let refused = ops::link_accept(link, 200, "[]", eight.as_bytes()).unwrap_err();
+    assert_eq!(code(&refused), "WrongToken");
+    // Nothing else of that relay can be asked.
+    let refused = ops::link_prepare(link, "networkFees", "{}").unwrap_err();
+    assert_eq!(code(&refused), "RelayNotChecked");
+
+    // A profile that pins nothing builds no transaction.
+    let (link, fees, key, _) = linked(&unpinned());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1" }]).to_string();
+    let refused = ops::draft_transfer(link, fees, key, "1", &outputs, None).unwrap_err();
+    assert_eq!(code(&refused), "ChainNotPinned");
+    ops::lock().unwrap();
+}
+
+#[test]
+fn amounts_use_eighteen_decimals() {
+    let parsed = parse(&ops::amount_parse("0.000000000000000001").unwrap());
+    assert_eq!(parsed["baseUnits"], "1");
+    assert_eq!(ops::amount_format("1000000000000000000").unwrap(), "1");
+    assert_eq!(
+        code(&ops::amount_parse("0.0000000000000000001").unwrap_err()),
+        "InvalidAmount"
+    );
+}
+
+/// The Argon2 time of a web-preset keystore, written and opened in the same build, printed for the
+/// report (the browser's own time is measured in the wallet's tests).
+#[test]
+fn the_web_preset_is_timed() {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    let now = js_sys::Date::now;
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0)
+    };
+    let start = now();
+    let sealed = sealed();
+    let sealed_ms = now() - start;
+    let start = now();
+    ops::wallet_unlock(
+        &profile(),
+        sealed["keystore"].as_str().unwrap(),
+        &mut bytes(PASSWORD),
+        1,
+    )
+    .unwrap();
+    let unlock_ms = now() - start;
+    ops::lock().unwrap();
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    web_sys_log(&format!(
+        "ARGON2-WEB seal+reopen {sealed_ms:.0} ms, unlock {unlock_ms:.0} ms"
+    ));
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    println!("ARGON2-WEB native seal+reopen {sealed_ms:.0} ms, unlock {unlock_ms:.0} ms");
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn web_sys_log(text: &str) {
+    // Printed by the test runner as the test's output.
+    wasm_bindgen_test::console_log!("{text}");
+}
+
+// ---- keystores across builds -------------------------------------------------------------------
+
+const RUST_WEB: &str = include_str!("data/rust-web.irks");
+const RUST_MOBILE: &str = include_str!("data/rust-mobile.irks");
+const RUST_DESKTOP: &str = include_str!("data/rust-desktop.irks");
+const WASM_WEB: &str = include_str!("data/wasm-web.irks");
+
+/// Writes the pinned devnet profile the Node tests use (`tests/data/profile.json`).
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[test]
+#[ignore = "writes the profile fixture"]
+fn write_profile_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/profile.json");
+    std::fs::write(path, profile()).unwrap();
+}
+
+/// Writes the keystores of the fixture phrase at the three presets with native Rust (the
+/// keystore crate directly). Run by hand to renew the fixtures:
+/// `cargo test -p iceroot-sdk-wasm --release --test flows -- --ignored write_rust_fixtures`.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[test]
+#[ignore = "writes the byte fixtures"]
+fn write_rust_fixtures() {
+    use iceroot_sdk::keystore::{self, Payload, Preset};
+    let mnemonic = iceroot_sdk::phrase::Mnemonic::parse(PHRASE.trim()).unwrap();
+    let payload = Payload::bip39_entropy(mnemonic.entropy()).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    for (name, preset) in [
+        ("rust-web.irks", Preset::Web),
+        ("rust-mobile.irks", Preset::Mobile),
+        ("rust-desktop.irks", Preset::Desktop),
+    ] {
+        let stored = keystore::encrypt(&payload, PASSWORD, preset.params()).unwrap();
+        std::fs::write(dir.join(name), keystore::armor(&stored)).unwrap();
+    }
+}
+
+fn opens_to_the_first_address(keystore: &str) {
+    let listed = ops::wallet_unlock(&profile(), keystore.trim(), &mut bytes(PASSWORD), 1).unwrap();
+    assert_eq!(parse(&listed)[0]["address"], ADDRESSES[0]);
+    ops::lock().unwrap();
+}
+
+#[test]
+fn keystores_written_by_native_rust_at_the_web_and_mobile_presets_open_here() {
+    opens_to_the_first_address(RUST_WEB);
+    opens_to_the_first_address(RUST_MOBILE);
+}
+
+#[test]
+fn a_keystore_at_the_desktop_preset_opens_in_the_browser_up_to_its_ceiling() {
+    // 256 MiB is the browser's ceiling: opened as it is, and kept byte for byte by a restore.
+    opens_to_the_first_address(RUST_DESKTOP);
+    let kept =
+        parse(&ops::wallet_restore(&profile(), RUST_DESKTOP.trim(), &mut bytes(PASSWORD)).unwrap());
+    assert_eq!(kept["moved"], false);
+    assert_eq!(kept["keystore"], RUST_DESKTOP.trim());
+}
+
+#[test]
+fn a_keystore_written_by_the_wasm_module_opens_in_native_rust_and_in_wasm() {
+    // The committed file was written by the built module (tests/node, UPDATE_FIXTURES=1); here it
+    // is opened by whichever build runs this test, natively and in WebAssembly.
+    opens_to_the_first_address(WASM_WEB);
+    let bytes = iceroot_sdk_bindings::keystore::keystore_dearmor(WASM_WEB.trim()).unwrap();
+    let header = parse(&iceroot_sdk_bindings::keystore::keystore_inspect(&bytes).unwrap());
+    assert_eq!(header["memoryKib"], 64 * 1024);
+}

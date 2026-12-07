@@ -38,14 +38,20 @@ pub(crate) fn from_hex(text: &str, what: &str) -> Result<Vec<u8>> {
 /// is overwritten with zeros when the command ends, whatever the outcome.
 ///
 /// The IPC message that carried it is the webview's and Tauri's, and neither wipes it: a secret
-/// that never needs to enter the webview should not (open keys from a keystore with
-/// `key_from_keystore` instead of decrypting the phrase into the page).
+/// that never needs to enter the webview should not (seal a phrase with `keystore_encrypt` and
+/// keep it out of the page afterwards).
 pub struct Secret(Zeroizing<Vec<u8>>);
 
 impl Secret {
     /// The bytes, for a function that overwrites them with zeros.
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
         self.0.as_mut_slice()
+    }
+
+    /// A copy of the bytes, wiped when dropped, for a function that takes the bytes to overwrite
+    /// while the caller keeps its own.
+    pub(crate) fn copy(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.0.to_vec())
     }
 
     /// The text, which must be UTF-8.
@@ -226,14 +232,15 @@ impl std::fmt::Debug for SecretBytes {
     }
 }
 
-/// A secret the plugin answers with as text (a new recovery phrase), as the JSON string the guest
-/// code reads. The plugin's copy is overwritten with zeros once it is written into the answer; the
+/// A secret the plugin answers with as text (recovery words), sent as an array of its UTF-8 bytes,
+/// the same shape every secret has in the other direction, so the guest code can overwrite what it
+/// received once it has decoded it. The plugin's copy is overwritten with zeros once it is written into the answer; the
 /// answer itself, like every IPC message, is the webview's and Tauri's.
 pub(crate) struct SecretText(pub(crate) Zeroizing<String>);
 
 impl Serialize for SecretText {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+        serializer.collect_seq(self.0.as_bytes().iter())
     }
 }
 
@@ -311,18 +318,27 @@ mod tests {
         assert_eq!(serde_json::to_string(&answer).unwrap(), "[104,105]");
         assert_eq!(format!("{answer:?}"), "SecretBytes(..)");
         let answer = SecretText(Zeroizing::new("hi \"there\"".to_owned()));
-        assert_eq!(serde_json::to_string(&answer).unwrap(), r#""hi \"there\"""#);
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            "[104,105,32,34,116,104,101,114,101,34]"
+        );
         assert_eq!(format!("{answer:?}"), "SecretText(..)");
     }
 
     #[test]
     fn a_new_phrase_is_answered_from_memory_the_plugin_wipes() {
-        // The answer is the string the guest code reads, held in a buffer overwritten with zeros
-        // when it is dropped.
+        // The answer is the array of bytes the guest code reads and overwrites, held in a buffer
+        // overwritten with zeros when it is dropped.
         let answer: SecretText =
             tauri::async_runtime::block_on(crate::commands::phrase_generate()).unwrap();
         let text = serde_json::to_value(&answer).unwrap();
-        assert_eq!(text.as_str().unwrap().split(' ').count(), 24);
+        let bytes: Vec<u8> = text
+            .as_array()
+            .expect("an array of bytes")
+            .iter()
+            .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())
+            .collect();
+        assert_eq!(String::from_utf8(bytes).unwrap().split(' ').count(), 24);
         assert_eq!(format!("{answer:?}"), "SecretText(..)");
     }
 }

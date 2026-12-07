@@ -1,0 +1,68 @@
+{
+  "block_identifier": {
+    "index": 238126,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "timestamp": 1769130600000,
+  "current": {
+    "block_identifier": {
+      "index": 100,
+      "hash": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "timestamp": 1767226400000,
+    "transaction_identifier": {
+      "hash": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "memo": "iceroot:decl:v1 operator=Example%20Operator host=Example%20Hosting country=DE",
+    "parsed": true,
+    "operator": "Example Operator",
+    "host": "Example Hosting",
+    "country": "DE",
+    "complete": true
+  },
+  "declarations": [
+    {
+      "block_identifier": {
+        "index": 100,
+        "hash": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "timestamp": 1767226400000,
+      "transaction_identifier": {
+        "hash": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "memo": "iceroot:decl:v1 operator=Example%20Operator host=Example%20Hosting country=DE",
+      "parsed": true,
+      "operator": "Example Operator",
+      "host": "Example Hosting",
+      "country": "DE",
+      "complete": true
+    },
+    {
+      "block_identifier": {
+        "index": 60,
+        "hash": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "timestamp": 1767226080000,
+      "transaction_identifier": {
+        "hash": "5555555555555555555555555555555555555555555555555555555555555555"
+      },
+      "memo": "iceroot:decl:v1 country=de",
+      "parsed": false
+    },
+    {
+      "block_identifier": {
+        "index": 40,
+        "hash": "6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "timestamp": 1767225920000,
+      "transaction_identifier": {
+        "hash": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "memo": "iceroot:decl:v1 country=DE",
+      "parsed": true,
+      "country": "DE",
+      "complete": false
+    }
+  ],
+  "total_count": 3
+}

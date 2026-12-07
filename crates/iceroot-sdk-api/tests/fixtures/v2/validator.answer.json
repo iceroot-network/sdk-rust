@@ -1,0 +1,34 @@
+{
+  "block_identifier": {
+    "index": 2,
+    "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe"
+  },
+  "timestamp": 1767225608000,
+  "validator": {
+    "name": "exampleval",
+    "address": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5",
+    "status": "active",
+    "registration_height": 1,
+    "keys": {
+      "consensus": {
+        "key_id": "54ac0ee49966bc85a11d9ee2db27af5188b641448317a3ed0b851bae8b8e01d2",
+        "since_height": 1
+      },
+      "node": {
+        "key_id": "8e75a64d756e57041a1b1814dc4b812da7a229b7f5708e3074d2aed9b6b78249",
+        "since_height": 1
+      }
+    },
+    "ranking": {
+      "round": 2,
+      "rank": 1,
+      "seated": true,
+      "vote_weight": "250000000000000000000",
+      "voters": 2
+    },
+    "attestation": {
+      "round": 2,
+      "software_version": "0.1.0"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "chain_id": 27668,
+  "genesis_hash": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb",
+  "ceremony_id": "73d16725844d5b7a7233fa854731dacfffe49b0dfee39812dd0cf33f2c8258a1",
+  "indexed_block_identifier": {
+    "index": 1,
+    "hash": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb"
+  },
+  "indexed_timestamp": 1767225600000,
+  "state": "catching_up",
+  "relay": {
+    "tip_index": 5,
+    "synced": false
+  },
+  "software_version": "0.1.0"
+}

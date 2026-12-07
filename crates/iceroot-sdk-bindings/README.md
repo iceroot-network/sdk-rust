@@ -4,11 +4,13 @@ The boundary the IceRoot SDK's bindings share. The SDK's TypeScript interface ha
 
 - Arguments and answers are in the JSON forms of the TypeScript API: camel-case fields, amounts, nonces and other integers a JavaScript number cannot hold as decimal strings.
 - Every failure is a `BindingError` with the stable code and structured details of the crate that raised it (the core, the node API client, the vote library, the keystore), plus `InvalidArgument` for a value of the wrong shape.
-- Keys are held by the binding (`keys::Key`, `ownership::ProofKey`) and wiped where they are held on release or drop; secrets given as bytes are overwritten with zeros.
-- No I/O: `api::PreparedCall` builds a node request and decodes its answer; the host sends it.
+- Keys are held by the binding (`id::keys::IdKey`, `legacy::ProofKey`) and wiped where they are held on release or drop; secrets given as bytes are overwritten with zeros.
+- No I/O: `id::api` builds a node request and decodes its answer; the host sends it.
 
 Applications do not depend on this crate. Rust applications use `iceroot-sdk`; web and Tauri applications use the TypeScript package.
 
-The features `fixed-aux` and `keystore-testing` are the test seams of the bindings' test builds (fixed signing randomness, the keystore vectors' salts and nonces). No build that ships enables them; `tools/check-deps.sh` refuses them on any normal edge of the workspace.
+The feature `id` (on by default) holds the IceRoot chain's own formats in `id`: ML-DSA-65 keys, Bech32m addresses, the builders of its transactions, the version 2 node API and the version 2 sign-in message. A host that turns default features off, such as the core WebAssembly module of the TypeScript package, links none of it.
 
-`Key::sign_message` refuses, with `InvalidArgument`, an ownership proof's text and any text the sign-in parser accepts for some network, origin, account and time, a lapsed challenge included. A website's sign-in message is signed with `Key::sign_sign_in`, which checks it against the origin of the page that asks and the key's identity first.
+The feature `legacy` holds the ownership proofs of Solar addresses in `legacy`, from the legacy proof package (`iceroot-sdk-legacy`, pinned to the last classical release); a host that leaves it off links none of the classical formats.
+
+The features `fixed-aux` and `keystore-testing` are the test seams of the bindings' test builds (fixed randomness for the proofs, the keystore vectors' salts and nonces). No build that ships enables them; `tools/check-deps.sh` refuses them on any normal edge of the workspace.

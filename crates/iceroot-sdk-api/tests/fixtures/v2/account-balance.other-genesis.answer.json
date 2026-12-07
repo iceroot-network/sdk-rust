@@ -1,0 +1,6 @@
+{
+  "block_identifier": { "index": 1, "hash": "5c97bf2648551e10290801149f85a3fdd5c874d9dc2b1522e834152fb2e6b0f5" },
+  "timestamp": 1767225608000,
+  "balances": [ { "value": "60000000000000000000000000", "currency": { "symbol": "ROOT", "decimals": 18, "metadata": { "asset_id": "0000000000000000000000000000000000000000000000000000000000000000" } } } ],
+  "metadata": { "nonce": "0", "exists": true }
+}

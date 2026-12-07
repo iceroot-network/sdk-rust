@@ -1,0 +1,5 @@
+{
+  "network_identifier": { "blockchain": "iceroot", "network": "iceroot-devnet" },
+  "block_identifier": { "index": 1, "hash": "745c690eeb2919b8eb82643a220ac49d880e8765d9bc134aa88ca69e0c7d30eb" },
+  "transaction_identifier": { "hash": "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c" }
+}

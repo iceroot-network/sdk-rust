@@ -2,7 +2,7 @@
 
 An ownership proof shows that the holder of a Solar address controls its key, and names the IceRoot account that the address's holding should be bound to. The Solar network no longer runs, so a proof moves nothing and authorizes no transaction: it is a signed statement, and the process that asks for it decides what it is accepted for.
 
-This document is the normative description of the version 1 format used by the IceRoot Legacy Signer, which signs proofs with a Solar recovery phrase or a Ledger. The SDK builds, signs and verifies the same proofs (`iceroot_sdk::ownership`), and its vectors check it against the Legacy Signer's own format checks and the reference implementation's keys, addresses and signatures.
+This document is the normative description of the version 1 format used by the IceRoot Legacy Signer, which signs proofs with a Solar recovery phrase or a Ledger. The SDK builds, signs and verifies the same proofs (`iceroot_sdk_legacy::ownership`, the legacy proof package), and its vectors check it against the Legacy Signer's own format checks and the reference implementation's keys, addresses and signatures.
 
 ## The message, version 1
 
@@ -67,7 +67,7 @@ No proof a correct signer makes for a real key at a real time is refused: a sign
 
 ## Functions
 
-In Rust, `iceroot_sdk::ownership` (the module of `iceroot-sdk-core`). These functions need no network profile.
+In Rust, `iceroot_sdk_legacy::ownership` (the module of the crate `iceroot-sdk-legacy`, which depends on the last classical release of Heartwood Core, `crypto-v0.1.0`, and on nothing else of the SDK). These functions need no network profile.
 
 | Function | What it does |
 |---|---|

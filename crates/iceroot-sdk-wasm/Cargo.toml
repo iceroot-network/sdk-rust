@@ -1,0 +1,40 @@
+[package]
+name = "iceroot-sdk-wasm"
+description = "The IceRoot SDK's WebAssembly module for the browser wallet: a recovery phrase, a keystore and an ML-DSA-65 key that never leave the module, and a transfer that is previewed, signed and prepared for a relay without any network code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[dependencies]
+iceroot-sdk.workspace = true
+# The `id` module and the JavaScript error of every binding error. No `legacy` and no `http`.
+iceroot-sdk-bindings = { workspace = true, features = ["id", "wasm-bindgen"] }
+iceroot-sdk-id.workspace = true
+js-sys = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "=0.2.129"
+zeroize.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

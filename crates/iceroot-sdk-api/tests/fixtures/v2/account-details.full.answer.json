@@ -1,0 +1,21 @@
+{
+  "block_identifier": { "index": 2, "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe" },
+  "timestamp": 1767225608000,
+  "address": "tice17x0z0jclrp5znws7xhsf032pxxqg00r8dgqamx6jnex38kgd4p3q4tq3v5",
+  "exists": true,
+  "nonce": "7",
+  "mempool_nonce": "9",
+  "authentication": {
+    "state": "multisig",
+    "threshold": 2,
+    "members": [
+      { "member": 0, "key_id": "1111111111111111111111111111111111111111111111111111111111111111" },
+      { "member": 1, "key_id": "2222222222222222222222222222222222222222222222222222222222222222" },
+      { "member": 2, "key_id": "3333333333333333333333333333333333333333333333333333333333333333" }
+    ]
+  },
+  "name": "exampleval",
+  "vote": [ { "validator": "exampleval", "basis_points": 10000 } ],
+  "validator": { "name": "exampleval", "status": "active" },
+  "ever_validator": true
+}

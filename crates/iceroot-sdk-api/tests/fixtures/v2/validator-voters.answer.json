@@ -1,0 +1,9 @@
+{
+  "block_identifier": { "index": 2, "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe" },
+  "timestamp": 1767225608000,
+  "voters": [
+    { "address": "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6", "balance": "4000000000000000000000", "basis_points": 500, "weight": "200000000000000000000", "counts": true },
+    { "address": "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj", "balance": "1000000000000000000000", "basis_points": 500, "weight": "50000000000000000000", "counts": true }
+  ],
+  "total_count": 2
+}

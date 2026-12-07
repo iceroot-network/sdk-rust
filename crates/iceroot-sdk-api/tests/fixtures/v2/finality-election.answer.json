@@ -1,0 +1,25 @@
+{
+  "block_identifier": {
+    "index": 2,
+    "hash": "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe"
+  },
+  "timestamp": 1767225608000,
+  "enforced": true,
+  "round": 2,
+  "checked": true,
+  "sequence": 1,
+  "ranking": [
+    {
+      "address": "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry",
+      "eligible": true,
+      "seated": true
+    },
+    {
+      "address": "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye",
+      "eligible": true,
+      "seated": false
+    }
+  ],
+  "total_count": 2,
+  "change": null
+}

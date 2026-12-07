@@ -485,7 +485,7 @@ pub fn sign_in_check(
     Ok(ops::sign_in_check(link, key, message, origin, now_ms)?)
 }
 
-/// Signs a sign-in message of version 2 after running every check again: JSON as [`messageSign`].
+/// Signs a sign-in message of version 2 after running every check again: JSON as [`message_sign`].
 #[wasm_bindgen(js_name = signInSign)]
 pub fn sign_in_sign(
     link: u32,

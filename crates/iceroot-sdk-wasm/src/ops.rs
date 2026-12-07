@@ -840,7 +840,7 @@ fn draft_with(
 }
 
 /// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON `[{
-/// address, amount }]` with amounts in base units as decimal strings. See [`draft_with`].
+/// address, amount }]` with amounts in base units as decimal strings. See `draft_with`.
 pub fn draft_transfer(
     link: u32,
     fees: u32,
@@ -864,7 +864,7 @@ pub fn draft_transfer(
 /// key's account and previews it, the asset named in the preview's operation. `outputs` is as for
 /// [`draft_transfer`], amounts in the asset's base units; the fee is in ROOT. Another asset than
 /// ROOT is built only when the milestone the relay's checked configuration states has the asset
-/// release on (`seedbed.assets`). See [`draft_with`].
+/// release on (`seedbed.assets`). See `draft_with`.
 pub fn draft_asset_transfer(
     link: u32,
     fees: u32,
@@ -886,7 +886,7 @@ pub fn draft_asset_transfer(
 }
 
 /// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
-/// [`draft_with`].
+/// `draft_with`.
 pub fn draft_burn(
     link: u32,
     fees: u32,
@@ -907,7 +907,7 @@ pub fn draft_burn(
 }
 
 /// Builds the account's vote and previews it: `entries` is JSON `[{ validator, basisPoints }]`, 20
-/// to 53 validators summing to 10,000 basis points; `[]` withdraws the vote. See [`draft_with`].
+/// to 53 validators summing to 10,000 basis points; `[]` withdraws the vote. See `draft_with`.
 pub fn draft_vote(
     link: u32,
     fees: u32,
@@ -928,7 +928,7 @@ pub fn draft_vote(
 }
 
 /// Builds the registration of `name` and previews it, judged by the name lists of the milestone
-/// the relay's checked configuration states. See [`draft_with`].
+/// the relay's checked configuration states. See `draft_with`.
 pub fn draft_name_register(
     link: u32,
     fees: u32,
@@ -953,7 +953,7 @@ pub fn draft_name_register(
 /// held key's account, and previews it. The claim is the account's first transaction (nonce 1).
 /// `holder_nonce_now` (the holder's confirmed nonce) and `next_height` (the tip's height plus 1)
 /// are decimal strings from the relay's answers: a stale or expired authorization is refused
-/// here. See [`draft_with`].
+/// here. See `draft_with`.
 pub fn draft_name_claim(
     link: u32,
     fees: u32,

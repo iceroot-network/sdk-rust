@@ -1,31 +1,41 @@
 # IceRoot SDK for Rust
 
-The IceRoot SDK for Rust provides recovery phrases, ML-DSA-65 keys, Bech32m addresses, ROOT amounts, transaction builders and signing for the IceRoot chain, a node API client, vote selection and encrypted keystores. It builds on Heartwood Core's byte-exact crypto layer. The [TypeScript SDK](https://github.com/iceroot-network/sdk-typescript) and [Go SDK](https://github.com/iceroot-network/sdk-go) build on this one.
+Core Rust SDK for **IceRoot**, a post-quantum Layer 1 blockchain for digital asset continuity using **ML-DSA-65 (FIPS 204)** signatures, **Bech32m** (`ice` / `tice`) addresses, **QDPoS** validator voting, and **Seedbed** fixed-supply native assets.
 
-## Status
+Provides recovery phrases, ML-DSA-65 account and validator keys, ROOT amounts (18 decimals), transaction builders and signing, a sans-IO and async node API client, vote selection, and **Argon2id + XChaCha20-Poly1305** encrypted keystores on top of Heartwood Core's byte-exact crypto layer. Both the [TypeScript SDK](https://github.com/iceroot-network/sdk-typescript) and [Go SDK](https://github.com/iceroot-network/sdk-go) build on this workspace.
 
-- Early development. The API may change before 1.0.
-- The one chain is the IceRoot network's own: the profile is `id-devnet`. There is no public testnet or mainnet profile yet.
-- The public devnet is served over HTTPS: the node API at `https://api-devnet.iceroot.com/api` and the indexer at `https://api-devnet.iceroot.com/indexer/api`. The testnet and mainnet will have the same layout at `api-testnet.iceroot.com` and `api-mainnet.iceroot.com`. The old plain-HTTP addresses of the devnet (ports 27669 and 27670) are being closed; do not use them.
-- The ownership proofs of Solar addresses, which the Legacy Signer makes, are the separate crate [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md). The other crates carry none of the formats of the earlier, classical devnet.
-- Nothing is published to crates.io, and there are no release tags yet.
+[Website](https://iceroot.com) · [Docs](https://docs.iceroot.com) · [Explorer](https://scan.iceroot.com) · [Downloads](https://iceroot.com/downloads) · [Whitepaper](https://docs.iceroot.com/reference/whitepaper/) · [Support](https://iceroot.com/support)
+
+**Guides:** [SDK overview](https://docs.iceroot.com/developers/sdk/) · [Cryptography](https://docs.iceroot.com/core/cryptography/) · [Network status](https://docs.iceroot.com/network/status/) · [Maintaining](docs/maintaining.md)
+
+> **Status:** Early development; the API may change before 1.0, nothing is published to crates.io, and there are no release tags yet. Only the IceRoot devnet profile (`id-devnet`) is active today; no public testnet or mainnet profile has launched. The public devnet is served over HTTPS at `https://api-devnet.iceroot.com/api` (indexer: `https://api-devnet.iceroot.com/indexer/api`); testnet and mainnet will follow the same layout at `api-testnet.iceroot.com` and `api-mainnet.iceroot.com` (legacy plain-HTTP devnet ports 27669/27670 are being closed). Solar ownership proofs live strictly in the separate [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) crate; all other crates carry no classical devnet formats.
+
+---
 
 ## Install
 
-Use the public `prod` branch until the first release tag follows:
+Depend on the public `prod` branch until the first tagged release is published:
 
 ```toml
 [dependencies]
 iceroot-sdk = { git = "https://github.com/iceroot-network/sdk-rust", branch = "prod" }
 ```
 
-For a fixed revision, replace `branch = "prod"` with `rev = "<exact commit>"`. `Cargo.lock` records the resolved commit. The `v0.1.0` tag does not exist yet. The node's crypto, primitives and finality crates are mirrored under `vendor/` (the commit is in `vendor/heartwood/SOURCE`), so building fetches nothing from heartwood-core. The toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
+To pin an exact revision, replace `branch = "prod"` with `rev = "<commit>"` (`Cargo.lock` records the resolved commit; no `v0.1.0` tag exists yet). Heartwood Core's crypto, primitives, and finality crates are vendored under `vendor/` (source commit in `vendor/heartwood/SOURCE`), so building requires no separate `heartwood-core` fetch. The Rust toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
 
-The default `keystore` feature can be disabled with `default-features = false`. Enable `http` for the native async HTTP transport, or `serde` for JSON serialization of API values.
+**Cargo features:**
+
+| Feature | Default | Purpose |
+| --- | :---: | --- |
+| `keystore` | Yes | Encrypted recovery-phrase keystores (`Argon2id` + `XChaCha20-Poly1305`); disable with `default-features = false` |
+| `http` | No | Native async HTTP transport for relay and indexer requests |
+| `serde` | No | JSON serialization and deserialization for API values |
+
+---
 
 ## Quickstart
 
-This function derives an account from a recovery phrase and writes its address. The profile pins the chain on first contact; here none is pinned.
+Generate a recovery phrase, derive an ML-DSA-65 account on the IceRoot devnet profile, and print its Bech32m `tice` address (the profile pins the chain on first contact; none is pinned offline here):
 
 ```rust
 use iceroot_sdk::{
@@ -49,44 +59,58 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The builders of the chain's transactions, the signing paths and the chain description are in [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md); its node API client is the module `v2` of [`iceroot-sdk-api`](crates/iceroot-sdk-api/README.md).
+See [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md) for transaction builders, signing paths, and chain descriptions, and module `v2` of [`iceroot-sdk-api`](crates/iceroot-sdk-api/README.md) for the node API client.
 
-## Crates
+---
+
+## Workspace Crates
 
 | Crate | Purpose |
-|---|---|
-| `iceroot-sdk` | Application entry point; re-exports the core, API, vote library and optional keystore. |
-| `iceroot-sdk-core` | The profile, recovery phrases, amounts, the wallet derivation path, the sign-in message and the rules for plain message signatures. |
-| [`iceroot-sdk-api`](crates/iceroot-sdk-api/README.md) | Sans-IO requests and decoders for the chain's node API and indexer, with optional native HTTP transport and JSON serialization. |
-| [`iceroot-vote`](crates/iceroot-vote/README.md) | Four vote selection modes, vote validation and checks of existing selections. Pure functions. |
-| [`iceroot-sdk-bindings`](crates/iceroot-sdk-bindings/README.md) | Shared JSON boundary and key handles for language bindings. |
-| [`tauri-plugin-iceroot`](crates/tauri-plugin-iceroot/README.md) | Tauri 2 plugin with native recovery phrases, keystores, the vote library and the legacy ownership proofs. Separate workspace. |
-| [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) | The legacy proof package: the ownership proofs of Solar addresses, pinned to the last classical release of Heartwood Core. |
-| [`iceroot-sdk-ffi`](crates/iceroot-sdk-ffi/README.md) | WebAssembly exports embedded by the Go SDK using wazero. |
-| [`iceroot-sdk-wasm`](crates/iceroot-sdk-wasm/README.md) | WebAssembly module of the browser wallet: phrase, keystore and ML-DSA-65 key behind handles, the preview-checked transfer, and prepared relay calls, with an exact export allow-list. |
-| [`iceroot-keystore`](crates/iceroot-keystore/README.md) | Password-encrypted recovery-phrase entropy with Argon2id and XChaCha20-Poly1305. |
-| [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md) | ML-DSA-65 accounts from recovery phrases, validator keys from seeds, signing, Bech32m addresses, ROOT amounts at 18 decimals, the chain identity and the builders of transfers, burns, votes and key operations with their fee floor, for the network's own chain. In development. |
+| --- | --- |
+| `iceroot-sdk` | Application entry point re-exporting core, API, vote selection, and optional keystore |
+| `iceroot-sdk-core` | Network profiles, recovery phrases, amounts, derivation paths, sign-in messages, and plain message rules |
+| [`iceroot-sdk-id`](crates/iceroot-sdk-id/README.md) | ML-DSA-65 accounts from phrases, validator keys from seeds, signing, Bech32m addresses, 18-decimal ROOT amounts, chain identity, and builders for transfers, burns, votes, and key operations |
+| [`iceroot-sdk-api`](crates/iceroot-sdk-api/README.md) | Sans-IO requests and decoders for the node API and indexer, with optional native HTTP transport and `serde` support |
+| [`iceroot-keystore`](crates/iceroot-keystore/README.md) | Password-encrypted recovery-phrase entropy using Argon2id and XChaCha20-Poly1305 |
+| [`iceroot-vote`](crates/iceroot-vote/README.md) | Pure functions for four vote selection modes, vote validation, and checks of existing selections |
+| [`iceroot-sdk-bindings`](crates/iceroot-sdk-bindings/README.md) | Shared JSON boundary and key handles for cross-language bindings |
+| [`iceroot-sdk-wasm`](crates/iceroot-sdk-wasm/README.md) | Browser wallet WebAssembly module: phrase, keystore, and ML-DSA-65 keys behind handles, preview-checked transfers, and prepared relay calls with a strict export allow-list |
+| [`iceroot-sdk-ffi`](crates/iceroot-sdk-ffi/README.md) | WebAssembly exports embedded by the Go SDK via `wazero` |
+| [`tauri-plugin-iceroot`](crates/tauri-plugin-iceroot/README.md) | Tauri 2 native plugin for recovery phrases, keystores, voting, and legacy ownership proofs (separate workspace) |
+| [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) | Isolated Solar address ownership proofs pinned to the last classical release of Heartwood Core |
 
-## Documentation
+---
 
-- [SDK guide](https://docs.iceroot.com/developers/sdk/)
-- [Node REST API](https://docs.iceroot.com/developers/rest-api/)
-- [Network status](https://docs.iceroot.com/network/status/)
-- Format specifications in [docs/](docs/): [ownership proofs](docs/ownership-proofs.md) and [keystores](docs/keystore-format.md).
-- [Maintaining the SDK](docs/maintaining.md): development checks, releases and vectors.
+## Development & Verification
 
-## Security
+```sh
+cargo fmt --all -- --check
+cargo test --locked --workspace --all-features
+cargo doc --locked --workspace --all-features --no-deps
+tools/check-deps.sh
+node tools/notice.mjs --check
+```
 
-Follow the [security policy](https://github.com/iceroot-network/.github/blob/prod/SECURITY.md). Do not open public issues for vulnerabilities.
+See [docs/maintaining.md](docs/maintaining.md) for release steps, vectors, and cross-language checks, and [docs/](docs/) for format specifications ([keystores](docs/keystore-format.md), [ownership proofs](docs/ownership-proofs.md), and [security notes](docs/security-notes.md)).
 
-How secret key material is held in memory, and the limits of that, is in [docs/security-notes.md](docs/security-notes.md).
+---
 
-## Contributing
+## IceRoot Ecosystem
 
-See the [contribution guide](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md). Pull requests go against `dev`.
+| Repository | Description |
+| --- | --- |
+| [heartwood-core](https://github.com/iceroot-network/heartwood-core) | Rust node implementation for IceRoot |
+| [desktop-wallet](https://github.com/iceroot-network/desktop-wallet) | Non-custodial post-quantum desktop wallet with native Rust ML-DSA-65 signing |
+| [sdk-rust](https://github.com/iceroot-network/sdk-rust) | Rust SDK core (this repository) |
+| [sdk-typescript](https://github.com/iceroot-network/sdk-typescript) | TypeScript / JavaScript WebAssembly SDK built from this workspace |
+| [sdk-go](https://github.com/iceroot-network/sdk-go) | Pure-Go SDK embedding `iceroot-sdk-ffi` via WebAssembly |
+| [programs](https://github.com/iceroot-network/programs) | Public community programs, security bounty record, monthly statements, and payout bindings |
 
-## Licence
+---
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+## Documentation, Security & License
 
-The SDK builds on Heartwood Core, which credits ARK Core (MIT License) and Solar Core (CC-BY-ND-4.0, copyright Solar Network); the copyright holder of Solar Core licenses the code adapted from Solar Core under the Apache License, Version 2.0. Heartwood Core's full notice is in [NOTICE](NOTICE).
+- **Documentation:** [SDK guide](https://docs.iceroot.com/developers/sdk/) · [Indexer API](https://docs.iceroot.com/developers/indexer-api/) · [Network status](https://docs.iceroot.com/network/status/) · [Format specs](docs/)
+- **Security:** Report vulnerabilities privately via [SECURITY.md](https://github.com/iceroot-network/.github/blob/prod/SECURITY.md); do not open public issues. See [docs/security-notes.md](docs/security-notes.md) for in-memory secret handling and its limits.
+- **Contributing:** See [CONTRIBUTING.md](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md). Open pull requests against `dev`.
+- **License:** [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for full Heartwood Core, ARK Core (MIT), and Solar Core attribution.

@@ -4,11 +4,11 @@ Core Rust SDK for **IceRoot**, a post-quantum Layer 1 blockchain for digital ass
 
 Provides recovery phrases, ML-DSA-65 account and validator keys, ROOT amounts (18 decimals), transaction builders and signing, a sans-IO and async node API client, vote selection, and **Argon2id + XChaCha20-Poly1305** encrypted keystores on top of Heartwood Core's byte-exact crypto layer. Both the [TypeScript SDK](https://github.com/iceroot-network/sdk-typescript) and [Go SDK](https://github.com/iceroot-network/sdk-go) build on this workspace.
 
-[Website](https://iceroot.com) · [Docs](https://docs.iceroot.com) · [Explorer](https://scan.iceroot.com) · [Downloads](https://iceroot.com/downloads) · [Whitepaper](https://docs.iceroot.com/reference/whitepaper/) · [Support](https://iceroot.com/support)
+[Website](https://iceroot.com) · [Docs](https://docs.iceroot.com) · [Explorer](https://scan.iceroot.com) · [Downloads](https://iceroot.com/downloads) · [Whitepaper](https://docs.iceroot.com/reference/whitepaper/) · [Telegram](https://t.me/monolabs_org) · [Support](https://iceroot.com/support)
 
 **Guides:** [SDK overview](https://docs.iceroot.com/developers/sdk/) · [Cryptography](https://docs.iceroot.com/core/cryptography/) · [Network status](https://docs.iceroot.com/network/status/) · [Maintaining](docs/maintaining.md)
 
-> **Status:** Early development; the API may change before 1.0, nothing is published to crates.io, and there are no release tags yet. Only the IceRoot devnet profile (`id-devnet`) is active today; no public testnet or mainnet profile has launched. The public devnet is served over HTTPS at `https://api-devnet.iceroot.com/api` (indexer: `https://api-devnet.iceroot.com/indexer/api`); testnet and mainnet will follow the same layout at `api-testnet.iceroot.com` and `api-mainnet.iceroot.com` (legacy plain-HTTP devnet ports 27669/27670 are being closed). Solar ownership proofs live strictly in the separate [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) crate; all other crates carry no classical devnet formats.
+> **Status:** Early development; the API may change before 1.0, nothing is published to crates.io, and there are no release tags yet. Public devnet is served over HTTPS at `https://api-devnet.iceroot.com/api` (indexer: `https://api-devnet.iceroot.com/indexer/api`). Public testnet (`chain_id: 17668`, `tice`, `genesis_hash: 355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454`) is live at height 1 at `https://api-testnet.iceroot.com/api` (indexer: `https://api-testnet.iceroot.com/indexer/api`) ahead of block production on Friday, 11 December 2026 at 18:00 UTC and connectable via custom profile parameters (`Profile::id_devnet` with pinned chain ID and genesis hash); mainnet remains inactive until launch. Solar ownership proofs live strictly in the separate [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) crate; all other crates carry no classical devnet formats.
 
 ---
 
@@ -110,7 +110,7 @@ See [docs/maintaining.md](docs/maintaining.md) for release steps, vectors, and c
 
 ## Documentation, Security & License
 
-- **Documentation:** [SDK guide](https://docs.iceroot.com/developers/sdk/) · [Indexer API](https://docs.iceroot.com/developers/indexer-api/) · [Network status](https://docs.iceroot.com/network/status/) · [Format specs](docs/)
+- **Documentation:** [SDK guide](https://docs.iceroot.com/developers/sdk/) · [Indexer API](https://docs.iceroot.com/developers/indexer-api/) · [Network status](https://docs.iceroot.com/network/status/) · [Format specs](docs/) · [Telegram](https://t.me/monolabs_org)
 - **Security:** Report vulnerabilities privately via [SECURITY.md](https://github.com/iceroot-network/.github/blob/prod/SECURITY.md); do not open public issues. See [docs/security-notes.md](docs/security-notes.md) for in-memory secret handling and its limits.
 - **Contributing:** See [CONTRIBUTING.md](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md). Open pull requests against `dev`.
 - **License:** [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for full Heartwood Core, ARK Core (MIT), and Solar Core attribution.

@@ -1,0 +1,47 @@
+version = 1
+SPDX-PackageName = "IceRoot SDK for Rust"
+SPDX-PackageSupplier = "Mono Labs R&D LLC <legal@mono-labs.org>"
+SPDX-PackageDownloadLocation = "https://github.com/iceroot-network/sdk-rust"
+
+# This file says which licence covers which path. When more than one block matches a path, the
+# block that comes last applies, so the broad rule is first and the narrow ones follow it.
+
+# 1. The default: the SDK, its tools, its vectors and its documents are Apache-2.0. This includes
+# vendor/heartwood/ (the Apache-2.0 crates heartwood-primitives and heartwood-crypto of Heartwood
+# Core, copied by tools/mirror-node.sh, which refuses any other crate) and
+# vendor/heartwood-classical/ (the last classical release of the same crate, Apache-2.0).
+[[annotations]]
+path = ["**", "*"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
+SPDX-License-Identifier = "Apache-2.0"
+
+# 2. Third-party code: the crates of the ML-DSA-65 verifier, committed as published. They keep their
+# own licence and their own copyright. The files are not changed.
+[[annotations]]
+path = [
+  "vendor/cmov-0.5.4/**",
+  "vendor/cpufeatures-0.3.1/**",
+  "vendor/crypto-common-0.2.2/**",
+  "vendor/ctutils-0.4.7/**",
+  "vendor/digest-0.11.3/**",
+  "vendor/hybrid-array-0.4.15/**",
+  "vendor/keccak-0.2.2/**",
+  "vendor/ml-dsa-0.1.1/**",
+  "vendor/module-lattice-0.2.3/**",
+  "vendor/shake-0.1.0/**",
+  "vendor/signature-3.0.0/**",
+  "vendor/sponge-cursor-0.1.0/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "the authors of each crate, as the files in each folder say"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# 3. Brand assets: all rights reserved. There are none in this repository today. Logos, wordmarks,
+# app icons, banners and social images go in one of these folders. The code around them keeps its
+# licence.
+[[annotations]]
+path = ["brand/**", "assets/brand/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
+SPDX-License-Identifier = "LicenseRef-MonoLabs-AllRightsReserved"

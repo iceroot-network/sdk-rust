@@ -100,8 +100,8 @@ legal@mono-labs.org
 
 The names and logos of IceRoot and Heartwood are not licensed.
 
-The credits below are those of Heartwood Core as a whole, copied from its NOTICE at the commit
-recorded in SOURCE. Some of them name files that are not part of this copy.
+The credits below are those of Heartwood Core as a whole, copied from its NOTICE. Some of them
+name files that are not part of this copy.
 
 TXT
     sed -n "/^$credits_from/,\$p" "$src/NOTICE"

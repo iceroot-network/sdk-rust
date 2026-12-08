@@ -126,7 +126,7 @@ security reports are welcome too. Send them as
 [SECURITY.md](https://github.com/iceroot-network/.github/blob/prod/SECURITY.md)
 describes. Do not put exploit details in a public issue.
 
-Everything in this repository is licensed as the [README](README.md) says.
+The licence of every path is in the [License](#license) section below and in [REUSE.toml](REUSE.toml).
 
 ## License
 

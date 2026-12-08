@@ -22,7 +22,7 @@ CC_wasm32_wasip1=clang AR_wasm32_wasip1=llvm-ar \
 tools/test-wasm.sh
 ```
 
-`NOTICE` lists the third-party crates a build links, with their licences, copyright lines and licence texts, and carries Heartwood Core's notice. It is generated from `Cargo.lock`: after changing a dependency, run `node tools/notice.mjs` and commit the result.
+`NOTICE` lists the third-party crates a build links, with their licences, copyright lines and licence texts, and carries the notice of the mirrored Heartwood Core crates. It refuses a first-party crate that is not Apache-2.0. It is generated from `Cargo.lock`: after changing a dependency, run `node tools/notice.mjs` and commit the result.
 
 The Tauri plugin is a workspace of its own and needs the webview's development files on Linux; its checks are in [its README](../crates/tauri-plugin-iceroot/README.md#development). The SDK's TypeScript repository runs its full test suites through the plugin in a Tauri application (`npm run test:tauri-plugin`).
 
@@ -63,7 +63,7 @@ Vector regeneration uses maintainers' tooling. The reference checkout is a built
 
 ## The node mirror
 
-`vendor/heartwood/` holds the crypto, primitives and finality crates of Heartwood Core, and `vendor/<crate>/` the ML-DSA-65 verifier's crates they pin, byte for byte as the node commits them. `tools/mirror-node.sh PATH-TO-CHECKOUT` rewrites them from a clean checkout and records its commit in `vendor/heartwood/SOURCE`; review the diff and commit it. A change to the mirror changes the bytes the SDK signs and parses, so it is made on purpose, with the vectors and the tests rerun. `vendor/heartwood-classical/` is the classical release's byte layer (tag `crypto-v0.1.0`) for the legacy ownership proofs; it is not refreshed. `vendor` is excluded from the workspace, so its crates are not linted here. After the final cut the three path lines in the root `Cargo.toml` become a tag of the public repository.
+`vendor/heartwood/` holds the crypto and primitives crates of Heartwood Core, with each crate's own `LICENSE` and a `NOTICE` for them, and `vendor/<crate>/` the ML-DSA-65 verifier's crates they pin, byte for byte as the node commits them. `tools/mirror-node.sh PATH-TO-CHECKOUT` rewrites them from a clean checkout and records its commit in `vendor/heartwood/SOURCE`; review the diff and commit it. The script copies only crates that Heartwood Core licenses under Apache-2.0, like this SDK, and exits with an error for any other. It does not mirror `heartwood-finality`, which no crate of the SDK uses and which is not Apache-2.0. A change to the mirror changes the bytes the SDK signs and parses, so it is made on purpose, with the vectors and the tests rerun. `vendor/heartwood-classical/` is the classical release's byte layer (tag `crypto-v0.1.0`) for the legacy ownership proofs; it is not refreshed. `vendor` is excluded from the workspace, so its crates are not linted here. After the final cut the two path lines in the root `Cargo.toml` become a tag of the public repository.
 
 ## Two modules named `iceroot-sdk-wasm`
 

@@ -98,7 +98,7 @@ function releaseNotes(tag, version, head) {
 iceroot-sdk = { git = "https://github.com/${repository}", tag = "${tag}" }
 \`\`\`
 
-The node's crypto, primitives and finality crates are mirrored under \`vendor/heartwood/\`, so building fetches nothing from heartwood-core. The TypeScript package built from this release is attached to the release of the same tag in [sdk-typescript](https://github.com/iceroot-network/sdk-typescript/releases).
+The node's Apache-2.0 crypto and primitives crates are mirrored under \`vendor/heartwood/\`, so building fetches nothing from heartwood-core. The TypeScript package built from this release is attached to the release of the same tag in [sdk-typescript](https://github.com/iceroot-network/sdk-typescript/releases).
 
 ## Contents
 

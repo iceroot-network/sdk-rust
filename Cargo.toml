@@ -40,14 +40,14 @@ iceroot-sdk-id = { path = "crates/iceroot-sdk-id" }
 iceroot-sdk-legacy = { path = "crates/iceroot-sdk-legacy" }
 
 # The node's own crates, mirrored into vendor/ by tools/mirror-node.sh (the commit is recorded in
-# vendor/heartwood/SOURCE): ML-DSA-65 keys, Bech32m addresses, the signing message and the finality
-# rules, exactly as the node builds them. Primitives hold the keys, addresses and signatures. No
-# feature is enabled here; tools/check-deps.sh keeps it that way. The node's consensus crates
-# (kernel, state, transactions, p2p) are never dependencies of the SDK. After the final cut these
-# lines change to a tag of the public repository.
+# vendor/heartwood/SOURCE): ML-DSA-65 keys, Bech32m addresses and the signing message, exactly as
+# the node builds them. Primitives hold the keys, addresses and signatures. Both crates are
+# Apache-2.0, like this SDK; the mirror script refuses any other crate. No feature is enabled here;
+# tools/check-deps.sh keeps it that way. The node's other crates (consensus, finality, state,
+# transactions, p2p) are never dependencies of the SDK. After the final cut these lines change to
+# a tag of the public repository.
 heartwood-crypto = { path = "vendor/heartwood/packages/crypto" }
 heartwood-primitives = { path = "vendor/heartwood/packages/primitives" }
-heartwood-finality = { path = "vendor/heartwood/packages/finality" }
 
 # The classical release's byte layer (Solar keys, Base58Check addresses, BIP340 signatures) of the
 # Solar ownership proofs, copied into vendor/heartwood-classical and renamed so that it cannot be

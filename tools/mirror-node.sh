@@ -3,11 +3,17 @@
 #
 #   tools/mirror-node.sh PATH-TO-HEARTWOOD-CORE-CHECKOUT
 #
-# Writes vendor/heartwood/ (the source of the crypto, primitives and finality crates, with the data
-# files their non-test code embeds, and a manifest each, rewritten to stand alone) and vendor/<crate>/
-# (the ML-DSA-65 verifier's crates, byte for byte). The commit the mirror was taken from is written
-# to vendor/heartwood/SOURCE. Nothing is fetched; the checkout is only read. Run it, review the
-# diff, commit. A change to the mirror is a change to the bytes the SDK signs and parses.
+# Writes vendor/heartwood/ (the source of the crypto and primitives crates, with the data files
+# their non-test code embeds, each crate's own LICENSE, a NOTICE for them, and a manifest each,
+# rewritten to stand alone) and vendor/<crate>/ (the ML-DSA-65 verifier's crates, byte for byte). The
+# commit the mirror was taken from is written to vendor/heartwood/SOURCE. Nothing is fetched; the
+# checkout is only read. Run it, review the diff, commit. A change to the mirror is a change to the
+# bytes the SDK signs and parses.
+#
+# This SDK is Apache-2.0, so it mirrors only crates that Heartwood Core licenses under Apache-2.0.
+# The script reads the `license` field of each crate in the checkout and stops, before it changes
+# anything, if a crate is not Apache-2.0 or has no LICENSE file of its own. heartwood-finality is not
+# mirrored: no crate of the SDK uses it.
 set -euo pipefail
 
 src=${1:?usage: tools/mirror-node.sh PATH-TO-HEARTWOOD-CORE-CHECKOUT}
@@ -21,6 +27,41 @@ if [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ]; then
     exit 1
 fi
 
+# The licence of a crate of the checkout, as its manifest states it. `license.workspace = true` is
+# read from the workspace manifest.
+crate_license() {
+    local manifest="$src/packages/$1/Cargo.toml" value
+    value=$(sed -n 's/^license[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)
+    if [ -z "$value" ] && grep -Eq '^license\.workspace[[:space:]]*=[[:space:]]*true' "$manifest"; then
+        value=$(awk '/^\[workspace\.package\]/ { in_section = 1; next } /^\[/ { in_section = 0 }
+            in_section && /^license[[:space:]]*=/ { gsub(/^[^"]*"|".*$/, ""); print; exit }' "$src/Cargo.toml")
+    fi
+    printf '%s' "$value"
+}
+
+# The crates this script mirrors. Each must be Apache-2.0 in the checkout and carry its own LICENSE.
+crates="crypto primitives"
+for c in $crates; do
+    manifest="$src/packages/$c/Cargo.toml"
+    [ -f "$manifest" ] || { echo "refusing to mirror: $manifest does not exist" >&2; exit 1; }
+    licence=$(crate_license "$c")
+    if [ "$licence" != "Apache-2.0" ]; then
+        echo "refusing to mirror heartwood-$c: its license is '${licence:-none}', not Apache-2.0" >&2
+        exit 1
+    fi
+    if ! grep -q 'Apache License' "$src/packages/$c/LICENSE" 2>/dev/null; then
+        echo "refusing to mirror heartwood-$c: packages/$c/LICENSE is missing or is not the Apache License" >&2
+        exit 1
+    fi
+done
+# The credits of Heartwood Core's NOTICE start at this line. The text above it describes the node's
+# own licence, which is not the licence of the mirrored crates.
+credits_from="Heartwood Core is a new implementation in Rust."
+grep -q "^$credits_from" "$src/NOTICE" || {
+    echo "refusing to mirror: NOTICE of the checkout has no line starting '$credits_from'" >&2
+    exit 1
+}
+
 # Only what this script writes is replaced; vendor/heartwood-classical is not the node's and stays.
 mkdir -p "$dst"
 find "$dst" -mindepth 1 -maxdepth 1 ! -name heartwood-classical -exec rm -rf {} +
@@ -33,15 +74,38 @@ done
 cp "$src/vendor/CRATES.txt" "$src/vendor/LOCKED.txt" "$src/vendor/MANIFEST.sha256" "$dst/"
 
 # The node's own crates: source and embedded data only (no tests, benches or test vectors).
-for c in crypto primitives finality; do
+for c in $crates; do
     mkdir -p "$dst/heartwood/packages/$c"
     cp -R "$src/packages/$c/src" "$dst/heartwood/packages/$c/src"
+    cp "$src/packages/$c/LICENSE" "$dst/heartwood/packages/$c/LICENSE"
 done
 mkdir -p "$dst/heartwood/packages/primitives/vectors"
 cp "$src/packages/primitives/vectors/mldsa-selftest.bin" "$dst/heartwood/packages/primitives/vectors/"
 cp "$src/docs/spec/banned-words-v1.txt" "$dst/heartwood/docs/spec/"
-cp "$src/LICENSE" "$dst/heartwood/LICENSE"
-cp "$src/NOTICE" "$dst/heartwood/NOTICE"
+# The licence of the mirrored crates (Apache-2.0), not the root LICENSE of the node.
+cp "$src/packages/crypto/LICENSE" "$dst/heartwood/LICENSE"
+{
+    cat <<TXT
+Heartwood Core, standalone cryptographic crates
+Copyright (C) 2026 Mono Labs R&D LLC
+
+The crates heartwood-primitives and heartwood-crypto in this folder are copied from Heartwood
+Core. They are licensed under the Apache License, Version 2.0 (see LICENSE). The other parts of
+Heartwood Core, such as the node, have other licences and are not copied here.
+
+Mono Labs R&D LLC
+28 Geary St STE 650, Suite 568
+San Francisco, CA 94108
+legal@mono-labs.org
+
+The names and logos of IceRoot and Heartwood are not licensed.
+
+The credits below are those of Heartwood Core as a whole, copied from its NOTICE at the commit
+recorded in SOURCE. Some of them name files that are not part of this copy.
+
+TXT
+    sed -n "/^$credits_from/,\$p" "$src/NOTICE"
+} > "$dst/heartwood/NOTICE"
 
 common='version = "0.1.0"
 edition = "2024"
@@ -118,22 +182,8 @@ thiserror = "2"
 zeroize = "=1.9.0"
 TOML
 
-cat > "$dst/heartwood/packages/finality/Cargo.toml" <<TOML
-# Generated by tools/mirror-node.sh from packages/finality/Cargo.toml of the commit in
-# ../../SOURCE. Do not edit by hand.
-[package]
-name = "heartwood-finality"
-description = "The finality rules of Heartwood Core without I/O"
-$common
-
-[dependencies]
-heartwood-crypto = { path = "../crypto" }
-heartwood-primitives = { path = "../primitives" }
-thiserror = "2"
-TOML
-
 cat > "$dst/heartwood/SOURCE" <<TXT
-Mirror of the crypto, primitives and finality crates of Heartwood Core.
+Mirror of the crypto and primitives crates of Heartwood Core (Apache-2.0).
 commit: $commit
 branch: $(git -C "$src" rev-parse --abbrev-ref HEAD)
 The manifests are rewritten to stand alone; the sources are copied unchanged.

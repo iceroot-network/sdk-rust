@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 67] = [
+pub const EXPORTS: [&str; 70] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -82,6 +82,9 @@ pub const EXPORTS: [&str; 67] = [
     "draftOffer",
     "signOffer",
     "offerRead",
+    "checkTimeLockMinimum",
+    "checkHtlcExpiry",
+    "checkOfferExpiry",
     "htlcSecretNew",
     "htlcHashLock",
     "signNameAuthorization",
@@ -107,12 +110,13 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
 /// the burn, the vote, the name registration, the name claim and the name authorization; version 3
 /// the operations of the asset group (assets, authority, exit, time locks, hash locks, swaps and
 /// their offers); version 4 the key operations (a second key, a key rotation, a multisig
-/// registration). No version has a validator operation: the browser wallet does not register,
+/// registration); version 5 the pre-submit checks (`checkTimeLockMinimum`, `checkHtlcExpiry`,
+/// `checkOfferExpiry`). No version has a validator operation: the browser wallet does not register,
 /// update, resign or revoke a validator, nor declare its reward sharing; those are for the SDKs
 /// and the desktop wallet.
 #[wasm_bindgen(js_name = walletAbi)]
 pub fn wallet_abi() -> u32 {
-    4
+    5
 }
 
 /// A new 24-word phrase held in the module: its handle.
@@ -865,6 +869,47 @@ pub fn sign_offer(draft: u32, digest: &str, carry_key: bool) -> Result<String, J
 #[wasm_bindgen(js_name = offerRead)]
 pub fn offer_read(link: u32, offer_file: &str) -> Result<String, JsValue> {
     Ok(ops::offer_read(link, offer_file)?)
+}
+
+/// Whether every entry of a time-locked transfer is at least the network's minimum for an asset of
+/// `decimals` decimals; an error (`BuildRefused`) when not. Builds nothing.
+#[wasm_bindgen(js_name = checkTimeLockMinimum)]
+pub fn check_time_lock_minimum(
+    link: u32,
+    fees: u32,
+    key: u32,
+    decimals: u8,
+    entries: &str,
+) -> Result<(), JsValue> {
+    Ok(ops::check_time_lock_minimum(
+        link, fees, key, decimals, entries,
+    )?)
+}
+
+/// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height` (a
+/// decimal string); an error (`BuildRefused`) when it is too soon. Builds nothing.
+#[wasm_bindgen(js_name = checkHtlcExpiry)]
+pub fn check_htlc_expiry(
+    link: u32,
+    fees: u32,
+    key: u32,
+    next_height: &str,
+    expiry_height: u32,
+) -> Result<(), JsValue> {
+    Ok(ops::check_htlc_expiry(
+        link,
+        fees,
+        key,
+        next_height,
+        expiry_height,
+    )?)
+}
+
+/// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
+/// string); an error (`BuildRefused`) when it has expired.
+#[wasm_bindgen(js_name = checkOfferExpiry)]
+pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<(), JsValue> {
+    Ok(ops::check_offer_expiry(next_height, expiry_height)?)
 }
 
 /// A new random secret for a hash lock: 64 hexadecimal digits.

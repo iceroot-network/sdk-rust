@@ -645,6 +645,37 @@ fn the_asset_group_is_previewed_confirmed_by_digest_and_signed_and_never_before_
 }
 
 #[test]
+fn what_the_node_would_refuse_at_submit_is_asked_before_anything_is_built() {
+    let (released, fees) = released_link(&profile());
+    let (_, _, key, _) = linked(&profile());
+    // The fixture milestone: a hash lock must expire 10 blocks after the next block.
+    ops::check_htlc_expiry(released, fees, key, "100", 110).unwrap();
+    let refused = ops::check_htlc_expiry(released, fees, key, "100", 109).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    // An asset with 6 decimals: the least entry is 1 whole unit, 1,000,000 base units.
+    let entry = |amount: &str| {
+        json!([{ "address": ADDRESSES[1], "amount": amount, "unlockSlot": 1000 }]).to_string()
+    };
+    ops::check_time_lock_minimum(released, fees, key, 6, &entry("1000000")).unwrap();
+    let refused =
+        ops::check_time_lock_minimum(released, fees, key, 6, &entry("999999")).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    // An offer is open while the next block is below its expiry.
+    ops::check_offer_expiry("100", 101).unwrap();
+    assert_eq!(
+        code(&ops::check_offer_expiry("100", 100).unwrap_err()),
+        "BuildRefused"
+    );
+    assert_eq!(
+        code(&ops::check_offer_expiry("soon", 100).unwrap_err()),
+        "InvalidArgument"
+    );
+    // The link of the fixture configuration states no hash-lock parameter: nothing is checked.
+    let (link, plain_fees, _, _) = linked(&profile());
+    ops::check_htlc_expiry(link, plain_fees, key, "100", 100).unwrap();
+}
+
+#[test]
 fn a_second_key_a_rotation_and_a_multisig_are_previewed_with_their_keys_and_signed() {
     let (link, fees, key, _) = linked(&profile());
     let listed = parse(

@@ -968,6 +968,63 @@ pub fn draft_multisig_register(
     )
 }
 
+/// A builder of the held key's account under the milestone of the link's checked configuration,
+/// for the checks a wallet makes before it builds anything: they read the network's rules, not
+/// the key.
+fn check_with(
+    link: u32,
+    fees: u32,
+    key: u32,
+    check: impl FnOnce(&Builder) -> Result<()>,
+) -> Result<()> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let (chain, _, _) = pinned_chain(held)?;
+        let facts = held.session.milestone_facts()?;
+        let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
+        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let builder =
+            Builder::new(&chain, schedule, &signer.address, "2", "")?.with_milestone(facts)?;
+        check(&builder)
+    })
+}
+
+/// Whether every entry of `entries` (JSON, as for `draft_time_lock_transfer`) is at least the
+/// network's minimum for an asset of `decimals` decimals (`BuildRefused` with the problem
+/// `TimeLockEntryBelowMinimum` when not). Nothing is built or held.
+pub fn check_time_lock_minimum(
+    link: u32,
+    fees: u32,
+    key: u32,
+    decimals: u8,
+    entries: &str,
+) -> Result<()> {
+    check_with(link, fees, key, |builder| {
+        builder.check_time_lock_minimum(decimals, entries)
+    })
+}
+
+/// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height` (a
+/// decimal string; `BuildRefused` with the problem `HtlcExpiryTooSoon` when not). Nothing is built
+/// or held.
+pub fn check_htlc_expiry(
+    link: u32,
+    fees: u32,
+    key: u32,
+    next_height: &str,
+    expiry_height: u32,
+) -> Result<()> {
+    check_with(link, fees, key, |builder| {
+        builder.check_htlc_expiry(next_height, expiry_height)
+    })
+}
+
+/// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
+/// string; `BuildRefused` with the problem `OfferExpired` when not).
+pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<()> {
+    Builder::check_offer_expiry(next_height, expiry_height)
+}
+
 /// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON `[{
 /// address, amount }]` with amounts in base units as decimal strings. See `draft_with`.
 pub fn draft_transfer(

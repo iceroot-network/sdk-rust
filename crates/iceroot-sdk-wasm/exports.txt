@@ -57,6 +57,9 @@ draftMultisigRegister
 draftOffer
 signOffer
 offerRead
+checkTimeLockMinimum
+checkHtlcExpiry
+checkOfferExpiry
 htlcSecretNew
 htlcHashLock
 signNameAuthorization

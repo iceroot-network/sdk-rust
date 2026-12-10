@@ -466,9 +466,10 @@ impl Builder {
 }
 
 /// The fields of an operation a person reads before signing: a transfer (`{ outputs: [{ address,
-/// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`),
-/// a name claim (`{ name, holder, holderNonce, expiry }`) and a share declaration; `null` for the
-/// others. Shared by [`Draft::preview`] and
+/// amount }] }`), a burn (`{ amount }`, with `asset` for a native asset), a vote (`{ entries }`),
+/// a name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`), a
+/// share declaration, the asset group's operations and the key operations (see
+/// `asset_operation_json`); `null` for the others. Shared by [`Draft::preview`] and
 /// [`Signed::summary`], so both write the same operation from the same code.
 pub(super) fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
@@ -495,7 +496,16 @@ pub(super) fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
             );
             Value::Object(body)
         }
-        Operation::Burn(burn) => json!({ "amount": burn.amount.to_string() }),
+        Operation::Burn(burn) => {
+            let mut body = Map::new();
+            // A burn of ROOT reads as it always has; any other asset is named, as in a transfer,
+            // so that a holder never takes the burn of a native asset for the burn of ROOT.
+            if burn.asset_id != [0; 32] {
+                body.insert("asset".into(), json!(hex_encode(&burn.asset_id)));
+            }
+            body.insert("amount".into(), json!(burn.amount.to_string()));
+            Value::Object(body)
+        }
         Operation::Vote(vote) => json!({
             "entries": vote.entries.iter().map(|entry| json!({
                 "validator": entry.name,
@@ -793,9 +803,12 @@ impl Signed {
     /// What the transaction is, in JSON: `{ id, kind, sender, nonce, fee, memo, length,
     /// signatureCount, members, carriedKey, operation }`, the sender as address text with the
     /// prefix `hrp` (`tice` or `ice`). `operation` holds the fields of a transfer
-    /// (`{ outputs: [{ address, amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a
-    /// name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`) and
-    /// a share declaration; it is `null` for the others.
+    /// (`{ outputs: [{ address, amount }] }`), a burn (`{ amount }`, with `asset` for a native
+    /// asset), a vote (`{ entries }`), a name registration (`{ name }`), a name claim (`{ name,
+    /// holder, holderNonce, expiry }`), a share declaration, the asset group's operations, a
+    /// second key (`{ keyId }`), a key rotation (`{ target, newKeyId }`), a multisig registration
+    /// (`{ threshold, memberCount, members }`, the members' key ids) and a validator's
+    /// registration or key update; it is `null` for the others.
     pub fn summary(&self, hrp: &str) -> Result<String> {
         let hrp = super::parse_hrp(hrp)?;
         let transaction = self.inner.inner();

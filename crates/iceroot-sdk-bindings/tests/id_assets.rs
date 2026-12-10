@@ -13,6 +13,7 @@ use iceroot_sdk::Profile;
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::id::build::{Builder, Draft, Signed};
 use iceroot_sdk_bindings::id::chain::{FeeScheduleHandle, IdChainHandle};
+use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::id::offer::{Offer, SignedOffer, hash_lock, new_secret};
 use iceroot_sdk_bindings::profile;
@@ -538,4 +539,117 @@ fn the_surcharges_of_the_asset_release_come_from_the_nodes_answers() {
     )
     .unwrap();
     assert_eq!(before.floor("asset-create", 400, 1).unwrap(), size_only);
+}
+
+/// The id of `key`, as the previews of the key operations write it.
+fn key_id(key: &IdKey) -> String {
+    json_of(&key.identity().unwrap())["keyId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn the_preview_and_the_summary_of_a_burn_name_the_asset() {
+    let alice = key("burn preview");
+    let asset = "cd".repeat(32);
+    let native = builder(&alice, "3").burn_asset(&asset, "5").unwrap();
+    let read = round_trip(&native, &alice);
+    assert_eq!(read["operation"]["asset"], asset.as_str());
+    assert_eq!(read["operation"]["amount"], "5");
+    // A holder confirming the preview reads the same words before signing.
+    let preview = json_of(&native.preview_for("tice", Some(&alice)).unwrap());
+    assert_eq!(preview["operation"]["asset"], asset.as_str());
+    // The burn of ROOT reads as it always has: no asset member.
+    let root = round_trip(&builder(&alice, "3").burn("5").unwrap(), &alice);
+    assert_eq!(root["operation"], json!({ "amount": "5" }));
+    let zero = builder(&alice, "3")
+        .burn_asset(&"0".repeat(64), "5")
+        .unwrap();
+    assert_eq!(round_trip(&zero, &alice)["operation"], root["operation"]);
+}
+
+#[test]
+fn the_key_operations_read_back_with_their_keys() {
+    let account = key("keyops account");
+    let (extra, fresh) = (key("keyops extra"), key("keyops fresh"));
+
+    // A second key: the id of the key that will be registered.
+    let plain = builder(&account, "1");
+    let second = plain
+        .second_key_register(&plain.prove("second", &extra).unwrap())
+        .unwrap();
+    let read = round_trip(&second, &account);
+    assert_eq!(read["kind"], "second-key-register");
+    assert_eq!(read["operation"], json!({ "keyId": key_id(&extra) }));
+
+    // A rotation: the target and the id of the new key; the proof is not part of the words.
+    let both = builder_with(&account, "2", r#"{"signers":[0,1]}"#, all_on());
+    for (target, new_key) in [("account", &fresh), ("second", &extra)] {
+        let rotation = both
+            .key_rotate(target, &both.prove(target, new_key).unwrap())
+            .unwrap();
+        let preview = json_of(&rotation.preview_for("tice", Some(&account)).unwrap());
+        let signed = rotation.sign(&[(0, &account), (1, &extra)]).unwrap();
+        let decoded = Signed::decode_under(&signed.bytes(), &all_on()).unwrap();
+        let summary = json_of(&decoded.summary("tice").unwrap());
+        let words = json!({ "target": target, "newKeyId": key_id(new_key) });
+        assert_eq!(summary["kind"], "key-rotate");
+        assert_eq!(summary["operation"], words);
+        assert_eq!(preview["operation"], words);
+    }
+
+    // A multisig registration: the threshold and the member key ids in the member numbering.
+    let (one, two, three) = (key("keyops one"), key("keyops two"), key("keyops three"));
+    let members = json!([
+        hex_encode(&one.public_key().unwrap()),
+        hex_encode(&two.public_key().unwrap()),
+        hex_encode(&three.public_key().unwrap()),
+    ])
+    .to_string();
+    let registration = builder(&account, "3")
+        .multisig_register(2, &members)
+        .unwrap();
+    let read = round_trip(&registration, &account);
+    assert_eq!(read["kind"], "multisig-register");
+    assert_eq!(
+        read["operation"],
+        json!({
+            "threshold": 2,
+            "memberCount": 3,
+            "members": [key_id(&one), key_id(&two), key_id(&three)],
+        })
+    );
+}
+
+#[test]
+fn a_validators_registration_and_key_update_read_back_with_their_keys() {
+    let validator = key("keyops validator");
+    let (consensus, node) = (key("keyops consensus"), key("keyops node"));
+    let plain = builder(&validator, "4");
+    let registration = plain
+        .validator_register(
+            Some("alpha"),
+            &plain.prove("consensus", &consensus).unwrap(),
+            &plain.prove("node", &node).unwrap(),
+        )
+        .unwrap();
+    let read = round_trip(&registration, &validator);
+    assert_eq!(read["kind"], "validator-register");
+    assert_eq!(
+        read["operation"],
+        json!({
+            "name": "alpha",
+            "consensusKeyId": key_id(&consensus),
+            "nodeKeyId": key_id(&node),
+        })
+    );
+    let update = plain
+        .validator_update("node", &plain.prove("node", &consensus).unwrap())
+        .unwrap();
+    let read = round_trip(&update, &validator);
+    assert_eq!(
+        read["operation"],
+        json!({ "slot": "node", "keyId": key_id(&consensus) })
+    );
 }

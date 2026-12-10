@@ -27,7 +27,7 @@
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;
-use iceroot_sdk_id::wire::{EscrowId, Operation, ResignKind};
+use iceroot_sdk_id::wire::{EscrowId, KeyRole, Operation, ProvenKey, ResignKind, RotateTarget};
 use iceroot_sdk_id::{AssetMetadata, IdAddress, NewAsset, TimeLockOutput};
 use serde_json::{Map, Value, json};
 
@@ -321,8 +321,9 @@ impl Draft {
     }
 }
 
-/// The words of a preview or a summary for the operations of the asset group and for a validator
-/// resignation; `null` for an operation that is not one of them.
+/// The words of a preview or a summary for the operations of the asset group, for the key
+/// operations (a second key, a rotation, a multisig registration), for a validator's registration,
+/// key update and resignation; `null` for an operation that is not one of them.
 pub(super) fn asset_operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
     let asset = |id: &[u8; 32]| hex_encode(id);
@@ -435,6 +436,42 @@ pub(super) fn asset_operation_json(operation: &Operation, hrp: Hrp) -> Value {
                 "carriedMakerKey": swap.carried_key().is_some(),
             })
         }
+        Operation::SecondKeyRegister(second) => json!({
+            "keyId": key_id_text(&second.key),
+        }),
+        Operation::KeyRotate(rotation) => json!({
+            "target": match rotation.target {
+                RotateTarget::Account => "account",
+                RotateTarget::Second => "second",
+            },
+            "newKeyId": key_id_text(&rotation.key),
+        }),
+        Operation::MultisigRegister(registration) => json!({
+            "threshold": registration.threshold,
+            "memberCount": registration.members.len(),
+            "members": registration
+                .members
+                .iter()
+                .map(|member| hex_encode(&member.key_id().0))
+                .collect::<Vec<_>>(),
+        }),
+        Operation::ValidatorRegister(registration) => json!({
+            "name": registration.name,
+            "consensusKeyId": key_id_text(&registration.consensus),
+            "nodeKeyId": key_id_text(&registration.node),
+        }),
+        Operation::ValidatorUpdate(update) => json!({
+            "slot": match update.role {
+                KeyRole::Node => "node",
+                _ => "consensus",
+            },
+            "keyId": key_id_text(&update.key),
+        }),
         _ => Value::Null,
     }
+}
+
+/// The id of the key a proven key carries, as the hexadecimal text a key's own listing shows.
+fn key_id_text(proven: &ProvenKey) -> String {
+    hex_encode(&proven.key.key_id().0)
 }

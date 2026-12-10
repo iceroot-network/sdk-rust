@@ -214,6 +214,19 @@ pub fn check_htlc_expiry(
     Ok(())
 }
 
+/// Whether a swap's offer is still open when the next block is at `next_height`: the node takes
+/// a swap only while the block height is below the offer's `expiry_height` (`offer_expired`,
+/// `docs/spec/assets.md` section 11).
+pub fn check_offer_expiry(next_height: u64, expiry_height: u32) -> Result<(), BuildProblem> {
+    if next_height >= u64::from(expiry_height) {
+        return Err(BuildProblem::OfferExpired {
+            expiry: expiry_height,
+            height: next_height,
+        });
+    }
+    Ok(())
+}
+
 /// The fee floor for the next block, from `/network/fees`: the base rate, the allowance per
 /// ML-DSA-65 signature and the surcharge of each operation the answer names (an operation it
 /// does not name is an error), with the same [`FeeSchedule`] the builders use.

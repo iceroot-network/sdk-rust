@@ -653,3 +653,39 @@ fn a_validators_registration_and_key_update_read_back_with_their_keys() {
         json!({ "slot": "node", "keyId": key_id(&consensus) })
     );
 }
+
+#[test]
+fn the_expiry_and_minimum_checks_are_made_before_anything_is_built() {
+    let alice = key("checks");
+    let facts = MilestoneFacts {
+        htlc_min_lock_blocks: Some(10),
+        ..all_on()
+    };
+    let with_facts = builder_with(&alice, "2", "", facts);
+    with_facts.check_htlc_expiry("100", 110).unwrap();
+    let refused = with_facts.check_htlc_expiry("100", 109).unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    assert_eq!(
+        with_facts
+            .check_htlc_expiry("later", 109)
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+    // Without the milestone's facts nothing is checked, as for the time-lock minimum.
+    let bare = Builder::new(
+        &chain(),
+        &FeeScheduleHandle::first_milestone_with_asset_release().unwrap(),
+        &address(&alice),
+        "2",
+        "",
+    )
+    .unwrap();
+    bare.check_htlc_expiry("100", 100).unwrap();
+    // An offer is open while the next block is below its expiry.
+    Builder::check_offer_expiry("100", 101).unwrap();
+    assert_eq!(
+        Builder::check_offer_expiry("100", 100).unwrap_err().code(),
+        "BuildRefused"
+    );
+}

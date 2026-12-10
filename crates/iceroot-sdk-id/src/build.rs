@@ -91,6 +91,8 @@ pub struct IdBuilder {
     /// `timeLocks.minEntryWholeUnits` of the milestone, when it is known
     /// ([`IdBuilder::with_milestone`]).
     time_lock_min_whole_units: Option<u64>,
+    /// `htlc.minLockBlocks` of the milestone, when it is known ([`IdBuilder::with_milestone`]).
+    htlc_min_lock_blocks: Option<u32>,
 }
 
 impl IdBuilder {
@@ -121,6 +123,7 @@ impl IdBuilder {
             fee: Fee::Floor,
             signers: vec![0],
             time_lock_min_whole_units: None,
+            htlc_min_lock_blocks: None,
         })
     }
 
@@ -149,6 +152,7 @@ impl IdBuilder {
             fee: Fee::Floor,
             signers: vec![0],
             time_lock_min_whole_units: None,
+            htlc_min_lock_blocks: None,
         })
     }
 
@@ -195,8 +199,9 @@ impl IdBuilder {
     /// [`crate::relay::milestone_facts`]): the name lists of its `names.listVersion`, when it
     /// sets one; the four switches of the asset release (a time-locked transfer, a hash lock or a
     /// swap is built only where its switch is on, as Heartwood Core's decoder reads it); the
-    /// time-lock bounds; and `timeLocks.minEntryWholeUnits`, which
-    /// [`IdBuilder::check_time_lock_minimum`] reads. A version of the name lists this release
+    /// time-lock bounds; `timeLocks.minEntryWholeUnits`, which
+    /// [`IdBuilder::check_time_lock_minimum`] reads; and `htlc.minLockBlocks`, which
+    /// [`IdBuilder::check_htlc_expiry`] reads. A version of the name lists this release
     /// does not know is refused.
     pub fn with_milestone(mut self, facts: &MilestoneFacts) -> Result<IdBuilder, Error> {
         if let Some(version) = facts.name_list_version {
@@ -208,6 +213,7 @@ impl IdBuilder {
         self.rules.seedbed.assets |= assets;
         self.rules.time_locks = facts.time_locks;
         self.time_lock_min_whole_units = facts.time_lock_min_entry_whole_units;
+        self.htlc_min_lock_blocks = facts.htlc_min_lock_blocks;
         Ok(self)
     }
 

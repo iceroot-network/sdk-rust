@@ -202,6 +202,15 @@ pub enum BuildProblem {
         /// The earliest expiry the next block accepts.
         earliest: u64,
     },
+    /// A swap's offer has expired: the node refuses it (`offer_expired`) from the height at which
+    /// the offer expires.
+    #[error("the offer expires at height {expiry}; the next block is {height}")]
+    OfferExpired {
+        /// The offer's expiry height.
+        expiry: u32,
+        /// The height of the next block.
+        height: u64,
+    },
     /// A time-locked entry is below the network's minimum for the asset.
     #[error("a time-locked entry of {amount} is below the minimum of {minimum} base units")]
     TimeLockEntryBelowMinimum {

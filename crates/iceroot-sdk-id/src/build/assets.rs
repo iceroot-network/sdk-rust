@@ -252,6 +252,22 @@ impl IdBuilder {
         Ok(())
     }
 
+    /// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height`:
+    /// the node refuses an expiry fewer than `htlc.minLockBlocks` blocks away
+    /// (`htlc_expiry_too_soon`). The builder does not know the chain's height, so a wallet reads
+    /// it and calls this before it builds. Without the milestone's facts
+    /// ([`IdBuilder::with_milestone`]) nothing is checked.
+    pub fn check_htlc_expiry(&self, next_height: u64, expiry_height: u32) -> Result<(), Error> {
+        let Some(min_lock_blocks) = self.htlc_min_lock_blocks else {
+            return Ok(());
+        };
+        Ok(crate::relay::check_htlc_expiry(
+            next_height,
+            expiry_height,
+            min_lock_blocks,
+        )?)
+    }
+
     /// `TIME_LOCK_CLAIM`: the sender claims the entries `ids` of `asset`, 1 to 256 distinct lock
     /// ids, each unlocked and each payable to the sender. The ids are those of
     /// [`IdDraft::escrow_ids`] of the transfer that made them, or of the node's list of the

@@ -512,6 +512,38 @@ fn a_hash_lock_expiry_too_soon_is_refused() {
 }
 
 #[test]
+fn an_expired_offer_is_refused() {
+    use iceroot_sdk_id::relay::check_offer_expiry;
+    // The node takes a swap only while the block height is below the offer's expiry.
+    check_offer_expiry(99, 100).unwrap();
+    assert!(matches!(
+        check_offer_expiry(100, 100).unwrap_err(),
+        BuildProblem::OfferExpired {
+            expiry: 100,
+            height: 100
+        }
+    ));
+    assert!(check_offer_expiry(101, 100).is_err());
+}
+
+#[test]
+fn the_builder_checks_a_hash_lock_expiry_by_the_milestones_minimum() {
+    let mut facts = facts_all();
+    // No minimum known: nothing is checked.
+    builder_with(&facts, 6).check_htlc_expiry(100, 0).unwrap();
+    facts.htlc_min_lock_blocks = Some(50);
+    let builder = builder_with(&facts, 6);
+    builder.check_htlc_expiry(100, 150).unwrap();
+    assert!(matches!(
+        builder.check_htlc_expiry(100, 149).unwrap_err(),
+        Error::Problem(BuildProblem::HtlcExpiryTooSoon {
+            expiry: 149,
+            earliest: 150
+        })
+    ));
+}
+
+#[test]
 fn created_assets_and_lock_ids_follow_from_the_draft() {
     let facts = facts_all();
     let me = key_of("vec/a").address();

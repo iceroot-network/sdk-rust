@@ -228,6 +228,24 @@ impl Builder {
         Ok(self.inner.check_time_lock_minimum(decimals, &entries)?)
     }
 
+    /// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height`
+    /// (a decimal string, from the node): the node refuses an expiry fewer than
+    /// `htlc.minLockBlocks` blocks away (`htlc_expiry_too_soon`). Nothing is checked where the
+    /// milestone's facts were not given ([`Builder::with_milestone`]). Call this before building.
+    pub fn check_htlc_expiry(&self, next_height: &str, expiry_height: u32) -> Result<()> {
+        Ok(self
+            .inner
+            .check_htlc_expiry(height_of(next_height)?, expiry_height)?)
+    }
+
+    /// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
+    /// string): the node takes a swap only below the offer's `expiryHeight` (`offer_expired`).
+    /// Call this with the expiry of [`Offer`'s file](super::offer::Offer) before building the swap.
+    pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<()> {
+        iceroot_sdk_id::relay::check_offer_expiry(height_of(next_height)?, expiry_height)
+            .map_err(|problem| BindingError::from(iceroot_sdk_id::Error::from(problem)))
+    }
+
     /// `TIME_LOCK_CLAIM`: `ids` is `[lock id]`, 1 to 256 distinct ids of `asset` that are unlocked.
     pub fn time_lock_claim(&self, asset: &str, ids: &str) -> Result<Draft> {
         let ids = lock_ids(ids)?;
@@ -474,4 +492,10 @@ pub(super) fn asset_operation_json(operation: &Operation, hrp: Hrp) -> Value {
 /// The id of the key a proven key carries, as the hexadecimal text a key's own listing shows.
 fn key_id_text(proven: &ProvenKey) -> String {
     hex_encode(&proven.key.key_id().0)
+}
+
+/// A block height given as a decimal string.
+fn height_of(text: &str) -> Result<u64> {
+    text.parse::<u64>()
+        .map_err(|_| BindingError::argument("a height is a decimal string"))
 }

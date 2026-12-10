@@ -924,6 +924,46 @@ fn what_the_node_would_refuse_at_submit_is_asked_before_anything_is_built() {
     ))
     .unwrap_err();
     assert_eq!(refused.code(), "BuildRefused");
+    // A burn of ROOT is at least `burn.minimumAmount` of the relay's configuration (0.02 ROOT); a
+    // burn of another asset has no minimum; the draft refuses a burn below it by itself.
+    let root = "00".repeat(32);
+    run(id::check_burn_minimum(
+        &state,
+        &page,
+        link,
+        key,
+        &root,
+        "20000000000000000",
+    ))
+    .unwrap();
+    let refused = run(id::check_burn_minimum(
+        &state,
+        &page,
+        link,
+        key,
+        &root,
+        "19999999999999999",
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    assert_eq!(refused.details()["problem"], "burn-below-minimum");
+    assert_eq!(refused.details()["minimum"], "20000000000000000");
+    // The other checks name their problems too, not "other".
+    let soon = run(id::check_htlc_expiry(&state, &page, link, key, 947)).unwrap_err();
+    assert_eq!(soon.details()["problem"], "htlc-expiry-too-soon");
+    let late = run(id::check_offer_expiry(&state, &page, link, key, 938)).unwrap_err();
+    assert_eq!(late.details()["problem"], "offer-expired");
+    run(id::check_burn_minimum(
+        &state,
+        &page,
+        link,
+        key,
+        &"ab".repeat(32),
+        "1",
+    ))
+    .unwrap();
+    let draft = run(id::draft_burn(&state, &page, link, key, "1", None)).unwrap_err();
+    assert_eq!(draft.code(), "BuildRefused");
     // Nothing was held by any of it.
     assert_eq!(
         run(id::check_htlc_expiry(&state, &page, link, 9_999, 948))

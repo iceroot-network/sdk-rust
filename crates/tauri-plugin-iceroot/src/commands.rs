@@ -810,6 +810,23 @@ pub(crate) async fn id_check_offer_expiry<R: Runtime>(
     id::check_offer_expiry(&state, &page, link, key, expiry_height).await
 }
 
+/// Whether a burn of `amount` (base units, a decimal string) of `asset` (64 hexadecimal digits; ROOT
+/// is 64 zeros) meets the network's minimum, which only a burn of ROOT has (`burn.minimumAmount`,
+/// read from the relay's configuration); `BuildRefused` (problem `burn-below-minimum`) when not.
+/// Builds nothing.
+#[command]
+pub(crate) async fn id_check_burn_minimum<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    amount: String,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_burn_minimum(&state, &page, link, key, &asset, &amount).await
+}
+
 /// A new random secret for a hash lock: 64 hexadecimal digits.
 #[command]
 pub(crate) async fn id_htlc_secret_new() -> Result<String> {

@@ -440,6 +440,21 @@ pub(crate) async fn check_offer_expiry(
     )?)
 }
 
+/// Whether a burn of `amount` of `asset` meets the network's minimum (`burn.minimumAmount`, read
+/// from the relay's configuration; only a burn of ROOT has one). See [`check_time_lock_minimum`].
+pub(crate) async fn check_burn_minimum(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    amount: &str,
+) -> Result<()> {
+    let (link, sender) = link_for(state, page, link_number, key)?;
+    let builder = check_builder(&link, &sender).await?;
+    Ok(builder.check_burn_minimum(asset, amount)?)
+}
+
 /// A builder under the milestone the link's relay states, for a check that builds nothing.
 async fn check_builder(link: &Link, sender: &str) -> Result<Builder> {
     let fees = link.next_block_fees().await?;
@@ -1028,8 +1043,9 @@ pub(crate) fn htlc_hash_lock(secret: &str) -> Result<String> {
     Ok(offer::hash_lock(secret)?)
 }
 
-/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
-/// [`draft_with`].
+/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. A burn below
+/// the network's minimum (`burn.minimumAmount`, from the relay's configuration) builds nothing:
+/// `BuildRefused`, problem `burn-below-minimum`. See [`draft_with`].
 pub(crate) async fn draft_burn(
     state: &Iceroot,
     page: &Page,
@@ -1044,7 +1060,7 @@ pub(crate) async fn draft_burn(
         link_number,
         key,
         memo,
-        Milestone::Builder,
+        Milestone::Relay,
         |builder, _| Ok(builder.burn(amount)?),
     )
     .await

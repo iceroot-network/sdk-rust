@@ -145,6 +145,7 @@ macro_rules! handler {
             commands::id_check_time_lock_minimum,
             commands::id_check_htlc_expiry,
             commands::id_check_offer_expiry,
+            commands::id_check_burn_minimum,
             commands::id_htlc_secret_new,
             commands::id_htlc_hash_lock,
             commands::id_draft_burn,

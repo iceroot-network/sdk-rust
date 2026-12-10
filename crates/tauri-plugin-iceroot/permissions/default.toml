@@ -58,6 +58,7 @@ permissions = [
     "allow-id-check-time-lock-minimum",
     "allow-id-check-htlc-expiry",
     "allow-id-check-offer-expiry",
+    "allow-id-check-burn-minimum",
     "allow-id-htlc-secret-new",
     "allow-id-htlc-hash-lock",
     "allow-id-draft-burn",

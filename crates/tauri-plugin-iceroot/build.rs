@@ -66,6 +66,7 @@ const COMMANDS: &[&str] = &[
     "id_check_time_lock_minimum",
     "id_check_htlc_expiry",
     "id_check_offer_expiry",
+    "id_check_burn_minimum",
     "id_htlc_secret_new",
     "id_htlc_hash_lock",
     "id_draft_burn",

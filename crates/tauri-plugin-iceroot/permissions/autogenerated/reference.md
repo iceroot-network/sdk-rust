@@ -57,6 +57,7 @@ needs, is `allow-keystore-decrypt`.
 - `allow-id-check-time-lock-minimum`
 - `allow-id-check-htlc-expiry`
 - `allow-id-check-offer-expiry`
+- `allow-id-check-burn-minimum`
 - `allow-id-htlc-secret-new`
 - `allow-id-htlc-hash-lock`
 - `allow-id-draft-burn`
@@ -155,6 +156,32 @@ Enables the id_amount_parse command without any pre-configured scope.
 <td>
 
 Denies the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-check-burn-minimum`
+
+</td>
+<td>
+
+Enables the id_check_burn_minimum command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-check-burn-minimum`
+
+</td>
+<td>
+
+Denies the id_check_burn_minimum command without any pre-configured scope.
 
 </td>
 </tr>

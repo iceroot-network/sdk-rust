@@ -841,6 +841,41 @@ fn a_swap_offer_is_confirmed_signed_by_its_maker_and_taken() {
     );
 }
 
+/// A phone and a browser wallet are not offered a validator's own functions by their capability
+/// list: the desktop lists them, a phone does not, and the voting capability stays everywhere.
+#[test]
+fn the_capability_list_of_a_phone_has_no_validator_function() {
+    use crate::commands::platform_capabilities;
+    let profile =
+        iceroot_sdk::Profile::id_devnet(iceroot_sdk::profile::IdDevnetOptions::default()).unwrap();
+    let all = iceroot_sdk_bindings::profile::capabilities(&profile);
+    for name in [
+        "validator-registration",
+        "validator-resignation",
+        "share-declare",
+    ] {
+        assert!(
+            all.iter().any(|have| have == name),
+            "{name} is on the network"
+        );
+        assert!(
+            platform_capabilities(all.clone(), true)
+                .iter()
+                .any(|have| have == name)
+        );
+        assert!(
+            !platform_capabilities(all.clone(), false)
+                .iter()
+                .any(|have| have == name)
+        );
+    }
+    let phone = platform_capabilities(all.clone(), false);
+    for name in ["vote", "transfer", "second-key", "key-rotation", "multisig"] {
+        assert!(phone.iter().any(|have| have == name), "{name}");
+    }
+    assert_eq!(platform_capabilities(all.clone(), true), all);
+}
+
 /// The key id of a held key's public key, as the previews of the key operations write it.
 fn key_id_of(public_key: &str) -> String {
     use iceroot_sdk_id::wire::{AnyPublicKey, SchemeId};

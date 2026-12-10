@@ -69,10 +69,33 @@ pub(crate) async fn version() -> Result<Version> {
 
 // ---- profiles and phrases ----------------------------------------------------------------------
 
-/// The capabilities of a profile (JSON), by name.
+/// The capabilities that are a validator's own functions: this plugin has commands for them on
+/// the desktop only.
+const VALIDATOR_CAPABILITIES: [&str; 3] = [
+    "validator-registration",
+    "validator-resignation",
+    "share-declare",
+];
+
+/// What this build can do of the capabilities a network has: on a phone, `names` without the
+/// validator's own functions, which have no command there, so that an interface that shows a
+/// function by its capability never offers one that does not exist.
+pub(crate) fn platform_capabilities(mut names: Vec<String>, desktop: bool) -> Vec<String> {
+    if !desktop {
+        names.retain(|name| !VALIDATOR_CAPABILITIES.contains(&name.as_str()));
+    }
+    names
+}
+
+/// The capabilities of a profile (JSON), by name, as this build can use them: the validator's own
+/// functions (`validator-registration`, `validator-resignation`, `share-declare`) are listed on the
+/// desktop only. The voting capability is on every platform.
 #[command]
 pub(crate) async fn profile_capabilities(profile: String) -> Result<Vec<String>> {
-    Ok(profiles::capabilities(&self::profile(&profile)?))
+    Ok(platform_capabilities(
+        profiles::capabilities(&self::profile(&profile)?),
+        cfg!(desktop),
+    ))
 }
 
 /// A new 24-word recovery phrase, to show the holder once to write down. The plugin's copy of the

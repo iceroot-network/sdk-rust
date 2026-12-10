@@ -52,7 +52,7 @@ Each command reads the arguments and writes the answers of the WebAssembly modul
 
 | Group | Commands |
 |---|---|
-| Profiles and phrases | `profile_capabilities`, `phrase_generate`, `phrase_check` |
+| Profiles and phrases | `profile_capabilities` (on a phone without the validator's own capabilities, `validator-registration`, `validator-resignation` and `share-declare`, whose commands are for the desktop only), `phrase_generate`, `phrase_check` |
 | Vote library | `vote_call` |
 | Keystore | `keystore_encrypt`, `keystore_decrypt`, `keystore_inspect`, `keystore_change_password`, `keystore_reencrypt`, `keystore_armor`, `keystore_dearmor`, `keystore_check_params`, `keystore_is_weaker` |
 | Ownership proofs | `ownership_call`, `proof_key_from_passphrase`, `proof_key_sign`, `proof_key_release` |

@@ -13,6 +13,7 @@ mod common;
 
 use std::path::PathBuf;
 
+use heartwood_crypto::managers::SeedbedFeatures;
 use heartwood_crypto::transactions::registry::OperationKind;
 use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{AccountDetails, Configuration, Fees, TransactionAnswer, Unchecked};
@@ -21,7 +22,7 @@ use iceroot_sdk_id::relay::{
     MilestoneFacts, check_configuration, fee_schedule, fee_schedule_for_next_block,
     milestone_facts, pin_of_chain, pin_of_profile, signing_facts,
 };
-use iceroot_sdk_id::{BuildProblem, ChainProblem, Error, FeeProblem};
+use iceroot_sdk_id::{BuildProblem, ChainProblem, Error, FeeProblem, FeeSchedule};
 
 use common::id_chain;
 
@@ -178,16 +179,38 @@ fn the_fee_floor_is_read_from_the_milestone_the_configuration_states() {
 }
 
 #[test]
+fn the_surcharges_of_the_asset_release_are_read_from_the_milestone() {
+    let mut full = configuration("network-configuration.full-milestone.answer.json");
+    // Before the release none is set: the asset operations add nothing.
+    let before = fee_schedule(&full).unwrap();
+    assert_eq!(before.addon_bytes(OperationKind::AssetCreate), 0);
+    // 75 ROOT at the base rate of 3.125 x 10^13 is 2.4 x 10^6 fee units; 1 ROOT is 32,000.
+    full.milestone["dynamicFees.addonBytes"]["assetCreate"] = serde_json::json!(2_400_000);
+    full.milestone["dynamicFees.addonBytes"]["timeLockTransfer"] = serde_json::json!(32_000);
+    let schedule = fee_schedule(&full).unwrap();
+    assert_eq!(schedule.addon_bytes(OperationKind::AssetCreate), 2_400_000);
+    assert_eq!(
+        schedule.addon_bytes(OperationKind::TimeLockTransfer),
+        32_000
+    );
+    assert_eq!(schedule.addon_bytes(OperationKind::Swap), 0);
+    // It is the schedule the specification's surcharges give.
+    let reference = FeeSchedule::first_milestone().with_asset_release().unwrap();
+    assert_eq!(
+        schedule.addon_bytes(OperationKind::AssetCreate),
+        reference.addon_bytes(OperationKind::AssetCreate)
+    );
+    assert_eq!(
+        schedule.addon_bytes(OperationKind::TimeLockTransfer),
+        reference.addon_bytes(OperationKind::TimeLockTransfer)
+    );
+}
+
+#[test]
 fn the_asset_switch_and_the_name_lists_are_read_from_the_milestone_the_configuration_states() {
     let mut full = configuration("network-configuration.full-milestone.answer.json");
     // A milestone that names neither: the asset release is off and no list version is set.
-    assert_eq!(
-        milestone_facts(&full).unwrap(),
-        MilestoneFacts {
-            assets: false,
-            name_list_version: None
-        }
-    );
+    assert_eq!(milestone_facts(&full).unwrap(), MilestoneFacts::default());
     full.milestone
         .insert("names.listVersion".to_owned(), serde_json::json!(1));
     full.milestone
@@ -196,7 +219,12 @@ fn the_asset_switch_and_the_name_lists_are_read_from_the_milestone_the_configura
         milestone_facts(&full).unwrap(),
         MilestoneFacts {
             assets: true,
-            name_list_version: Some(1)
+            seedbed: SeedbedFeatures {
+                assets: true,
+                ..SeedbedFeatures::default()
+            },
+            name_list_version: Some(1),
+            ..MilestoneFacts::default()
         }
     );
     // Off is off, and a value of the wrong type is refused by Heartwood Core's loader.

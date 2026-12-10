@@ -36,9 +36,12 @@ use crate::error::{BuildProblem, Error, FeeProblem};
 use crate::fee::FeeSchedule;
 use crate::key::{MlDsaKey, hex};
 use crate::names::NameRules;
+use crate::relay::MilestoneFacts;
 
+mod assets;
 mod names_validators;
 
+pub use self::assets::{AssetMetadata, NewAsset, TimeLockOutput};
 pub use self::names_validators::ValidatorKey;
 
 /// The bytes of a witness entry besides the signature and the key: the scheme, the member, the
@@ -85,6 +88,9 @@ pub struct IdBuilder {
     memo: Memo,
     fee: Fee,
     signers: Vec<u8>,
+    /// `timeLocks.minEntryWholeUnits` of the milestone, when it is known
+    /// ([`IdBuilder::with_milestone`]).
+    time_lock_min_whole_units: Option<u64>,
 }
 
 impl IdBuilder {
@@ -114,6 +120,7 @@ impl IdBuilder {
             memo: Memo::default(),
             fee: Fee::Floor,
             signers: vec![0],
+            time_lock_min_whole_units: None,
         })
     }
 
@@ -141,6 +148,7 @@ impl IdBuilder {
             memo: Memo::default(),
             fee: Fee::Floor,
             signers: vec![0],
+            time_lock_min_whole_units: None,
         })
     }
 
@@ -175,9 +183,32 @@ impl IdBuilder {
     /// The decoder then reads a transfer of another asset than ROOT, which it refuses otherwise
     /// (`asset_not_accepted`), as every node of a network without the release does. A later
     /// [`IdBuilder::with_rules`] replaces the switch with the rules' own.
+    ///
+    /// This switches on native assets, their authority and the exit only. The time locks, hash
+    /// locks and swaps have their own switches ([`IdBuilder::with_milestone`]).
     pub fn with_assets(mut self) -> IdBuilder {
         self.rules.seedbed.assets = true;
         self
+    }
+
+    /// The same builder under the milestone `facts` of the next block (the node's configuration,
+    /// [`crate::relay::milestone_facts`]): the name lists of its `names.listVersion`, when it
+    /// sets one; the four switches of the asset release (a time-locked transfer, a hash lock or a
+    /// swap is built only where its switch is on, as Heartwood Core's decoder reads it); the
+    /// time-lock bounds; and `timeLocks.minEntryWholeUnits`, which
+    /// [`IdBuilder::check_time_lock_minimum`] reads. A version of the name lists this release
+    /// does not know is refused.
+    pub fn with_milestone(mut self, facts: &MilestoneFacts) -> Result<IdBuilder, Error> {
+        if let Some(version) = facts.name_list_version {
+            self.names = NameRules::for_version(version)?;
+        }
+        // The asset release's own switch, once on (by `with_assets` or by `facts.assets`), stays on.
+        let assets = self.rules.seedbed.assets || facts.assets;
+        self.rules.seedbed = facts.seedbed;
+        self.rules.seedbed.assets |= assets;
+        self.rules.time_locks = facts.time_locks;
+        self.time_lock_min_whole_units = facts.time_lock_min_entry_whole_units;
+        Ok(self)
     }
 
     /// The same builder with the memo `text`, at most 255 bytes.
@@ -246,9 +277,20 @@ impl IdBuilder {
         self.draft(|builder| builder.transfer_asset(asset, &outputs))
     }
 
-    /// `BURN` of `amount` of ROOT.
+    /// `BURN` of `amount` of ROOT. A ROOT burn has a fee floor of 0 and a minimum amount of
+    /// `burn.minimumAmount` (0.02 ROOT); for another asset see [`IdBuilder::burn_asset`].
     pub fn burn(&self, amount: Amount) -> Result<IdDraft, Error> {
         self.draft(|builder| builder.burn(to_wire(amount)))
+    }
+
+    /// `BURN` of `amount` base units of `asset`, which leaves the supply for good (a burn of an
+    /// asset is counted as burned; to take units to another chain use
+    /// [`IdBuilder::asset_exit`]). Another asset than ROOT needs [`IdBuilder::with_assets`]; the
+    /// fee is in ROOT and, for another asset, it is the size term alone
+    /// (`docs/spec/assets.md` section 2). The asset id of ROOT gives the burn of ROOT.
+    pub fn burn_asset(&self, asset: AssetId, amount: Amount) -> Result<IdDraft, Error> {
+        let asset = WireAsset::from_bytes(asset.to_bytes());
+        self.draft(|builder| builder.burn_asset(asset, to_wire(amount)))
     }
 
     /// `VOTE` for the validators named, as (name, basis points). The entries are put in the
@@ -318,7 +360,7 @@ impl IdBuilder {
         let (length, signatures) = self.signed_size(&sized)?;
         let kind = sized.operation.kind();
         let floor = match &self.fees {
-            Some(fees) => fees.floor(kind, length, signatures)?,
+            Some(fees) => fees.floor_of(&sized.operation, length, signatures)?,
             None if kind.allowed_in_genesis() => 0,
             None => {
                 return Err(BuildProblem::NotInGenesis {
@@ -327,6 +369,14 @@ impl IdBuilder {
                 .into());
             }
         };
+        // The asset group is taken only where its switch is on: the decoder would refuse the
+        // signed transaction as `reserved_type`, so the builder says so before anything is signed.
+        if kind.feature().is_some() && !self.rules.takes_asset_pair(kind.group(), kind.type_id()) {
+            return Err(BuildProblem::NotInForce {
+                operation: kind.name(),
+            }
+            .into());
+        }
         let fee = match self.fee {
             Fee::Floor => floor,
             Fee::Exact(amount) if amount.base_units() >= floor => amount.base_units(),
@@ -471,6 +521,21 @@ impl IdTransaction {
         Ok(IdTransaction {
             inner: Transaction::decode(bytes, rules)?,
         })
+    }
+
+    /// Checks every witness entry against `record` (the account's keys on record, or the key the
+    /// first entry carries) in the signing scope of `chain`: the members first, then each
+    /// signature. A wallet verifies a transaction it received before it shows it as signed.
+    pub fn verify(
+        &self,
+        chain: &crate::chain::IdChain,
+        record: &heartwood_crypto::transactions::verifier::Authentication,
+        policy: &heartwood_primitives::mldsa::CrossCheckPolicy,
+    ) -> Result<(), Error> {
+        crate::key::ensure_self_test()?;
+        self.inner
+            .verify_witness(record, &chain.signing_scope()?, policy)
+            .map_err(|error| BuildProblem::WitnessVerify(error).into())
     }
 
     /// Heartwood Core's transaction.

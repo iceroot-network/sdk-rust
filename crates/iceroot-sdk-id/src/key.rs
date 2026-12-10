@@ -141,6 +141,16 @@ fn signing_error(error: SigError) -> Error {
     }
 }
 
+/// Runs the ML-DSA self-test once per process: verification refuses to run before it has passed.
+pub(crate) fn ensure_self_test() -> Result<(), Error> {
+    if !heartwood_primitives::mldsa::self_test_has_passed()
+        && heartwood_primitives::mldsa::selftest::run().is_err()
+    {
+        return Err(Error::Signing);
+    }
+    Ok(())
+}
+
 /// The lower-case hexadecimal text of `bytes`.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()

@@ -12,7 +12,10 @@
 #     and `legacy-schnorr` are refused even if listed;
 #   - iceroot-keystore is built with its test-only feature `testing` (the weak bounds and the
 #     caller's salt and nonce) on a normal or build edge;
-#   - tokio, reqwest or hyper is in the build for wasm32-unknown-unknown.
+#   - tokio, reqwest or hyper is in the build for wasm32-unknown-unknown;
+#   - the browser wallet's module (iceroot-sdk-wasm, resolved on its own, as its build resolves it)
+#     is built with the bindings' feature `validator-builders`: a browser or a mobile wallet has no
+#     validator function in its code.
 #
 # The Tauri plugin (crates/tauri-plugin-iceroot) is a workspace of its own; the first three checks
 # apply to its tree as well, with its default features (its feature `test-seams` is the test
@@ -94,6 +97,20 @@ fi
 if hits=$(grep -E '^(tokio|reqwest|hyper) ' <<<"$wasm_edges" | sort -u); then
     echo "FAIL the wasm32 build contains:"
     sed 's/^/    /' <<<"$hits"
+    fail=1
+fi
+
+# 5. The browser module holds none of the validator's builders. Resolved for the module alone: a
+# workspace-wide resolution (`--all-features`) turns the feature on for every member, the module
+# included, which is why the tests of the module do the same check with `cargo tree -p`.
+browser_edges=$(cargo tree --manifest-path "$root/Cargo.toml" -p iceroot-sdk-wasm --target wasm32-unknown-unknown \
+    --prefix none -e normal,build --format '{p}|{f}')
+if ! grep -q -E '^iceroot-sdk-bindings ' <<<"$browser_edges"; then
+    echo "FAIL iceroot-sdk-bindings is not in the browser module's dependency tree"
+    fail=1
+fi
+if grep -E '^iceroot-sdk-bindings ' <<<"$browser_edges" | cut -d'|' -f2 | tr ',' '\n' | grep -qx 'validator-builders'; then
+    echo "FAIL the browser module is built with the bindings' feature 'validator-builders'"
     fail=1
 fi
 

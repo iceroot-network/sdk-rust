@@ -16,6 +16,8 @@
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;
+#[cfg(feature = "validator-builders")]
+use iceroot_sdk_id::ValidatorKey;
 use iceroot_sdk_id::relay::MilestoneFacts;
 use iceroot_sdk_id::wire::{
     AnyPublicKey, AnySignature, Authentication, AuthorizationEntry, BuildError, CrossCheckPolicy,
@@ -23,7 +25,7 @@ use iceroot_sdk_id::wire::{
     Witness, encode_unsigned, mldsa,
 };
 use iceroot_sdk_id::{
-    Fee, IdAddress, IdBuilder, IdDraft, IdTransaction, NameAuthorization, NameRules, ValidatorKey,
+    Fee, IdAddress, IdBuilder, IdDraft, IdTransaction, NameAuthorization, NameRules,
 };
 use serde_json::{Map, Value, json};
 
@@ -52,10 +54,18 @@ fn role_from_text(text: &str) -> Result<KeyRole> {
     match text {
         "account" => Ok(KeyRole::Account),
         "second" => Ok(KeyRole::Second),
+        // A validator's own keys are proved only by a build that has the validator's builders.
+        #[cfg(feature = "validator-builders")]
         "consensus" => Ok(KeyRole::Consensus),
+        #[cfg(feature = "validator-builders")]
         "node" => Ok(KeyRole::Node),
+        #[cfg(feature = "validator-builders")]
         _ => Err(BindingError::argument(
             "a key role is \"account\", \"second\", \"consensus\" or \"node\"",
+        )),
+        #[cfg(not(feature = "validator-builders"))]
+        _ => Err(BindingError::argument(
+            "a key role is \"account\" or \"second\": this build has no validator keys",
         )),
     }
 }
@@ -95,7 +105,7 @@ fn member_of(object: &Map<String, Value>) -> Result<u8> {
         .map_err(|_| BindingError::argument("member is out of range"))
 }
 
-fn witness_json(witness: &Witness) -> Value {
+pub(super) fn witness_json(witness: &Witness) -> Value {
     let mut object = Map::new();
     object.insert("member".into(), json!(witness.member));
     if let Some(key) = &witness.public_key {
@@ -108,7 +118,7 @@ fn witness_json(witness: &Witness) -> Value {
     Value::Object(object)
 }
 
-fn witness_of(value: &Value) -> Result<Witness> {
+pub(super) fn witness_of(value: &Value) -> Result<Witness> {
     let object = json::object(value, "a witness entry")?;
     only(
         object,
@@ -168,8 +178,8 @@ fn nonce_of(text: &str) -> Result<u64> {
 /// The builder of the transactions of one account at one nonce.
 #[derive(Debug, Clone)]
 pub struct Builder {
-    inner: IdBuilder,
-    hrp: Hrp,
+    pub(super) inner: IdBuilder,
+    pub(super) hrp: Hrp,
 }
 
 impl Builder {
@@ -260,15 +270,13 @@ impl Builder {
 
     /// The same builder with what the milestone in force says
     /// ([`iceroot_sdk_id::relay::milestone_facts`] of the relay's checked configuration): the name
-    /// lists of its `names.listVersion`, when it sets one, and the asset release when its
-    /// `seedbed.assets` is on. A version this release does not know is refused.
+    /// lists of its `names.listVersion`, when it sets one; the four switches of the asset release
+    /// (`seedbed.assets`, `.timeLocks`, `.htlc`, `.swaps`), so that an operation whose switch is
+    /// off is refused as the node refuses it (`reserved_type`); the time-lock bounds; and the
+    /// minimums the builder can check before anything is signed. A version of the name lists this
+    /// release does not know is refused.
     pub fn with_milestone(mut self, facts: MilestoneFacts) -> Result<Builder> {
-        if let Some(version) = facts.name_list_version {
-            self.inner = self.inner.with_name_rules(NameRules::for_version(version)?);
-        }
-        if facts.assets {
-            self.inner = self.inner.with_assets();
-        }
+        self.inner = self.inner.with_milestone(&facts)?;
         Ok(self)
     }
 
@@ -281,7 +289,7 @@ impl Builder {
         ))
     }
 
-    fn draft(&self, draft: IdDraft) -> Draft {
+    pub(super) fn draft(&self, draft: IdDraft) -> Draft {
         Draft {
             inner: draft,
             hrp: self.hrp,
@@ -420,6 +428,7 @@ impl Builder {
         )?))
     }
 
+    #[cfg(feature = "validator-builders")]
     /// `SHARE_DECLARE`: a validator's reward-sharing terms, `share_basis_points` 0 to 10,000,
     /// `interval_days` 1 or 7, paid from the address `payout`.
     pub fn share_declare(
@@ -435,6 +444,7 @@ impl Builder {
         ))
     }
 
+    #[cfg(feature = "validator-builders")]
     /// `VALIDATOR_REGISTER` with the `consensus` and `node` keys, each as `{ publicKey, proof }`
     /// proved for its role. `name` is the name to register with the validator, or `None` for an
     /// account that holds one already.
@@ -451,6 +461,7 @@ impl Builder {
         )?))
     }
 
+    #[cfg(feature = "validator-builders")]
     /// `VALIDATOR_UPDATE`: the key of `slot` (`consensus` or `node`) becomes `key`, proved for the
     /// slot's role.
     pub fn validator_update(&self, slot: &str, key: &str) -> Result<Draft> {
@@ -468,11 +479,12 @@ impl Builder {
 }
 
 /// The fields of an operation a person reads before signing: a transfer (`{ outputs: [{ address,
-/// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`),
-/// a name claim (`{ name, holder, holderNonce, expiry }`) and a share declaration; `null` for the
-/// others. Shared by [`Draft::preview`] and
+/// amount }] }`), a burn (`{ amount }`, with `asset` for a native asset), a vote (`{ entries }`),
+/// a name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`), a
+/// share declaration, the asset group's operations and the key operations (see
+/// `asset_operation_json`); `null` for the others. Shared by [`Draft::preview`] and
 /// [`Signed::summary`], so both write the same operation from the same code.
-fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
+pub(super) fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
     match operation {
         Operation::Transfer(transfer) => {
@@ -497,7 +509,16 @@ fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
             );
             Value::Object(body)
         }
-        Operation::Burn(burn) => json!({ "amount": burn.amount.to_string() }),
+        Operation::Burn(burn) => {
+            let mut body = Map::new();
+            // A burn of ROOT reads as it always has; any other asset is named, as in a transfer,
+            // so that a holder never takes the burn of a native asset for the burn of ROOT.
+            if burn.asset_id != [0; 32] {
+                body.insert("asset".into(), json!(hex_encode(&burn.asset_id)));
+            }
+            body.insert("amount".into(), json!(burn.amount.to_string()));
+            Value::Object(body)
+        }
         Operation::Vote(vote) => json!({
             "entries": vote.entries.iter().map(|entry| json!({
                 "validator": entry.name,
@@ -516,15 +537,15 @@ fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
             "intervalDays": terms.interval_days,
             "payout": text(&terms.payout),
         }),
-        _ => Value::Null,
+        other => super::assets::asset_operation_json(other, hrp),
     }
 }
 
 /// A transaction built and ready to sign.
 #[derive(Debug, Clone)]
 pub struct Draft {
-    inner: IdDraft,
-    hrp: Hrp,
+    pub(super) inner: IdDraft,
+    pub(super) hrp: Hrp,
 }
 
 impl Draft {
@@ -687,10 +708,41 @@ impl Draft {
     }
 }
 
+/// The record the signatures of `signers` are verified against: the account key alone as member
+/// 0, or a multisig record whose threshold is the number of signers. A member that is not among
+/// the signers holds the key of another signer: no entry is made for it, so the key is never
+/// used.
+fn authentication_of(signers: &[(u8, &IdKey)]) -> Result<Authentication> {
+    let keys = signers
+        .iter()
+        .map(|(member, key)| Ok((*member, key.key()?.public_key().clone())))
+        .collect::<Result<Vec<_>>>()?;
+    if let [(0, key)] = keys.as_slice() {
+        return Ok(Authentication::Key(key.clone()));
+    }
+    let (Some((_, first)), Some(top)) = (
+        keys.first(),
+        keys.iter().map(|(member, _)| usize::from(*member)).max(),
+    ) else {
+        return Err(BindingError::argument("no key signs"));
+    };
+    let mut members = vec![first.clone(); top + 1];
+    for (member, key) in &keys {
+        if let Some(slot) = members.get_mut(usize::from(*member)) {
+            *slot = key.clone();
+        }
+    }
+    Ok(Authentication::Multisig {
+        threshold: u8::try_from(keys.len())
+            .map_err(|_| BindingError::argument("too many signers"))?,
+        members,
+    })
+}
+
 /// A signed transaction: one that Heartwood's decoder accepts.
 #[derive(Debug, Clone)]
 pub struct Signed {
-    inner: IdTransaction,
+    pub(super) inner: IdTransaction,
 }
 
 impl Signed {
@@ -699,6 +751,21 @@ impl Signed {
     pub fn decode(bytes: &[u8]) -> Result<Signed> {
         Ok(Signed {
             inner: IdTransaction::decode(bytes, &TxRules::default())?,
+        })
+    }
+
+    /// Reads `bytes` under the rules of the milestone `facts` states (the switches of the asset
+    /// release and the time-lock bounds), which a wallet needs to read a transaction of the asset
+    /// group from history. [`Signed::decode`] reads under the fresh genesis's rules and refuses
+    /// every operation of the asset group as `reserved_type`.
+    pub fn decode_under(bytes: &[u8], facts: &MilestoneFacts) -> Result<Signed> {
+        let rules = TxRules {
+            seedbed: facts.seedbed,
+            time_locks: facts.time_locks,
+            ..TxRules::default()
+        };
+        Ok(Signed {
+            inner: IdTransaction::decode(bytes, &rules)?,
         })
     }
 
@@ -732,14 +799,39 @@ impl Signed {
         ceremony: Option<&Ceremony>,
         key: Option<&IdKey>,
     ) -> Result<()> {
+        let record = match key {
+            Some(key) => Some(Authentication::Key(key.key()?.public_key().clone())),
+            None => None,
+        };
+        self.verify_record(chain, ceremony, record)
+    }
+
+    /// [`Signed::verify`] for a transaction signed by several keys, given as (member, key): a
+    /// second key (members 0 and 1) or the members of a multisig account. Every witness entry is
+    /// verified against the key of its member, and the members present must be exactly the ones
+    /// given. A single key as member 0 is the same check as [`Signed::verify`] with that key.
+    ///
+    /// The threshold of a multisig account is the node's to judge, from the account's record:
+    /// here the members that signed are the members that were meant to.
+    pub fn verify_signers(&self, chain: &IdChainHandle, signers: &[(u8, &IdKey)]) -> Result<()> {
+        let record = authentication_of(signers)?;
+        self.verify_record(chain, None, Some(record))
+    }
+
+    fn verify_record(
+        &self,
+        chain: &IdChainHandle,
+        ceremony: Option<&Ceremony>,
+        record: Option<Authentication>,
+    ) -> Result<()> {
         let refused = |reason: &str| BindingError::new("InvalidSignature", reason.to_owned());
         let scope = match ceremony {
             Some(ceremony) => ceremony.ceremony().signing_scope(),
             None => chain.chain().signing_scope()?,
         };
         let transaction = self.inner.inner();
-        let record = match key {
-            Some(key) => Authentication::Key(key.key()?.public_key().clone()),
+        let record = match record {
+            Some(record) => record,
             None => Authentication::from_carried_key(transaction)
                 .ok_or_else(|| refused("the transaction carries no key and none is on record"))?,
         };
@@ -780,9 +872,12 @@ impl Signed {
     /// What the transaction is, in JSON: `{ id, kind, sender, nonce, fee, memo, length,
     /// signatureCount, members, carriedKey, operation }`, the sender as address text with the
     /// prefix `hrp` (`tice` or `ice`). `operation` holds the fields of a transfer
-    /// (`{ outputs: [{ address, amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a
-    /// name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`) and
-    /// a share declaration; it is `null` for the others.
+    /// (`{ outputs: [{ address, amount }] }`), a burn (`{ amount }`, with `asset` for a native
+    /// asset), a vote (`{ entries }`), a name registration (`{ name }`), a name claim (`{ name,
+    /// holder, holderNonce, expiry }`), a share declaration, the asset group's operations, a
+    /// second key (`{ keyId }`), a key rotation (`{ target, newKeyId }`), a multisig registration
+    /// (`{ threshold, memberCount, members }`, the members' key ids) and a validator's
+    /// registration or key update; it is `null` for the others.
     pub fn summary(&self, hrp: &str) -> Result<String> {
         let hrp = super::parse_hrp(hrp)?;
         let transaction = self.inner.inner();

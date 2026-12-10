@@ -26,6 +26,8 @@ use iceroot_sdk_bindings::id::build::{Authorization, Builder, Draft, Signed};
 use iceroot_sdk_bindings::id::chain::{self, FeeScheduleHandle, IdChainHandle};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::id::offer::{self, Offer, SignedOffer};
+use iceroot_sdk_bindings::id::signer;
 use iceroot_sdk_bindings::id::signing::{preview_digest, sign_checked};
 use iceroot_sdk_bindings::id::wallet::{self, Policy};
 use serde_json::{Map, Value, json};
@@ -42,7 +44,7 @@ const MAX_HELD: usize = 64;
 
 /// The operations a link may prepare for the host. The submission is not among them: it is
 /// prepared from a signed handle only ([`submit_request`]).
-const READ_OPERATIONS: [&str; 12] = [
+const READ_OPERATIONS: [&str; 17] = [
     "networkStatus",
     "networkConfiguration",
     "networkFees",
@@ -55,6 +57,15 @@ const READ_OPERATIONS: [&str; 12] = [
     "accountDetails",
     "finalityStatus",
     "finalityConfiguration",
+    // The reads a wallet needs to use the asset group: the locks it can claim or has opened
+    // (`accountLocks`, `lock`: the kind, the unlock slot or the expiry, the counterparty), an
+    // asset's name, authority state and pending holder (`asset`), the asset list and an asset's
+    // exits.
+    "accountLocks",
+    "lock",
+    "asset",
+    "assetList",
+    "assetExits",
 ];
 
 struct Table<T> {
@@ -80,17 +91,30 @@ struct HeldKey {
     public_key: String,
 }
 
+/// An account that more than one key signs for, or whose signing key is not the one its address
+/// came from: the account's address and the held keys that sign, by member. It is used wherever a
+/// key handle is, and the keys it names stay where they are held.
+struct HeldAccount {
+    address: String,
+    members: Vec<(u8, u32)>,
+    /// The account's confirmed nonce from the record the signer was made from, when it states
+    /// one: what an offer of the account names when its terms leave `makerNonce` out.
+    confirmed_nonce: Option<u64>,
+}
+
 struct HeldLink {
     session: Session,
     profile: Profile,
     chain: Option<IdChainHandle>,
 }
 
-/// What a held draft is: a transaction, or a name authorization (signed off chain by a holder for
-/// a claimant).
+/// What a held draft is: a transaction, a name authorization (signed off chain by a holder for a
+/// claimant) or a swap offer (signed off chain by its maker for a taker).
 enum Pending {
     Transaction(Box<Draft>),
     Authorization(Box<Authorization>),
+    /// A swap offer, signed off chain by its maker for a taker.
+    Offer(Box<Offer>),
 }
 
 struct HeldDraft {
@@ -110,6 +134,7 @@ struct State {
     next: u32,
     phrases: Table<HeldPhrase>,
     keys: Table<HeldKey>,
+    accounts: Table<HeldAccount>,
     links: Table<HeldLink>,
     fees: Table<FeeScheduleHandle>,
     drafts: Table<HeldDraft>,
@@ -123,6 +148,7 @@ impl State {
             next: 1,
             phrases: Table::new(),
             keys: Table::new(),
+            accounts: Table::new(),
             links: Table::new(),
             fees: Table::new(),
             drafts: Table::new(),
@@ -149,6 +175,42 @@ fn with<R>(body: impl FnOnce(&mut State) -> Result<R>) -> Result<R> {
             .map_err(|_| BindingError::new("Busy", "the module is in the middle of a call"))?;
         body(&mut state)
     })
+}
+
+/// A whole number from 0 to `max` as the host's number gave it. JavaScript hands the module a
+/// double, and wasm-bindgen's own conversion to an integer wraps it (4294967296 becomes 0, -1
+/// becomes 4294967295, 1.5 becomes 1, "abc" becomes 0), so a height or a count that is a plain
+/// `u32` parameter would be built from a value the caller never wrote. A number that is not a
+/// whole number in range, infinite or not a number is refused instead: `InvalidArgument` with the
+/// details `{ problem: "out-of-range", field, max }`.
+pub fn whole_number(value: f64, field: &str, max: u32) -> Result<u32> {
+    if value.is_finite() && value.fract() == 0.0 && value >= 0.0 && value <= f64::from(max) {
+        // Checked above: a whole number from 0 to a u32; the cast is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return Ok(value as u32);
+    }
+    Err(out_of_range(field, max))
+}
+
+/// [`whole_number`] for a decimal string (digits only, no sign, no space, no exponent).
+pub fn whole_number_text(text: &str, field: &str, max: u32) -> Result<u32> {
+    if !text.is_empty()
+        && text.len() <= 10
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(value) = text.parse::<u32>()
+        && value <= max
+    {
+        return Ok(value);
+    }
+    Err(out_of_range(field, max))
+}
+
+fn out_of_range(field: &str, max: u32) -> BindingError {
+    BindingError::with_details(
+        "InvalidArgument",
+        format!("{field} must be a whole number from 0 to {max}"),
+        json!({ "problem": "out-of-range", "field": field, "max": max }),
+    )
 }
 
 fn released() -> BindingError {
@@ -422,14 +484,31 @@ pub fn wallet_restore(profile: &str, keystore: &str, password: &mut [u8]) -> Res
 /// The address and public key of a held key: JSON `{ address, publicKey }`.
 pub fn key_info(key: u32) -> Result<String> {
     with(|state| {
+        if let Some(account) = state.accounts.items.get(&key) {
+            // An account signer: the account's address, and the public key of its first member.
+            let first = account
+                .members
+                .first()
+                .and_then(|(_, handle)| state.keys.items.get(handle))
+                .ok_or_else(released)?;
+            let members: Vec<u8> = account.members.iter().map(|(member, _)| *member).collect();
+            return Ok(json!({
+                "address": account.address,
+                "publicKey": first.public_key,
+                "members": members,
+            })
+            .to_string());
+        }
         let held = state.keys.items.get(&key).ok_or_else(released)?;
         Ok(json!({ "address": held.address, "publicKey": held.public_key }).to_string())
     })
 }
 
-/// Releases a held key (wiped where it is held).
+/// Releases a held key (wiped where it is held), or an account signer (the keys it names are not
+/// released with it).
 pub fn key_release(key: u32) -> Result<()> {
     with(|state| {
+        state.accounts.items.remove(&key);
         if let Some(mut held) = state.keys.items.remove(&key) {
             held.key.release();
         }
@@ -596,7 +675,8 @@ pub fn fees_new(fees: &str) -> Result<u32> {
 }
 
 /// The nonce, whether the transaction carries the account key, and the fee floor of an account's
-/// next transaction (JSON `{ nonce, carriesKey, feeFloor }`), from the decoded `accountDetails`
+/// next transaction (JSON `{ nonce, confirmedNonce, carriesKey, feeFloor }`; `confirmedNonce` is
+/// the one an offer names), from the decoded `accountDetails`
 /// answer and the account's pending transactions.
 pub fn signing_facts(
     details: &str,
@@ -787,6 +867,123 @@ fn hold_preview(
     Ok(json!({ "draft": number, "preview": text, "digest": digest }).to_string())
 }
 
+/// What signs for a key handle: the sender's address and the (member, key) pairs. A plain key is
+/// its own account's member 0; an account signer ([`account_signer`]) names the account's address
+/// and the keys of its members.
+struct Signing<'a> {
+    address: &'a str,
+    signers: Vec<(u8, &'a IdKey)>,
+}
+
+impl Signing<'_> {
+    /// The key of member 0, which the first transaction of an account carries.
+    fn first_key(&self) -> Option<&IdKey> {
+        self.signers
+            .iter()
+            .find_map(|(member, key)| (*member == 0).then_some(*key))
+    }
+}
+
+fn signing_of<'a>(
+    keys: &'a Table<HeldKey>,
+    accounts: &'a Table<HeldAccount>,
+    handle: u32,
+) -> Result<Signing<'a>> {
+    if let Some(account) = accounts.items.get(&handle) {
+        let signers = account
+            .members
+            .iter()
+            .map(|(member, key)| {
+                let held = keys.items.get(key).ok_or_else(released)?;
+                Ok((*member, &held.key))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(Signing {
+            address: &account.address,
+            signers,
+        });
+    }
+    let held = keys.items.get(&handle).ok_or_else(released)?;
+    Ok(Signing {
+        address: &held.address,
+        signers: vec![(0, &held.key)],
+    })
+}
+
+/// The builder's options: the memo, and the members that sign when they are not the account key
+/// alone (the fee is worked out for exactly these witness entries).
+fn builder_options(memo: Option<&str>, signing: &Signing<'_>) -> String {
+    let mut options = Map::new();
+    if let Some(memo) = memo {
+        options.insert("memo".to_owned(), json!(memo));
+    }
+    let members: Vec<u8> = signing.signers.iter().map(|(member, _)| *member).collect();
+    if members != [0] {
+        options.insert("signers".to_owned(), json!(members));
+    }
+    if options.is_empty() {
+        String::new()
+    } else {
+        Value::Object(options).to_string()
+    }
+}
+
+/// Makes the signer of an account from the account's record: which of the held keys `keys` (a JSON
+/// array of key handles, from `walletUnlock`) sign for it, as the record states (`accountDetails`,
+/// decoded, as `details`): the key of its address before it has a record, its account key (after a
+/// rotation, another key than the address's), both its keys when it has a second key, a threshold
+/// of the members of a multisig account. Returns JSON `{ key, address, members, state,
+/// confirmedNonce }` (`confirmedNonce`, a decimal string or `null`, is the record's nonce, which
+/// an offer of the account names): `key`
+/// is a handle that takes the place of a key handle in every draft, offer and authorization, makes
+/// the account's own address the sender (not the address of the key that signs) and signs with
+/// every member the account needs, so that no transaction the node would refuse as
+/// `witness_members` is built. The keys held are not enough when the record names keys that are
+/// not among them: `BuildRefused` (problem `missing-signers`) and nothing is held.
+///
+/// The record is the confirmed one: after a key operation, ask for the account's details again
+/// once it is confirmed and make a new signer. Release the signer (`keyRelease`) when done; the
+/// keys it names are not released with it.
+pub fn account_signer(link: u32, details: &str, keys: &str) -> Result<String> {
+    let handles: Vec<u32> = serde_json::from_str(keys)
+        .map_err(|_| BindingError::argument("keys is a JSON array of key handles"))?;
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let (chain, _, _) = pinned_chain(held)?;
+        if state.accounts.items.len() >= MAX_HELD {
+            return Err(full("account signers"));
+        }
+        let mut candidates: Vec<(u32, &IdKey)> = Vec::new();
+        for handle in &handles {
+            // A handle named twice is one key; an account signer is not a key.
+            if candidates.iter().any(|(held, _)| held == handle) {
+                continue;
+            }
+            let key = state.keys.items.get(handle).ok_or_else(released)?;
+            candidates.push((*handle, &key.key));
+        }
+        let plan = signer::plan(details, chain.hrp(), &candidates)?;
+        let members: Vec<u8> = plan.member_numbers();
+        let number = state.number();
+        let answer = json!({
+            "key": number,
+            "address": plan.address,
+            "members": members,
+            "state": plan.state,
+            "confirmedNonce": plan.confirmed_nonce.map(|nonce| nonce.to_string()),
+        });
+        state.accounts.items.insert(
+            number,
+            HeldAccount {
+                address: plan.address,
+                members: plan.members,
+                confirmed_nonce: plan.confirmed_nonce,
+            },
+        );
+        Ok(answer.to_string())
+    })
+}
+
 /// How a draft's builder is set up besides the sender, the nonce and the memo.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Milestone {
@@ -809,6 +1006,28 @@ fn draft_with(
     milestone: Milestone,
     make: impl FnOnce(&Builder, &IdChainHandle) -> Result<Draft>,
 ) -> Result<String> {
+    draft_with_keys(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        milestone,
+        |builder, chain, _| make(builder, chain),
+    )
+}
+
+/// [`draft_with`] for an operation that carries another held key (a second key, a rotation's new
+/// key): `make` is also given the held keys, to take that key's proof of possession from.
+fn draft_with_keys(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    memo: Option<&str>,
+    milestone: Milestone,
+    make: impl FnOnce(&Builder, &IdChainHandle, &Table<HeldKey>) -> Result<Draft>,
+) -> Result<String> {
     with(|state| {
         let held = state.links.items.get(&link).ok_or_else(released)?;
         let (chain, _, _) = pinned_chain(held)?;
@@ -817,26 +1036,194 @@ fn draft_with(
             Milestone::Relay => Some(held.session.milestone_facts()?),
         };
         let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
-        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
         let hrp = chain.hrp();
-        let options = match memo {
-            Some(memo) => json!({ "memo": memo }).to_string(),
-            None => String::new(),
-        };
-        let mut builder = Builder::new(&chain, schedule, &signer.address, nonce, &options)?;
+        let options = builder_options(memo, &signing);
+        let mut builder = Builder::new(&chain, schedule, signing.address, nonce, &options)?;
         if let Some(facts) = facts {
             builder = builder.with_milestone(facts)?;
         }
-        let draft = make(&builder, &chain)?;
-        let text = draft.preview_for(hrp.as_str(), Some(&signer.key))?;
-        hold_preview(
+        let draft = make(&builder, &chain, &state.keys)?;
+        let text = draft.preview_for(hrp.as_str(), signing.first_key())?;
+        // What the transaction will make, known before it is signed: the id of a new asset, the
+        // ids of the locks it opens. A host needs them to name the asset or to claim the locks.
+        let created = draft.created_asset();
+        let escrows: Value = serde_json::from_str(&draft.escrow_ids()).unwrap_or(Value::Null);
+        let answer = hold_preview(
             state,
             link,
             key,
             Pending::Transaction(Box::new(draft)),
             &text,
-        )
+        )?;
+        if created.is_none() && escrows.as_array().is_none_or(Vec::is_empty) {
+            return Ok(answer);
+        }
+        let mut answer: Map<String, Value> = serde_json::from_str(&answer)
+            .map_err(|_| BindingError::new("BadResponse", "the draft could not be read"))?;
+        if let Some(created) = created {
+            answer.insert("createdAsset".to_owned(), json!(created));
+        }
+        if escrows.as_array().is_some_and(|ids| !ids.is_empty()) {
+            answer.insert("escrowIds".to_owned(), escrows);
+        }
+        Ok(Value::Object(answer).to_string())
     })
+}
+
+/// The proof of possession of the held key `new_key` for the slot `role`, as the builders take it.
+fn proof_of(builder: &Builder, keys: &Table<HeldKey>, new_key: u32, role: &str) -> Result<String> {
+    let held = keys.items.get(&new_key).ok_or_else(released)?;
+    builder.prove(role, &held.key)
+}
+
+/// Builds the registration of the held key `second_key` as the second key of the held key's
+/// account, with its proof of possession made here, and previews it. From the next transaction on,
+/// every transaction of the account needs both keys' signatures. See `draft_with`.
+pub fn draft_second_key_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    second_key: u32,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with_keys(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _, keys| {
+            let proven = proof_of(builder, keys, second_key, "second")?;
+            builder.second_key_register(&proven)
+        },
+    )
+}
+
+/// Builds the replacement of the `account` key or the `second` key of the held key's account by the
+/// held key `new_key`, with its proof of possession made here, and previews it. See `draft_with`.
+pub fn draft_key_rotate(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    target: &str,
+    new_key: u32,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with_keys(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _, keys| {
+            // The role of the proof is the target's: an unknown target is refused by the builder.
+            let role = match target {
+                "account" | "second" => target,
+                _ => {
+                    return Err(BindingError::argument(
+                        "a rotation target is \"account\" or \"second\"",
+                    ));
+                }
+            };
+            let proven = proof_of(builder, keys, new_key, role)?;
+            builder.key_rotate(target, &proven)
+        },
+    )
+}
+
+/// Builds the conversion of the held key's account to `threshold` of `members` (JSON: an array of
+/// public keys in hexadecimal text, 2 to 5, in the member numbering) and previews it. See
+/// `draft_with`.
+pub fn draft_multisig_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    threshold: u8,
+    members: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _| builder.multisig_register(threshold, members),
+    )
+}
+
+/// A builder of the held key's account under the milestone of the link's checked configuration,
+/// for the checks a wallet makes before it builds anything: they read the network's rules, not
+/// the key.
+fn check_with(
+    link: u32,
+    fees: u32,
+    key: u32,
+    check: impl FnOnce(&Builder) -> Result<()>,
+) -> Result<()> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let (chain, _, _) = pinned_chain(held)?;
+        let facts = held.session.milestone_facts()?;
+        let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
+        let builder =
+            Builder::new(&chain, schedule, signing.address, "2", "")?.with_milestone(facts)?;
+        check(&builder)
+    })
+}
+
+/// Whether every entry of `entries` (JSON, as for `draft_time_lock_transfer`) is at least the
+/// network's minimum for an asset of `decimals` decimals (`BuildRefused` with the problem
+/// `time-lock-entry-below-minimum` when not). Nothing is built or held.
+pub fn check_time_lock_minimum(
+    link: u32,
+    fees: u32,
+    key: u32,
+    decimals: u8,
+    entries: &str,
+) -> Result<()> {
+    check_with(link, fees, key, |builder| {
+        builder.check_time_lock_minimum(decimals, entries)
+    })
+}
+
+/// Whether a burn of `amount` (base units, a decimal string) of `asset` (64 hexadecimal digits; the
+/// id of ROOT is 64 zeros) meets the network's minimum, which only a burn of ROOT has
+/// (`BuildRefused` with the problem `burn-below-minimum` when not). The floor is the milestone's
+/// `burn.minimumAmount` of the link's accepted configuration. Nothing is built or held.
+pub fn check_burn_minimum(link: u32, fees: u32, key: u32, asset: &str, amount: &str) -> Result<()> {
+    check_with(link, fees, key, |builder| {
+        builder.check_burn_minimum(asset, amount)
+    })
+}
+
+/// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height` (a
+/// decimal string; `BuildRefused` with the problem `htlc-expiry-too-soon` when not). Nothing is built
+/// or held.
+pub fn check_htlc_expiry(
+    link: u32,
+    fees: u32,
+    key: u32,
+    next_height: &str,
+    expiry_height: u32,
+) -> Result<()> {
+    check_with(link, fees, key, |builder| {
+        builder.check_htlc_expiry(next_height, expiry_height)
+    })
+}
+
+/// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
+/// string; `BuildRefused` with the problem `offer-expired` when not).
+pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<()> {
+    Builder::check_offer_expiry(next_height, expiry_height)
 }
 
 /// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON `[{
@@ -885,8 +1272,9 @@ pub fn draft_asset_transfer(
     )
 }
 
-/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
-/// `draft_with`.
+/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. A burn below
+/// the network's minimum (`burn.minimumAmount`, from the relay's checked configuration) builds
+/// nothing: `BuildRefused`, problem `burn-below-minimum`. See `draft_with`.
 pub fn draft_burn(
     link: u32,
     fees: u32,
@@ -901,7 +1289,7 @@ pub fn draft_burn(
         key,
         nonce,
         memo,
-        Milestone::Builder,
+        Milestone::Relay,
         |builder, _| builder.burn(amount),
     )
 }
@@ -977,6 +1365,435 @@ pub fn draft_name_claim(
     )
 }
 
+/// Builds and previews a native asset (`spec` is JSON `{ name, symbol, decimals, supply, metadata?, distribution? }`); the answer also holds `createdAsset`, the id the asset will have. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_asset_create(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    spec: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.asset_create(spec),
+    )
+}
+
+/// Builds and previews the pointer to the hosted document of `asset` (`metadata` is JSON `{ uri, contentHash }`, or `null` to remove it). Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_asset_metadata_update(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    metadata: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.asset_metadata_update(asset, metadata),
+    )
+}
+
+/// Builds and previews the offer of the authority of `asset` to `holder` (address text). Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_authority_propose(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    holder: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.authority_propose(asset, holder),
+    )
+}
+
+/// Builds and previews the acceptance of the authority of `asset` that was proposed to the held key's account. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_authority_accept(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.authority_accept(asset),
+    )
+}
+
+/// Builds and previews the withdrawal of the pending proposal of the authority of `asset`. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_authority_cancel(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.authority_cancel(asset),
+    )
+}
+
+/// Builds and previews the renouncement of the authority of `asset`, for good. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_authority_renounce(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.authority_renounce(asset),
+    )
+}
+
+/// Builds and previews a burn of `amount` base units of `asset`. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_burn_asset(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    amount: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.burn_asset(asset, amount),
+    )
+}
+
+/// Builds and previews the exit of `amount` base units of `asset` from this chain; the memo names the destination and is required. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_asset_exit(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    amount: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.asset_exit(asset, amount),
+    )
+}
+
+/// Builds and previews a time-locked transfer of `asset` (`entries` is JSON `[{ address, amount, unlockSlot }]`); the answer also holds `escrowIds`, the id of each entry's lock. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_time_lock_transfer(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    entries: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.time_lock_transfer(asset, entries),
+    )
+}
+
+/// Builds and previews the claim of time-locked entries of `asset` (`ids` is JSON `[lock id]`). Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_time_lock_claim(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    ids: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.time_lock_claim(asset, ids),
+    )
+}
+
+/// Builds and previews a hash time-locked transfer of `amount` of `asset` to `recipient`; the answer also holds `escrowIds`, the one id of the lock. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+#[allow(clippy::too_many_arguments)]
+pub fn draft_htlc_lock(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    recipient: &str,
+    amount: &str,
+    hash_lock: &str,
+    expiry_height: u32,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.htlc_lock(asset, recipient, amount, hash_lock, expiry_height),
+    )
+}
+
+/// Builds and previews the claim of the hash lock `lock_id` with `secret` (the claim makes the secret public). Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+#[allow(clippy::too_many_arguments)]
+pub fn draft_htlc_claim(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    lock_id: &str,
+    secret: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.htlc_claim(asset, lock_id, secret),
+    )
+}
+
+/// Builds and previews the refund of the hash lock `lock_id` to its sender, once its expiry is final. Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_htlc_refund(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    lock_id: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, _| builder.htlc_refund(asset, lock_id),
+    )
+}
+
+/// Builds and previews the swap that takes the maker's offer file `offer_file` (the offer's signatures are checked against the maker's key it carries, or left to the node). Built only where the milestone the relay's checked configuration
+/// states has the operation's switch on. See `draft_with`.
+pub fn draft_swap(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    offer_file: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Relay,
+        |builder, chain| builder.swap(&SignedOffer::from_file(chain, offer_file)?),
+    )
+}
+
+/// Prepares the offer of the held key's account as maker: `terms` is JSON `{ give: { asset, amount
+/// }, want: { asset, amount }, expiryHeight, makerNonce }` (the maker is the held key's account),
+/// and previews it. Nothing is signed until [`sign_offer`] gets the preview's digest. The offer
+/// holds only while the maker's nonce is `makerNonce`: any transaction of the maker that confirms
+/// cancels it. `makerNonce` is the maker's **confirmed** nonce (`nonce` of `accountDetails`,
+/// `confirmedNonce` of `signingFacts`), not the nonce of its next transaction, which is one more
+/// and which the node refuses at the swap (`offer_nonce_mismatch`). Leave it out when `key` is a
+/// signer made by [`account_signer`]: the offer then names the confirmed nonce of the record the
+/// signer was made from. A plain key handle knows no nonce, so there it is required. Returns JSON
+/// `{ draft, preview, digest }`.
+pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let (chain, _, _) = pinned_chain(held)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
+        let mut object: Map<String, Value> = serde_json::from_str(terms)
+            .map_err(|error| BindingError::argument(format!("the offer is not JSON: {error}")))?;
+        if object.contains_key("maker") {
+            return Err(BindingError::argument(
+                "the maker of an offer is the held key's account: leave it out",
+            ));
+        }
+        if !object.contains_key("makerNonce") {
+            let nonce = state
+                .accounts
+                .items
+                .get(&key)
+                .and_then(|account| account.confirmed_nonce)
+                .ok_or_else(|| BindingError::argument(MAKER_NONCE_REQUIRED))?;
+            object.insert("makerNonce".to_owned(), json!(nonce.to_string()));
+        }
+        // The same refusal as the direct expiry arguments: a height that is not a whole number
+        // from 0 to 4294967295 names its field and its limit.
+        if let Some(height) = object.get("expiryHeight")
+            && !height
+                .as_u64()
+                .is_some_and(|height| height <= u64::from(u32::MAX))
+        {
+            return Err(out_of_range("expiryHeight", u32::MAX));
+        }
+        object.insert("maker".to_owned(), json!(signing.address));
+        let offer = Offer::new(&chain, &Value::Object(object).to_string())?;
+        let text = offer.preview();
+        hold_preview(state, link, key, Pending::Offer(Box::new(offer)), &text)
+    })
+}
+
+/// Why an offer without `makerNonce` is refused where no confirmed nonce is known.
+const MAKER_NONCE_REQUIRED: &str = "makerNonce is missing: it is the maker's confirmed nonce (the nonce of accountDetails, not the next one), which only a signer made by accountSigner from the account's details can supply";
+
+/// The members an offer's preview is written with, which must still hold when it is signed.
+const OFFER_SHARED: [&str; 7] = [
+    "kind",
+    "id",
+    "maker",
+    "give",
+    "want",
+    "expiryHeight",
+    "makerNonce",
+];
+
+/// Signs the offer whose preview the maker confirmed (by its digest) with the held key as member
+/// 0. A different digest is `PreviewMismatch` and nothing is signed. The draft is spent. Returns
+/// the offer file the taker's wallet takes. A first transaction of the maker's account is not yet
+/// made, so an offer of an account that has never sent carries its key.
+pub fn sign_offer(draft: u32, digest: &str, carry_key: bool) -> Result<String> {
+    with(|state| {
+        let held = state.drafts.items.get(&draft).ok_or_else(released)?;
+        if held.digest != digest {
+            return Err(BindingError::new(
+                "PreviewMismatch",
+                "the confirmation is not of the preview of this draft: nothing was signed",
+            ));
+        }
+        let Pending::Offer(offer) = &held.pending else {
+            return Err(BindingError::argument(
+                "this draft is not an offer: transactions are signed by sign",
+            ));
+        };
+        let again: Value = serde_json::from_str(&offer.preview())
+            .map_err(|_| BindingError::new("BadResponse", "the preview could not be read"))?;
+        if OFFER_SHARED
+            .iter()
+            .any(|member| again.get(member) != held.preview.get(member))
+        {
+            return Err(BindingError::new(
+                "PreviewMismatch",
+                "the offer is not the one that was shown: nothing was signed",
+            ));
+        }
+        let signing = signing_of(&state.keys, &state.accounts, held.key)?;
+        let signed = offer.sign(&signing.signers, carry_key)?;
+        let file = signed.to_file();
+        state.drafts.items.remove(&draft);
+        Ok(file)
+    })
+}
+
+/// What a received offer file says, in JSON `{ id, maker, give, want, expiryHeight, makerNonce,
+/// signers, carriedKey }`, read for the link's checked chain. The file's signatures are not
+/// checked here: the swap's own preview is what a taker confirms.
+pub fn offer_read(link: u32, offer_file: &str) -> Result<String> {
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let (chain, _, _) = pinned_chain(held)?;
+        Ok(SignedOffer::from_file(&chain, offer_file)?.summary())
+    })
+}
+
+/// A new random secret for a hash lock, 64 hexadecimal digits. The caller keeps it in the
+/// wallet's sealed storage until the claim and shows it to nobody before.
+pub fn htlc_secret_new() -> Result<String> {
+    offer::new_secret()
+}
+
+/// The hash lock of `secret` (64 hexadecimal digits): 64 hexadecimal digits.
+pub fn htlc_hash_lock(secret: &str) -> Result<String> {
+    offer::hash_lock(secret)
+}
+
 /// Prepares the held key's account's permission for `claimant` (address text) to claim its name
 /// `name`, bound to the account's confirmed nonce `holder_nonce` (a decimal string from the
 /// relay's `accountDetails`) and void from the height `expiry`, and previews it. Nothing is
@@ -993,11 +1810,11 @@ pub fn draft_name_authorization(
     with(|state| {
         let held = state.links.items.get(&link).ok_or_else(released)?;
         let (chain, _, _) = pinned_chain(held)?;
-        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
         let authorization = Authorization::new(
             &chain,
             name,
-            &signer.address,
+            signing.address,
             claimant,
             holder_nonce,
             expiry,
@@ -1040,7 +1857,7 @@ pub fn sign_name_authorization(draft: u32, digest: &str) -> Result<String> {
         }
         let Pending::Authorization(authorization) = &held.pending else {
             return Err(BindingError::argument(
-                "this draft is a transaction: it is signed by sign",
+                "this draft is not a name authorization: a transaction is signed by sign",
             ));
         };
         // The preview is written again from the authorization and must still be the one shown.
@@ -1055,8 +1872,8 @@ pub fn sign_name_authorization(draft: u32, digest: &str) -> Result<String> {
                 "the authorization is not the one that was shown: nothing was signed",
             ));
         }
-        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
-        let signed = authorization.sign(&[(0, &signer.key)])?;
+        let signing = signing_of(&state.keys, &state.accounts, held.key)?;
+        let signed = authorization.sign(&signing.signers)?;
         let answer = signed.to_json(&held.chain);
         state.drafts.items.remove(&draft);
         Ok(answer)
@@ -1078,7 +1895,7 @@ pub fn sign(draft: u32, digest: &str) -> Result<String> {
         }
         let Pending::Transaction(transaction) = &held.pending else {
             return Err(BindingError::argument(
-                "this draft is a name authorization: it is signed by signNameAuthorization",
+                "this draft is not a transaction: a name authorization is signed by signNameAuthorization, an offer by signOffer",
             ));
         };
         // A full table is refused before anything is signed, and the draft stays held, so the
@@ -1086,8 +1903,9 @@ pub fn sign(draft: u32, digest: &str) -> Result<String> {
         if state.signed.items.len() >= MAX_HELD {
             return Err(full("signed transactions"));
         }
-        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
-        let (signed, read) = sign_checked(transaction, &signer.key, &held.chain, &held.preview)?;
+        let signing = signing_of(&state.keys, &state.accounts, held.key)?;
+        let (signed, read) =
+            sign_checked(transaction, &signing.signers, &held.chain, &held.preview)?;
         state.drafts.items.remove(&draft);
         let id = signed.id();
         let number = state.number();

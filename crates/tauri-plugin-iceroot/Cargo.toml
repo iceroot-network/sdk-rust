@@ -49,6 +49,13 @@ serde_json = "1"
 tauri = { version = "2.12", default-features = false }
 zeroize = "1.9"
 
+# The validator's own builders (register, update, resign, revoke, share declaration) are in a build
+# for the desktop only: the phone's build (Android, iOS) never holds the code that builds them, as
+# the browser's module does not. Tauri's `desktop` is every target but these two, and the commands
+# that use the builders are `cfg(desktop)`.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+iceroot-sdk-bindings = { path = "../iceroot-sdk-bindings", default-features = false, features = ["id", "validator-builders"] }
+
 [build-dependencies]
 tauri-plugin = { version = "2.7", features = ["build"] }
 

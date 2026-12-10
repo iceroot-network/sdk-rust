@@ -79,6 +79,16 @@ test("the module exports exactly the allow-list and imports only its glue", () =
   for (const name of exported) assert.ok(!/^sdk_/.test(name) && name !== "call");
 });
 
+test("the browser module exports no validator function and no builder of one", () => {
+  const exported = WebAssembly.Module.exports(new WebAssembly.Module(wasmBytes)).map((entry) => entry.name);
+  for (const name of exported) {
+    assert.ok(!/validator|resign|revoke|sharedeclare|consensus/i.test(name), `${name} is a validator function`);
+  }
+  for (const name of ["validatorRegister", "validatorUpdate", "validatorResign", "shareDeclare", "draftValidatorRegister", "draftValidatorUpdate", "draftValidatorResign", "draftShareDeclare"]) {
+    assert.equal(typeof glue[name], "undefined", `${name} is not in the glue`);
+  }
+});
+
 test("a typed phrase and a password are overwritten in the caller's own arrays", () => {
   const phrase = enc(PHRASE);
   const password = enc(PASSWORD);
@@ -254,4 +264,52 @@ test("a message and a sign-in are signed through the glue, leave public data onl
   glue.lock();
   glue.wipeStack();
   assert.equal(Buffer.from(instance.exports.memory.buffer).indexOf(secrets.keySeed), -1, "no seed after signing and lock");
+});
+
+test("an expiry height outside 0 to 4294967295 is refused through the glue, not wrapped to another one", () => {
+  // The next block is 100: an offer that expires at 101 is open, one that expires at 100 is not.
+  glue.checkOfferExpiry("100", 101);
+  glue.checkOfferExpiry("100", "101");
+  for (const bad of [4294967296, -1, 1.5, Number.NaN, Infinity, "abc", "-1", "1.5", "4294967296", "", "1e3", " 7", null, undefined, {}, true]) {
+    assert.throws(
+      () => glue.checkOfferExpiry("100", bad),
+      (e) => e.name === "InvalidArgument" && /whole number/.test(e.message),
+      `${String(bad)} is refused`,
+    );
+  }
+  // The decimals of an asset are 0 to 18, and a hash lock's expiry is judged the same way.
+  assert.throws(() => glue.checkHtlcExpiry(0, 0, 0, "100", 4294967296), (e) => e.name === "InvalidArgument" && e.details.problem === "out-of-range");
+  assert.throws(() => glue.checkTimeLockMinimum(0, 0, 0, 256, "[]"), (e) => e.name === "InvalidArgument" && e.details.field === "decimals");
+  assert.throws(() => glue.checkTimeLockMinimum(0, 0, 0, -1, "[]"), (e) => e.name === "InvalidArgument");
+});
+
+test("a count, an index and the sizes of a signing fact outside 0 to 4294967295 are refused through the glue, not wrapped", () => {
+  const refusedAs = (call, field) =>
+    assert.throws(
+      call,
+      (e) => e.name === "InvalidArgument" && e.details.problem === "out-of-range" && e.details.field === field,
+      `${field} is refused`,
+    );
+  for (const bad of [4294967296, 4294972296, -1, 1.5, Number.NaN, "abc", "-1", "1.5"]) {
+    refusedAs(() => glue.walletUnlock(PROFILE, "{}", enc(PASSWORD), bad), "count");
+    refusedAs(() => glue.walletReveal(PROFILE, "{}", enc(PASSWORD), bad, ADDRESS0), "index");
+    refusedAs(() => glue.signingFacts("{}", "[]", 0, "TRANSFER", bad, 1), "length");
+    refusedAs(() => glue.signingFacts("{}", "[]", 0, "TRANSFER", 1, bad), "signatures");
+  }
+});
+
+test("a refusal of a check has its own named problem code through the glue", () => {
+  const refused = (call) => {
+    try {
+      call();
+    } catch (e) {
+      return e;
+    }
+    assert.fail("the call was not refused");
+  };
+  const expired = refused(() => glue.checkOfferExpiry("100", 100));
+  assert.equal(expired.name, "BuildRefused");
+  assert.equal(expired.details.problem, "offer-expired");
+  assert.equal(expired.details.expiry, 100);
+  assert.equal(expired.details.height, "100");
 });

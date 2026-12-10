@@ -139,6 +139,7 @@ fn status_options_and_fees_follow_the_examples() {
         operation: "TRANSFER".into(),
         size: 5426,
         signatures: 1,
+        units: None,
     }];
     let call = api.fees(&asked).unwrap();
     sends(&call, "/network/fees", "network-fees.request.json");
@@ -150,6 +151,7 @@ fn status_options_and_fees_follow_the_examples() {
         operation: "VOTE".into(),
         size: 5426,
         signatures: 1,
+        units: None,
     }];
     let err = api
         .fees(&other)
@@ -515,6 +517,7 @@ fn every_stamped_route_holds_the_relay_to_the_pinned_chain() {
         operation: "TRANSFER".into(),
         size: 5426,
         signatures: 1,
+        units: None,
     }];
     let refused = |result: Result<(), Error>| match result {
         Err(Error::WrongChain(ChainMismatch::GenesisHash { expected, actual })) => {
@@ -720,10 +723,27 @@ fn the_error_table_decides_whether_to_try_again() {
 
 #[test]
 fn types_keep_the_shapes_of_the_specification() {
-    assert_eq!(
-        OperationType::from("SWAP".to_owned()),
-        OperationType::Other("SWAP".to_owned())
-    );
+    // Every type of the asset group has a name of its own, in both directions.
+    for name in [
+        "ASSET_CREATE",
+        "ASSET_METADATA_UPDATE",
+        "AUTHORITY_PROPOSE",
+        "AUTHORITY_ACCEPT",
+        "AUTHORITY_CANCEL",
+        "AUTHORITY_RENOUNCE",
+        "TIME_LOCK_TRANSFER",
+        "TIME_LOCK_CLAIM",
+        "HTLC_LOCK",
+        "HTLC_CLAIM",
+        "HTLC_REFUND",
+        "SWAP",
+        "ASSET_EXIT",
+    ] {
+        let parsed = OperationType::from(name.to_owned());
+        assert!(!matches!(parsed, OperationType::Other(_)), "{name}");
+        assert_eq!(String::from(parsed), name);
+    }
+    assert_eq!(OperationType::from("SWAP".to_owned()), OperationType::Swap);
     assert_eq!(String::from(OperationType::NameClaim), "NAME_CLAIM");
     // `EVIDENCE` is a name of its own, in both directions, and never `Other`.
     assert_eq!(

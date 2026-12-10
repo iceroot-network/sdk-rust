@@ -16,6 +16,7 @@
 //! | `idFinalityWaitFeed` | `wait`, `status`, `headers`, `body` | the next step |
 //! | `idFinalityWaitRelease` | `wait` | nothing |
 //! | `idProfileFinality` | `profile`, `configuration` | `{ capabilities }`: the profile's capabilities once the relay's `finalityConfiguration` answer is read |
+//! | `idProfileMilestone` | `profile`, `configuration` | `{ capabilities }`: the profile's capabilities once the relay's `networkConfiguration` answer is read: `assets`, `migration-exit`, `time-locks`, `htlc` and `swaps` follow the milestone's switches |
 //!
 //! A request is `{ method, path, query, body, target, headers }` and a step is the JSON of
 //! `iceroot_sdk_bindings::id::wait`. `headers` is a JSON array of `[name, value]` pairs and `body`
@@ -25,7 +26,9 @@
 
 use std::collections::BTreeMap;
 
-use iceroot_sdk_bindings::id::api::{Session as RelaySession, profile_with_finality};
+use iceroot_sdk_bindings::id::api::{
+    Session as RelaySession, profile_with_finality, profile_with_milestone,
+};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::id::wait::FinalityWait;
@@ -250,6 +253,10 @@ impl IdState {
             }
             "idProfileFinality" => {
                 let with = profile_with_finality(&profile(v)?, text(v, "configuration")?)?;
+                Ok(json!({"capabilities": iceroot_sdk_bindings::profile::capabilities(&with)}))
+            }
+            "idProfileMilestone" => {
+                let with = profile_with_milestone(&profile(v)?, text(v, "configuration")?)?;
                 Ok(json!({"capabilities": iceroot_sdk_bindings::profile::capabilities(&with)}))
             }
             _ => Err(BindingError::argument("unknown operation")),

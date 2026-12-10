@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-check-time-lock-minimum"
+description = "Enables the id_check_time_lock_minimum command without any pre-configured scope."
+commands.allow = ["id_check_time_lock_minimum"]
+
+[[permission]]
+identifier = "deny-id-check-time-lock-minimum"
+description = "Denies the id_check_time_lock_minimum command without any pre-configured scope."
+commands.deny = ["id_check_time_lock_minimum"]

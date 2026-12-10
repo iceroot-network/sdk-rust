@@ -433,6 +433,7 @@ impl Profile {
                 Capability::Burn,
                 Capability::Vote,
                 Capability::ValidatorRegistration,
+                Capability::ValidatorResignation,
                 Capability::SecondKey,
                 Capability::KeyRotation,
                 Capability::Multisig,
@@ -488,6 +489,33 @@ impl Profile {
         let capabilities = self
             .capabilities
             .with(Capability::Finality, configuration.enforced());
+        Profile {
+            capabilities,
+            ..self
+        }
+    }
+
+    /// The same profile with the capabilities of the asset release read from the four switches of
+    /// the milestone the relay's configuration states: [`Capability::Assets`] and
+    /// [`Capability::MigrationExit`] with `assets` (native assets, their authority and the exit),
+    /// [`Capability::TimeLocks`], [`Capability::Htlc`] and [`Capability::Swaps`]. Never assumed:
+    /// a profile that has not been given a configuration keeps them off, and a later one that
+    /// switches a feature off switches the capability off again. The builders refuse an operation
+    /// whose switch is off in any case.
+    pub fn with_asset_release(
+        self,
+        assets: bool,
+        time_locks: bool,
+        htlc: bool,
+        swaps: bool,
+    ) -> Profile {
+        let capabilities = self
+            .capabilities
+            .with(Capability::Assets, assets)
+            .with(Capability::MigrationExit, assets)
+            .with(Capability::TimeLocks, time_locks)
+            .with(Capability::Htlc, htlc)
+            .with(Capability::Swaps, swaps);
         Profile {
             capabilities,
             ..self
@@ -552,6 +580,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_asset_capabilities_follow_the_switches_of_the_milestone() {
+        let id = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
+        let on = id.clone().with_asset_release(true, true, false, true);
+        for capability in [
+            Capability::Assets,
+            Capability::MigrationExit,
+            Capability::TimeLocks,
+            Capability::Swaps,
+        ] {
+            assert!(on.capabilities().has(capability), "{capability}");
+        }
+        assert!(!on.capabilities().has(Capability::Htlc));
+        // A later configuration that switches them off switches the capabilities off again.
+        let off = on.with_asset_release(false, false, false, false);
+        assert_eq!(off.capabilities(), id.capabilities());
+    }
+
+    #[test]
     fn the_id_profile_has_the_capabilities_of_its_builders() {
         let id = Profile::id_devnet(IdDevnetOptions::default()).unwrap();
         assert_eq!(id.id(), "id-devnet");
@@ -568,6 +614,7 @@ mod tests {
                 "burn",
                 "vote",
                 "validator-registration",
+                "validator-resignation",
                 "second-key",
                 "key-rotation",
                 "multisig",
@@ -577,9 +624,11 @@ mod tests {
             ]
         );
         for off in [
-            Capability::ValidatorResignation,
             Capability::ValidatorNames,
             Capability::Assets,
+            Capability::TimeLocks,
+            Capability::Htlc,
+            Capability::Swaps,
             Capability::Finality,
             Capability::HistorySearch,
             Capability::LiveEvents,

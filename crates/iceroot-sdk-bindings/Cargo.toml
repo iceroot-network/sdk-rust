@@ -19,6 +19,14 @@ default = ["id"]
 # The `id` module: ML-DSA-65 keys, Bech32m addresses, the builders of the chain's transactions,
 # the node API of version 2 and the version 2 sign-in message.
 id = ["dep:iceroot-sdk-id"]
+# The validator's own builders of the `id` module: `Builder::validator_register`,
+# `validator_update`, `validator_resign` and `share_declare`. Off by default, and off in every
+# build of the browser: a browser or a mobile wallet does not register, update, resign or revoke a
+# validator and does not declare a reward share, so neither the browser's WebAssembly module nor
+# the phone's build holds the code that builds them. A build for the desktop, the SDKs and a
+# validator's own tools turns it on. tools/check-deps.sh and the wasm crate's tests keep it out of
+# `iceroot-sdk-wasm`.
+validator-builders = ["id"]
 # The `legacy` module: the ownership proofs of Solar addresses, from the legacy proof package
 # (`iceroot-sdk-legacy`, pinned to the last classical release). Off by default; a host that wants
 # the proofs turns it on, and a host that does not links none of the classical formats.
@@ -68,7 +76,9 @@ required-features = ["id"]
 
 [[test]]
 name = "id_vectors"
-required-features = ["id"]
+# Heartwood's vectors include the validator's operations: all of them are replayed through the
+# builders, so this test needs the validator's.
+required-features = ["id", "validator-builders"]
 
 [[test]]
 name = "id_indexer"

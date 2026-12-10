@@ -16,9 +16,11 @@
 
 use std::collections::BTreeMap;
 
+use heartwood_crypto::assets::fees::{AssetFeeKey, addon_bytes_for, root_to_base_units};
 use heartwood_crypto::managers::Params;
 use heartwood_crypto::transactions::registry::OperationKind;
-use heartwood_crypto::utils::fee_floor::{FeeError, addon_key, fee_floor};
+use heartwood_crypto::transactions::types::{Operation, ROOT_ASSET};
+use heartwood_crypto::utils::fee_floor::{FeeError, addon_key, fee_floor, fee_floor_times};
 
 use crate::error::FeeProblem;
 
@@ -59,6 +61,23 @@ impl FeeSchedule {
         Ok(self)
     }
 
+    /// The same schedule with the surcharges of the asset release (`docs/spec/assets.md`, section
+    /// 8) at this schedule's base rate: 75 ROOT to create an asset; 1 ROOT for a metadata update,
+    /// each authority operation, each entry of a time-locked transfer and a hash lock; none for
+    /// claims, refunds, swaps and exits. A network's own entry sets its values: use
+    /// [`FeeSchedule::from_params`] for those. A base rate at which a surcharge is not a whole
+    /// number of bytes is [`FeeProblem::AddonRange`].
+    pub fn with_asset_release(mut self) -> Result<FeeSchedule, FeeProblem> {
+        for key in AssetFeeKey::ALL {
+            let base_units =
+                root_to_base_units(key.release_surcharge_root()).ok_or(FeeProblem::Overflow)?;
+            let bytes =
+                addon_bytes_for(base_units, self.min_fee).map_err(|_| FeeProblem::AddonRange)?;
+            self.addon_bytes.insert(key.name(), bytes);
+        }
+        Ok(self)
+    }
+
     /// The values of the milestone `params` (as the node's configuration gives them).
     /// A value the milestone does not set is [`FeeProblem::Unset`]; an operation it does not name
     /// has a surcharge of 0.
@@ -70,7 +89,9 @@ impl FeeSchedule {
             .witness_allowance
             .ok_or(FeeProblem::Unset("dynamicFees.witnessAllowance"))?;
         let mut schedule = FeeSchedule::new(min_fee, u64::from(allowance))?;
-        for kind in OperationKind::ALL {
+        // The thirteen surcharges of the asset release are set by a milestone that carries it; a
+        // milestone without them leaves them out, and none is applied.
+        for kind in OperationKind::ALL.into_iter().chain(OperationKind::ASSETS) {
             if let Some(key) = addon_key(kind)
                 && let Some(bytes) = params.addon_bytes(key)
             {
@@ -123,6 +144,46 @@ impl FeeSchedule {
             .and_then(|key| self.addon_bytes.get(key))
             .copied()
             .unwrap_or(0)
+    }
+
+    /// The least fee in base units of the transaction that carries `operation`, `length` bytes
+    /// long with `signatures` signatures: [`FeeSchedule::floor`] of its kind, except where the
+    /// operation and not only its kind decides. A `BURN` of an asset other than ROOT pays the
+    /// size term alone (its surcharge is 0), where a ROOT `BURN` has a floor of 0, and a
+    /// `TIME_LOCK_TRANSFER` pays its surcharge once per entry
+    /// (`docs/spec/assets.md`, sections 2 and 8).
+    pub fn floor_of(
+        &self,
+        operation: &Operation,
+        length: usize,
+        signatures: usize,
+    ) -> Result<u128, FeeProblem> {
+        let (addon, times) = match operation {
+            Operation::Burn(burn) if burn.asset_id != ROOT_ASSET => (0, 1),
+            Operation::TimeLockTransfer(transfer) => (
+                u128::from(self.addon_bytes(OperationKind::TimeLockTransfer)),
+                u128::from(transfer.units().max(1)),
+            ),
+            other => {
+                let kind = other.kind();
+                if addon_key(kind).is_none() {
+                    return Ok(0);
+                }
+                (u128::from(self.addon_bytes(kind)), 1)
+            }
+        };
+        fee_floor_times(
+            u64::try_from(length).unwrap_or(u64::MAX),
+            u64::try_from(signatures).unwrap_or(u64::MAX),
+            self.witness_allowance,
+            addon,
+            times,
+            self.min_fee,
+        )
+        .map_err(|error| match error {
+            FeeError::AmountOverflow => FeeProblem::Overflow,
+            FeeError::Unset(key) => FeeProblem::Unset(key),
+        })
     }
 
     /// The least fee in base units of a transaction of `kind` that is `length` bytes long with

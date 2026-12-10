@@ -32,10 +32,12 @@
 //! A rate limit (HTTP 429) is [`Error::RateLimited`] with the wait the node asked for; the
 //! transport waits and sends the same [`Call`] again.
 
+mod bodies;
 mod error;
 mod finality;
 mod finality_routes;
 mod indexer;
+mod locks;
 mod name_facts;
 mod records;
 mod routes;
@@ -44,6 +46,7 @@ mod submit;
 mod types;
 pub mod wait;
 
+pub use bodies::*;
 pub use error::{ChainMismatch, Error, ErrorCode, IndexerProblem, NodeError};
 pub use finality::{
     ElectionChange, ElectionEntry, ElectionFinality, ElectionRanking, FinalityConfiguration,
@@ -52,12 +55,16 @@ pub use finality::{
     ValidatorFinality,
 };
 pub use indexer::*;
+pub use locks::{
+    AccountLock, AccountLockSummary, AccountLocks, AssetExit, AssetExits, AtHeight, ExitMemo, Lock,
+    LockAnswer, LockKind, LockRole, LockState, RecipientLock, SenderLock,
+};
 pub use name_facts::NameFacts;
 pub use records::{
-    Asset, AssetAnswer, AssetCounters, AssetPage, NameAnswer, NameRecord, RootTotals, RoundAnswer,
-    RoundSeat, Validator, ValidatorAnswer, ValidatorAttestation, ValidatorId, ValidatorKey,
-    ValidatorKeys, ValidatorPage, ValidatorRanking, ValidatorStatus, ValidatorTerms, Voter,
-    VoterPage,
+    Asset, AssetAnswer, AssetCounters, AssetCreated, AssetMetadataPointer, AssetPage, NameAnswer,
+    NameRecord, RootTotals, RoundAnswer, RoundSeat, Validator, ValidatorAnswer,
+    ValidatorAttestation, ValidatorId, ValidatorKey, ValidatorKeys, ValidatorPage,
+    ValidatorRanking, ValidatorStatus, ValidatorTerms, Voter, VoterPage,
 };
 pub use routes::{Api, Call, ChainPin, Paging, Unchecked, network_list};
 pub use scalar::{AmountValue, Hash32};

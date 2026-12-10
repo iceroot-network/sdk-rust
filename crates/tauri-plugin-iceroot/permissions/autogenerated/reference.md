@@ -47,6 +47,9 @@ needs, is `allow-keystore-decrypt`.
 - `allow-id-draft-htlc-claim`
 - `allow-id-draft-htlc-refund`
 - `allow-id-draft-swap`
+- `allow-id-draft-second-key-register`
+- `allow-id-draft-key-rotate`
+- `allow-id-draft-multisig-register`
 - `allow-id-draft-offer`
 - `allow-id-offer-sign`
 - `allow-id-offer-read`
@@ -467,6 +470,58 @@ Denies the id_draft_htlc_refund command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-id-draft-key-rotate`
+
+</td>
+<td>
+
+Enables the id_draft_key_rotate command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-key-rotate`
+
+</td>
+<td>
+
+Denies the id_draft_key_rotate command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-multisig-register`
+
+</td>
+<td>
+
+Enables the id_draft_multisig_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-multisig-register`
+
+</td>
+<td>
+
+Denies the id_draft_multisig_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:allow-id-draft-name-authorization`
 
 </td>
@@ -590,6 +645,32 @@ Enables the id_draft_release command without any pre-configured scope.
 <td>
 
 Denies the id_draft_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-second-key-register`
+
+</td>
+<td>
+
+Enables the id_draft_second_key_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-second-key-register`
+
+</td>
+<td>
+
+Denies the id_draft_second_key_register command without any pre-configured scope.
 
 </td>
 </tr>

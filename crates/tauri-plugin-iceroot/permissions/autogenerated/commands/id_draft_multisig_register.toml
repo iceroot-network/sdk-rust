@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-draft-multisig-register"
+description = "Enables the id_draft_multisig_register command without any pre-configured scope."
+commands.allow = ["id_draft_multisig_register"]
+
+[[permission]]
+identifier = "deny-id-draft-multisig-register"
+description = "Denies the id_draft_multisig_register command without any pre-configured scope."
+commands.deny = ["id_draft_multisig_register"]

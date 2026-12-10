@@ -463,6 +463,95 @@ pub(crate) async fn draft_authority_renounce(
     .await
 }
 
+/// Builds the registration of the held key `second_key` as the second key of the held key's
+/// account, with its proof of possession made here, and previews it. From the next transaction on,
+/// every transaction of the account needs both keys' signatures. See [`draft_with`].
+pub(crate) async fn draft_second_key_register(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    second_key: u64,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| {
+            let proven = state.with_id_key(&page.label, second_key, |held| {
+                Ok(builder.prove("second", held)?)
+            })?;
+            Ok(builder.second_key_register(&proven)?)
+        },
+    )
+    .await
+}
+
+/// Builds the replacement of the `account` key or the `second` key of the held key's account by
+/// the held key `new_key`, with its proof of possession made here, and previews it. See
+/// [`draft_with`].
+pub(crate) async fn draft_key_rotate(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    target: &str,
+    new_key: u64,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| {
+            // The proof is made for the target's role; any other target is refused.
+            let role = match target {
+                "account" | "second" => target,
+                _ => {
+                    return Err(Error::from(iceroot_sdk_bindings::BindingError::argument(
+                        "a rotation target is \"account\" or \"second\"",
+                    )));
+                }
+            };
+            let proven =
+                state.with_id_key(&page.label, new_key, |held| Ok(builder.prove(role, held)?))?;
+            Ok(builder.key_rotate(target, &proven)?)
+        },
+    )
+    .await
+}
+
+/// Builds the conversion of the held key's account to `threshold` of `members` (a JSON array of 2
+/// to 5 public keys in hexadecimal text, in the member numbering) and previews it. See
+/// [`draft_with`].
+pub(crate) async fn draft_multisig_register(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    threshold: u8,
+    members: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| Ok(builder.multisig_register(threshold, members)?),
+    )
+    .await
+}
+
 /// Builds and previews a burn of `amount` base units of `asset`. Built only where the milestone the relay's configuration states has
 /// the operation's switch on. See [`draft_with`].
 pub(crate) async fn draft_burn_asset(

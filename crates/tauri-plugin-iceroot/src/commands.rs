@@ -481,6 +481,62 @@ pub(crate) async fn id_draft_authority_renounce<R: Runtime>(
     id::draft_authority_renounce(&state, &page, link, key, &asset, memo.as_deref()).await
 }
 
+/// Builds and previews the registration of the held key `second_key` as the account's second key;
+/// its proof of possession is made here.
+#[command]
+pub(crate) async fn id_draft_second_key_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    second_key: u64,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_second_key_register(&state, &page, link, key, second_key, memo.as_deref()).await
+}
+
+/// Builds and previews the replacement of the `account` key or the `second` key by the held key
+/// `new_key`; its proof of possession is made here.
+#[command]
+pub(crate) async fn id_draft_key_rotate<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    target: String,
+    new_key: u64,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_key_rotate(&state, &page, link, key, &target, new_key, memo.as_deref()).await
+}
+
+/// Builds and previews the conversion of the account to `threshold` of `members` (a JSON array of 2
+/// to 5 public keys in hexadecimal text).
+#[command]
+pub(crate) async fn id_draft_multisig_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    threshold: u8,
+    members: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_multisig_register(
+        &state,
+        &page,
+        link,
+        key,
+        threshold,
+        &members,
+        memo.as_deref(),
+    )
+    .await
+}
+
 /// Builds and previews a burn of `amount` base units of `asset`.
 #[command]
 pub(crate) async fn id_draft_burn_asset<R: Runtime>(

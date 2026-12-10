@@ -841,6 +841,137 @@ fn a_swap_offer_is_confirmed_signed_by_its_maker_and_taken() {
     );
 }
 
+/// The key id of a held key's public key, as the previews of the key operations write it.
+fn key_id_of(public_key: &str) -> String {
+    use iceroot_sdk_id::wire::{AnyPublicKey, SchemeId};
+    let bytes: Vec<u8> = (0..public_key.len() / 2)
+        .map(|at| u8::from_str_radix(&public_key[2 * at..2 * at + 2], 16).unwrap())
+        .collect();
+    let key = AnyPublicKey::from_bytes(SchemeId::MlDsa65, &bytes).unwrap();
+    key.key_id()
+        .0
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn a_second_key_a_rotation_and_a_multisig_are_previewed_with_their_keys_and_signed() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let profile = relay.profile();
+    let held: Vec<_> = (1..=3)
+        .map(|index| {
+            id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, index).unwrap()
+        })
+        .collect();
+
+    let second = run(id::draft_second_key_register(
+        &state,
+        &page,
+        link,
+        key,
+        held[0].key,
+        None,
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &second);
+    assert_eq!(preview["kind"], "second-key-register");
+    assert_eq!(
+        preview["operation"],
+        json!({ "keyId": key_id_of(&held[0].public_key) })
+    );
+    // A key that is not held builds nothing.
+    assert_eq!(
+        run(id::draft_second_key_register(
+            &state, &page, link, key, 9_999, None
+        ))
+        .unwrap_err()
+        .code(),
+        "KeyReleased"
+    );
+
+    for target in ["account", "second"] {
+        let rotation = run(id::draft_key_rotate(
+            &state,
+            &page,
+            link,
+            key,
+            target,
+            held[1].key,
+            None,
+        ))
+        .unwrap();
+        let preview = confirm(&state, &page, &rotation);
+        assert_eq!(preview["kind"], "key-rotate");
+        assert_eq!(
+            preview["operation"],
+            json!({ "target": target, "newKeyId": key_id_of(&held[1].public_key) })
+        );
+    }
+    assert_eq!(
+        run(id::draft_key_rotate(
+            &state,
+            &page,
+            link,
+            key,
+            "node",
+            held[1].key,
+            None
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidArgument"
+    );
+
+    let members = json!([held[0].public_key, held[1].public_key, held[2].public_key]).to_string();
+    let registration = run(id::draft_multisig_register(
+        &state, &page, link, key, 2, &members, None,
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &registration);
+    assert_eq!(preview["kind"], "multisig-register");
+    assert_eq!(
+        preview["operation"],
+        json!({
+            "threshold": 2,
+            "memberCount": 3,
+            "members": [
+                key_id_of(&held[0].public_key),
+                key_id_of(&held[1].public_key),
+                key_id_of(&held[2].public_key),
+            ],
+        })
+    );
+    // A threshold above the members is refused.
+    assert!(
+        run(id::draft_multisig_register(
+            &state, &page, link, key, 4, &members, None
+        ))
+        .is_err()
+    );
+}
+
+/// The three key operations are for every platform: in the handler with no platform condition and
+/// in the default permission set.
+#[test]
+fn the_key_operations_are_in_the_handler_and_the_default_set_for_every_platform() {
+    let lib = include_str!("lib.rs");
+    let default = include_str!("../permissions/default.toml");
+    for name in [
+        "id_draft_second_key_register",
+        "id_draft_key_rotate",
+        "id_draft_multisig_register",
+    ] {
+        let at = lib.find(&format!("commands::{name},")).unwrap();
+        assert!(
+            !lib[..at].trim_end().ends_with(')'),
+            "{name} has a platform condition"
+        );
+        assert!(default.contains(&format!("\"allow-{}\"", name.replace('_', "-"))));
+    }
+}
+
 #[cfg(desktop)]
 #[test]
 fn a_validator_resigns_and_declares_its_share_on_the_desktop() {

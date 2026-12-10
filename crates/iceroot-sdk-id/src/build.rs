@@ -41,7 +41,7 @@ use crate::relay::MilestoneFacts;
 mod assets;
 mod names_validators;
 
-pub use self::assets::{AssetMetadata, NewAsset, TimeLockOutput};
+pub use self::assets::{AssetMetadata, NewAsset, TimeLockOutput, memo_names_a_destination};
 pub use self::names_validators::ValidatorKey;
 
 /// The bytes of a witness entry besides the signature and the key: the scheme, the member, the

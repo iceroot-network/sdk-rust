@@ -386,6 +386,49 @@ fn an_exit_needs_a_memo_and_never_carries_root() {
 }
 
 #[test]
+fn a_memo_that_shows_nothing_names_no_destination() {
+    let facts = facts_all();
+    let gold = AssetId::from_bytes([7; 32]);
+    // White space, and the code points the node's field rules refuse for being invisible: the
+    // zero-width space, the braille blank, the Hangul filler, a no-break space, the byte order
+    // mark, a variation selector, and any mix of them.
+    for memo in [
+        " ",
+        "   ",
+        "\t\n",
+        "\u{200B}",
+        "\u{2800}",
+        "\u{3164}",
+        "\u{00A0}",
+        "\u{FEFF}",
+        "\u{FE0F}",
+        "\u{2800} \u{200B}\u{3164}\u{3000}",
+    ] {
+        let refused = builder_with(&facts, 5)
+            .with_memo(memo)
+            .unwrap()
+            .asset_exit(gold, Amount::from_base_units(1))
+            .unwrap_err();
+        assert!(
+            matches!(refused, Error::Problem(BuildProblem::ExitNeedsMemo)),
+            "{memo:?} was built"
+        );
+    }
+    // One visible character is a memo, with or without blanks around it.
+    for memo in ["x", " 0xabc ", "\u{200B}a\u{2800}"] {
+        builder_with(&facts, 5)
+            .with_memo(memo)
+            .unwrap()
+            .asset_exit(gold, Amount::from_base_units(1))
+            .unwrap();
+    }
+    assert!(!iceroot_sdk_id::build::memo_names_a_destination(""));
+    assert!(iceroot_sdk_id::build::memo_names_a_destination(
+        "bridge:0x1"
+    ));
+}
+
+#[test]
 fn the_group_is_built_only_where_the_milestone_switches_it_on() {
     let gold = AssetId::from_bytes([7; 32]);
     let someone = key_of("vec/b").address();

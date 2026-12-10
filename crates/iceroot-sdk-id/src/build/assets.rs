@@ -12,6 +12,7 @@
 //! [`IdBuilder::with_milestone`], whose facts come from the node's configuration. Under the
 //! fresh genesis's rules the builders refuse them with `reserved_type`.
 
+use heartwood_crypto::assets::fields::{REFUSED_CODE_POINTS, SPACE_SEPARATORS};
 use heartwood_crypto::assets::{EscrowId, MetadataRef, MetadataUri};
 use heartwood_crypto::transactions::registry::OperationKind;
 use heartwood_crypto::transactions::types::{BodyError, Operation, ResignKind};
@@ -78,6 +79,23 @@ pub struct TimeLockOutput {
     pub amount: Amount,
     /// The first slot at which the entry can be claimed.
     pub unlock_slot: u32,
+}
+
+/// Whether an exit's memo shows anything a person could read as a destination: at least one
+/// character that is not white space and not an invisible code point. The invisible ones are the
+/// node's own table of the code points a name may never hold (`REFUSED_CODE_POINTS`: the
+/// controls, every default-ignorable code point such as U+200B, the braille blank U+2800 and the
+/// Hangul filler U+3164) and its space separators. The chain reads no memo, so this is the
+/// SDK's rule, not a consensus one: an empty memo and one of nothing visible lose the units alike.
+pub fn memo_names_a_destination(memo: &str) -> bool {
+    memo.chars().any(|c| {
+        let point = u32::from(c);
+        !(c.is_whitespace()
+            || SPACE_SEPARATORS.contains(&point)
+            || REFUSED_CODE_POINTS
+                .iter()
+                .any(|&(low, high)| (low..=high).contains(&point)))
+    })
 }
 
 fn wire(asset: AssetId) -> WireAsset {
@@ -179,13 +197,15 @@ impl IdBuilder {
     /// `ASSET_EXIT`: `amount` base units of `asset` leave this chain for another. The builder's
     /// memo is the destination, which the chain never reads: **an exit without a memo is
     /// refused** ([`BuildProblem::ExitNeedsMemo`]), because the units would be lost
-    /// (`docs/spec/assets.md` section 4.10). ROOT never exits (the node refuses it,
+    /// (`docs/spec/assets.md` section 4.10). A memo that shows nothing names no destination
+    /// either, so it is refused too: one of only white space, of invisible code points (U+200B,
+    /// U+2800 and U+3164 among them) or of both ([`memo_names_a_destination`]). ROOT never exits (the node refuses it,
     /// `root_cannot_exit`); this builder refuses it too ([`BuildProblem::RootCannotExit`]).
     pub fn asset_exit(&self, asset: AssetId, amount: Amount) -> Result<IdDraft, Error> {
         if asset.is_root() {
             return Err(BuildProblem::RootCannotExit.into());
         }
-        if self.memo.as_str().is_empty() {
+        if !memo_names_a_destination(self.memo.as_str()) {
             return Err(BuildProblem::ExitNeedsMemo.into());
         }
         self.asset_exit_unguarded(asset, amount)

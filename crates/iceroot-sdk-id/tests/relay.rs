@@ -346,6 +346,9 @@ fn the_nonce_and_the_fee_floor_come_from_the_account_and_the_pool() {
     )
     .unwrap();
     assert_eq!(facts.nonce, 2);
+    // An offer names the confirmed nonce, which is neither of those: here 0, with nonce 1 pooled.
+    assert_eq!(facts.confirmed_nonce, details.nonce);
+    assert!(facts.confirmed_nonce < facts.nonce - 1);
     // Nonce 1 is in the pool and carried the key; nonce 2 carries none.
     assert!(!facts.carries_key);
     assert_eq!(facts.fee_floor, 40_562_500_000_000_000);

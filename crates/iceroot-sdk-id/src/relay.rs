@@ -270,6 +270,11 @@ pub fn fee_schedule_for_next_block(fees: &Fees) -> Result<FeeSchedule, Error> {
 pub struct SigningFacts {
     /// The nonce of the next transaction.
     pub nonce: u64,
+    /// The account's confirmed nonce (`accountDetails`' `nonce`): the nonce a swap offer names,
+    /// which holds only while the account's nonce is still this (`docs/spec/assets.md` section 6).
+    /// It is not [`SigningFacts::nonce`], which is the one after the confirmed one and after the
+    /// pool's.
+    pub confirmed_nonce: u64,
     /// Whether the transaction carries the account key: exactly when its nonce is 1.
     pub carries_key: bool,
     /// The least fee, in base units, of the transaction of the size asked for.
@@ -296,6 +301,7 @@ pub fn signing_facts(
         .ok_or(BuildProblem::NonceExhausted)?;
     Ok(SigningFacts {
         nonce,
+        confirmed_nonce: details.nonce,
         carries_key: nonce == 1,
         fee_floor: schedule.floor(kind, length, signatures)?,
     })

@@ -43,9 +43,13 @@ impl Offer {
     /// The offer in JSON: `{ maker, give: { asset, amount }, want: { asset, amount },
     /// expiryHeight, makerNonce }`. The maker is address text; assets are 64 hexadecimal digits
     /// (the id of ROOT is 64 zeros); amounts and the nonce are decimal strings in base units; the
-    /// offer holds while the maker's nonce is `makerNonce` (the nonce the maker's next
-    /// transaction would have, so any transaction of the maker cancels the offer) and until the
-    /// height `expiryHeight`.
+    /// offer holds while the maker's nonce is `makerNonce` and until the height `expiryHeight`.
+    /// **`makerNonce` is the maker's confirmed nonce** (`nonce` of the node's account details,
+    /// `confirmedNonce` of the signing facts), not the nonce of its next transaction, which is one
+    /// more: the node refuses an offer of any other nonce at the swap (`offer_nonce_mismatch`).
+    /// Any transaction of the maker that confirms raises its nonce and so cancels the offer, so a
+    /// maker with a transaction in the pool waits for it before it signs an offer (a nonce of the
+    /// account that does not exist yet is 0).
     pub fn new(chain: &IdChainHandle, terms: &str) -> Result<Offer> {
         let object = json::parse_object(terms, "the offer")?;
         only(

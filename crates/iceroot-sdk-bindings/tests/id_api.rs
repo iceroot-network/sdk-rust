@@ -460,6 +460,9 @@ fn the_nonce_and_the_floor_of_the_next_transaction() {
     )
     .unwrap();
     assert_eq!(facts["nonce"], "2");
+    // The confirmed nonce is what an offer of the account names; the next nonce is the wrong one.
+    let confirmed: u64 = facts["confirmedNonce"].as_str().unwrap().parse().unwrap();
+    assert!(confirmed < 2, "{confirmed}");
     assert_eq!(facts["carriesKey"], false);
     assert!(facts["feeFloor"].as_str().unwrap().parse::<u128>().unwrap() > 0);
     // A transaction of the account read from the pool at nonce 5 raises it.

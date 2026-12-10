@@ -237,7 +237,8 @@ pub fn key_info(key: u32) -> Result<String, JsValue> {
 /// The signer of an account from its record (`accountDetails`, decoded) and the held keys (a JSON
 /// array of key handles): a handle that stands for the account in every draft, offer and
 /// authorization, with the account's own address as sender and every key the account needs.
-/// JSON `{ key, address, members, state }`; `BuildRefused` (problem `missing-signers`) when the keys
+/// JSON `{ key, address, members, state, confirmedNonce }` (`confirmedNonce`: the record's nonce, a
+/// decimal string or `null`); `BuildRefused` (problem `missing-signers`) when the keys
 /// held are not enough.
 #[wasm_bindgen(js_name = accountSigner)]
 pub fn account_signer(link: u32, details: &str, keys: &str) -> Result<String, JsValue> {
@@ -867,7 +868,9 @@ pub fn draft_swap(
 }
 
 /// Prepares the offer of the held key's account as a swap maker and previews it: JSON `{ draft,
-/// preview, digest }`.
+/// preview, digest }`. The terms' `makerNonce` is the maker's confirmed nonce (`nonce` of
+/// `accountDetails`, `confirmedNonce` of `signingFacts`), not the next one; it may be left out for
+/// a signer made by `accountSigner`, which then supplies it.
 #[wasm_bindgen(js_name = draftOffer)]
 pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String, JsValue> {
     Ok(ops::draft_offer(link, key, terms)?)

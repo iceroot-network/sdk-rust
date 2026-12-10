@@ -46,9 +46,11 @@ fn refusal(error: AssetBodyError) -> Error {
 }
 
 impl IdOffer {
-    /// An offer by `maker`. `maker_nonce` is the maker's nonce when it signs (the offer executes
-    /// only while the maker's nonce is still this, and any other transaction of the maker
-    /// cancels it). The two assets differ and both amounts are at least 1, with the reader's
+    /// An offer by `maker`. `maker_nonce` is the maker's **confirmed** nonce when it signs, the
+    /// `nonce` of the node's account details and not the nonce of the maker's next transaction
+    /// (one more): the offer executes only while the maker's nonce is still this, and a
+    /// transaction of the maker that confirms in between cancels it. An offer of the next nonce
+    /// is refused by the node at the swap (`offer_nonce_mismatch`). The two assets differ and both amounts are at least 1, with the reader's
     /// codes (`amount_zero`, `swap_same_asset`).
     pub fn new(
         maker: IdAddress,

@@ -553,7 +553,10 @@ fn unchecked() -> BindingError {
 
 /// The nonce, whether the transaction carries the account key, and the fee floor of the account's
 /// next transaction of `kind` that is `length` bytes long with `signatures` signatures, in JSON:
-/// `{ nonce, carriesKey, feeFloor }` (the nonce and the floor decimal strings).
+/// `{ nonce, confirmedNonce, carriesKey, feeFloor }` (the nonces and the floor decimal strings).
+/// `nonce` is the nonce of the transaction to build; `confirmedNonce` is the account's confirmed
+/// nonce, the one a swap offer names as `makerNonce` (an offer holds while the account's nonce is
+/// still that, so the next nonce is the wrong one for it).
 ///
 /// `details` is the `accountDetails` answer; `pending` a JSON array of the account's transactions
 /// read with `mempoolTransaction` (the highest nonce among them counts as well, since a node's
@@ -582,6 +585,7 @@ pub fn signing_facts(
     )?;
     Ok(json!({
         "nonce": facts.nonce.to_string(),
+        "confirmedNonce": facts.confirmed_nonce.to_string(),
         "carriesKey": facts.carries_key,
         "feeFloor": facts.fee_floor.to_string(),
     })

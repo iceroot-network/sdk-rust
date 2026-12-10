@@ -97,6 +97,9 @@ struct HeldKey {
 struct HeldAccount {
     address: String,
     members: Vec<(u8, u32)>,
+    /// The account's confirmed nonce from the record the signer was made from, when it states
+    /// one: what an offer of the account names when its terms leave `makerNonce` out.
+    confirmed_nonce: Option<u64>,
 }
 
 struct HeldLink {
@@ -636,7 +639,8 @@ pub fn fees_new(fees: &str) -> Result<u32> {
 }
 
 /// The nonce, whether the transaction carries the account key, and the fee floor of an account's
-/// next transaction (JSON `{ nonce, carriesKey, feeFloor }`), from the decoded `accountDetails`
+/// next transaction (JSON `{ nonce, confirmedNonce, carriesKey, feeFloor }`; `confirmedNonce` is
+/// the one an offer names), from the decoded `accountDetails`
 /// answer and the account's pending transactions.
 pub fn signing_facts(
     details: &str,
@@ -892,7 +896,9 @@ fn builder_options(memo: Option<&str>, signing: &Signing<'_>) -> String {
 /// array of key handles, from `walletUnlock`) sign for it, as the record states (`accountDetails`,
 /// decoded, as `details`): the key of its address before it has a record, its account key (after a
 /// rotation, another key than the address's), both its keys when it has a second key, a threshold
-/// of the members of a multisig account. Returns JSON `{ key, address, members, state }`: `key`
+/// of the members of a multisig account. Returns JSON `{ key, address, members, state,
+/// confirmedNonce }` (`confirmedNonce`, a decimal string or `null`, is the record's nonce, which
+/// an offer of the account names): `key`
 /// is a handle that takes the place of a key handle in every draft, offer and authorization, makes
 /// the account's own address the sender (not the address of the key that signs) and signs with
 /// every member the account needs, so that no transaction the node would refuse as
@@ -928,12 +934,14 @@ pub fn account_signer(link: u32, details: &str, keys: &str) -> Result<String> {
             "address": plan.address,
             "members": members,
             "state": plan.state,
+            "confirmedNonce": plan.confirmed_nonce.map(|nonce| nonce.to_string()),
         });
         state.accounts.items.insert(
             number,
             HeldAccount {
                 address: plan.address,
                 members: plan.members,
+                confirmed_nonce: plan.confirmed_nonce,
             },
         );
         Ok(answer.to_string())
@@ -1622,8 +1630,13 @@ pub fn draft_swap(
 /// Prepares the offer of the held key's account as maker: `terms` is JSON `{ give: { asset, amount
 /// }, want: { asset, amount }, expiryHeight, makerNonce }` (the maker is the held key's account),
 /// and previews it. Nothing is signed until [`sign_offer`] gets the preview's digest. The offer
-/// holds only while the maker's nonce is `makerNonce`: any transaction of the maker cancels it.
-/// Returns JSON `{ draft, preview, digest }`.
+/// holds only while the maker's nonce is `makerNonce`: any transaction of the maker that confirms
+/// cancels it. `makerNonce` is the maker's **confirmed** nonce (`nonce` of `accountDetails`,
+/// `confirmedNonce` of `signingFacts`), not the nonce of its next transaction, which is one more
+/// and which the node refuses at the swap (`offer_nonce_mismatch`). Leave it out when `key` is a
+/// signer made by [`account_signer`]: the offer then names the confirmed nonce of the record the
+/// signer was made from. A plain key handle knows no nonce, so there it is required. Returns JSON
+/// `{ draft, preview, digest }`.
 pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String> {
     with(|state| {
         let held = state.links.items.get(&link).ok_or_else(released)?;
@@ -1636,12 +1649,24 @@ pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String> {
                 "the maker of an offer is the held key's account: leave it out",
             ));
         }
+        if !object.contains_key("makerNonce") {
+            let nonce = state
+                .accounts
+                .items
+                .get(&key)
+                .and_then(|account| account.confirmed_nonce)
+                .ok_or_else(|| BindingError::argument(MAKER_NONCE_REQUIRED))?;
+            object.insert("makerNonce".to_owned(), json!(nonce.to_string()));
+        }
         object.insert("maker".to_owned(), json!(signing.address));
         let offer = Offer::new(&chain, &Value::Object(object).to_string())?;
         let text = offer.preview();
         hold_preview(state, link, key, Pending::Offer(Box::new(offer)), &text)
     })
 }
+
+/// Why an offer without `makerNonce` is refused where no confirmed nonce is known.
+const MAKER_NONCE_REQUIRED: &str = "makerNonce is missing: it is the maker's confirmed nonce (the nonce of accountDetails, not the next one), which only a signer made by accountSigner from the account's details can supply";
 
 /// The members an offer's preview is written with, which must still hold when it is signed.
 const OFFER_SHARED: [&str; 7] = [

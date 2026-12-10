@@ -31,6 +31,9 @@ pub struct SignerPlan<H> {
     pub members: Vec<(u8, H)>,
     /// The state of the account's record: `none`, `key`, `key_and_second` or `multisig`.
     pub state: String,
+    /// The account's confirmed nonce (`nonce` of the details), when the details state it: the
+    /// nonce a swap offer of the account names.
+    pub confirmed_nonce: Option<u64>,
 }
 
 impl<H> SignerPlan<H> {
@@ -174,10 +177,19 @@ pub fn plan<H: Copy>(details: &str, hrp: Hrp, candidates: &[(H, &IdKey)]) -> Res
             )));
         }
     };
+    // The details of the node state it as a decimal string; a number is read as well.
+    let confirmed_nonce = match details.get("nonce") {
+        Some(Value::String(text)) => Some(text.parse::<u64>().map_err(|_| {
+            BindingError::argument("the nonce of the account details is not a decimal number")
+        })?),
+        Some(Value::Number(number)) => number.as_u64(),
+        _ => None,
+    };
     Ok(SignerPlan {
         address,
         members,
         state,
+        confirmed_nonce,
     })
 }
 

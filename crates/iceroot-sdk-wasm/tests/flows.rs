@@ -958,6 +958,52 @@ fn the_offer_of_a_rotated_account_names_the_account_as_maker_and_is_signed_by_it
 }
 
 #[test]
+fn an_offer_names_the_confirmed_nonce_which_a_signer_supplies_and_a_plain_key_must_state() {
+    let (released, _) = released_link(&profile());
+    let (_, _, maker, _) = linked(&profile());
+    let bare = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+    })
+    .to_string();
+    // A plain key handle knows no nonce: the terms must name it, and the refusal says which.
+    let refused = ops::draft_offer(released, maker, &bare).unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+    assert!(refused.to_string().contains("confirmed nonce"));
+    // The signer of an account's record knows the record's confirmed nonce (the details' `nonce`,
+    // not the next one), and the offer names it.
+    let details = json!({
+        "address": ADDRESSES[0],
+        "nonce": "4",
+        "mempool_nonce": "6",
+        "authentication": { "state": "none" },
+    })
+    .to_string();
+    let signer =
+        parse(&ops::account_signer(released, &details, &json!([maker]).to_string()).unwrap());
+    assert_eq!(signer["confirmedNonce"], "4");
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_offer(released, account, &bare).unwrap());
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["makerNonce"], "4");
+    // A nonce the terms state is used as stated.
+    let stated = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "9",
+    })
+    .to_string();
+    let drafted = parse(&ops::draft_offer(released, account, &stated).unwrap());
+    assert_eq!(
+        parse(drafted["preview"].as_str().unwrap())["makerNonce"],
+        "9"
+    );
+    ops::key_release(account).unwrap();
+}
+
+#[test]
 fn the_reads_of_locks_and_assets_are_asked_of_a_relay_and_a_submission_is_not() {
     let (link, _, _, _) = linked(&profile());
     let id = "22".repeat(32);

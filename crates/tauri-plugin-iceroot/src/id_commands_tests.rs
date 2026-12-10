@@ -798,11 +798,22 @@ fn a_swap_offer_is_confirmed_signed_by_its_maker_and_taken() {
     })
     .to_string();
     let named = json!({ "maker": SECOND, "give": {}, "want": {} }).to_string();
-    assert!(id::draft_offer(&state, &page, link, maker, &named).is_err());
-    let drafted = id::draft_offer(&state, &page, link, maker, &terms).unwrap();
+    assert!(run(id::draft_offer(&state, &page, link, maker, &named)).is_err());
+    let drafted = run(id::draft_offer(&state, &page, link, maker, &terms)).unwrap();
     let preview: Value = serde_json::from_str(&drafted.preview).unwrap();
     assert_eq!(preview["kind"], "offer");
     assert_eq!(preview["maker"], OTHER);
+    // Terms without a nonce name the relay's confirmed nonce (4), not the next one (7: the
+    // pool's 6 plus 1): the node binds an offer to the confirmed nonce.
+    let bare = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+    })
+    .to_string();
+    let computed = run(id::draft_offer(&state, &page, link, maker, &bare)).unwrap();
+    let computed: Value = serde_json::from_str(&computed.preview).unwrap();
+    assert_eq!(computed["makerNonce"], "4");
     // An offer is not a transaction.
     assert!(id::sign(&state, &page, drafted.draft).is_err());
     let signed = id::sign_offer(&state, &page, drafted.draft, false).unwrap();
@@ -1159,7 +1170,7 @@ fn an_account_after_its_key_operations_is_built_for_its_address_and_signed_by_th
         "makerNonce": "7",
     })
     .to_string();
-    let offer = id::draft_offer(&state, &page, link, signer.key, &terms).unwrap();
+    let offer = run(id::draft_offer(&state, &page, link, signer.key, &terms)).unwrap();
     let preview: Value = serde_json::from_str(&offer.preview).unwrap();
     assert_eq!(preview["maker"], OTHER);
     id::sign_offer(&state, &page, offer.draft, false).unwrap();

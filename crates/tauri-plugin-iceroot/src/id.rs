@@ -194,6 +194,9 @@ pub(crate) struct SignerInfo {
     pub(crate) members: Vec<u8>,
     /// The account's state: `none`, `key`, `key_and_second` or `multisig`.
     pub(crate) state: String,
+    /// The record's confirmed nonce, a decimal string, or `null` when the details state none: the
+    /// nonce an offer of the account names.
+    pub(crate) confirmed_nonce: Option<String>,
 }
 
 /// Makes the signer of an account from its record (`details`, the decoded `accountDetails`
@@ -252,6 +255,7 @@ pub(crate) fn account_signer(
         address: plan.address,
         members,
         state: plan.state,
+        confirmed_nonce: plan.confirmed_nonce.map(|nonce| nonce.to_string()),
     })
 }
 
@@ -905,8 +909,13 @@ pub(crate) async fn draft_swap(
 /// Prepares the offer of the held key's account as a swap maker: `terms` is JSON `{ give: { asset,
 /// amount }, want: { asset, amount }, expiryHeight, makerNonce }` (the maker is the held key's
 /// account), previewed from the offer itself. Nothing is signed until [`sign_offer`]. The offer
-/// holds only while the maker's nonce is `makerNonce`: any transaction of the maker cancels it.
-pub(crate) fn draft_offer(
+/// holds only while the maker's nonce is `makerNonce`: any transaction of the maker that confirms
+/// cancels it. `makerNonce` is the maker's **confirmed** nonce (`nonce` of the account's details),
+/// not the nonce of its next transaction, which is one more and which the node refuses at the swap
+/// (`offer_nonce_mismatch`). Leave it out and the plugin reads the confirmed nonce from the link's
+/// relay, so an offer made from the terms alone holds. A maker with a transaction in the relay's
+/// pool should wait for it: its confirmation raises the nonce and cancels the offer.
+pub(crate) async fn draft_offer(
     state: &Iceroot,
     page: &Page,
     link_number: u64,
@@ -920,6 +929,10 @@ pub(crate) fn draft_offer(
         return Err(Error::argument(
             "the maker of an offer is the held key's account: leave it out",
         ));
+    }
+    if !object.contains_key("makerNonce") {
+        let (nonce, _) = link.account_facts(&sender).await?;
+        object.insert("makerNonce".to_owned(), json!(nonce.to_string()));
     }
     object.insert("maker".to_owned(), json!(sender));
     let offer = Offer::new(&link.chain, &Value::Object(object).to_string())?;

@@ -727,7 +727,9 @@ pub(crate) async fn id_draft_swap<R: Runtime>(
 }
 
 /// Prepares the held key's account's swap offer as maker and previews it from the offer itself.
-/// `terms` is JSON `{ give: { asset, amount }, want: { asset, amount }, expiryHeight, makerNonce }`.
+/// `terms` is JSON `{ give: { asset, amount }, want: { asset, amount }, expiryHeight, makerNonce }`;
+/// `makerNonce` is the maker's confirmed nonce (not the next one) and, left out, is read from the
+/// relay.
 #[command]
 pub(crate) async fn id_draft_offer<R: Runtime>(
     webview: Webview<R>,
@@ -737,7 +739,7 @@ pub(crate) async fn id_draft_offer<R: Runtime>(
     terms: String,
 ) -> Result<DraftInfo> {
     let page = page_of(&state, &webview);
-    id::draft_offer(&state, &page, link, key, &terms)
+    id::draft_offer(&state, &page, link, key, &terms).await
 }
 
 /// Signs an offer after its preview was confirmed: the offer file the taker's wallet takes.

@@ -80,6 +80,13 @@ jobs:
         run: cargo clippy --locked --workspace --lib --target wasm32-unknown-unknown -- -D warnings
       - name: Tests, with Heartwood Core's vectors and the SDK's vectors
         run: cargo test --locked --workspace --all-features
+      # `--all-features` turns on the bindings' `validator-builders` for every member. The browser
+      # wallet's module is built without it (no validator function in its code), so its lints and
+      # tests also run as it is built, with the features each package asks for.
+      - name: The browser build, without the validator's builders
+        run: |
+          cargo clippy --locked -p iceroot-sdk-bindings -p iceroot-sdk-wasm --all-targets -- -D warnings
+          cargo test --locked -p iceroot-sdk-bindings -p iceroot-sdk-wasm
       - name: Documentation
         env:
           RUSTDOCFLAGS: -D warnings
@@ -136,6 +143,22 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps --all-features
+      # The validator's builders are in the desktop build only: a phone's (Android, iOS) resolves
+      # the bindings without the feature `validator-builders`, so none of that code is in it.
+      - name: The phone's build has none of the validator's builders
+        run: |
+          set -euo pipefail
+          bindings() {
+            cargo tree --locked -e normal,build --prefix none --format '{p}|{f}' "$@" | grep '^iceroot-sdk-bindings '
+          }
+          desktop=$(bindings)
+          android=$(bindings --target aarch64-linux-android)
+          ios=$(bindings --target aarch64-apple-ios)
+          grep -q 'validator-builders' <<<"$desktop"
+          if grep -q 'validator-builders' <<<"$android$ios"; then
+            echo "::error::a phone's build turns on the bindings' validator-builders"
+            exit 1
+          fi
       # A changed file shows in the diff; a newly generated one only as untracked.
       - name: The generated permissions are committed
         working-directory: .

@@ -8,7 +8,7 @@
 //!
 //! | Builder method | Arguments |
 //! |---|---|
-//! | [`Builder::validator_resign`] | `kind`: `temporary`, `permanent` or `revoke` (SDKs and the desktop; a phone or a browser wallet never calls it) |
+//! | `Builder::validator_resign` | `kind`: `temporary`, `permanent` or `revoke` (only with the cargo feature `validator-builders`: the SDKs and the desktop; no build of a phone or a browser has it) |
 //! | [`Builder::burn_asset`] | `asset`, `amount` |
 //! | [`Builder::asset_create`] | `{ name, symbol, decimals, supply, metadata?: { uri, contentHash }, distribution?: [{ address, amount }] }` |
 //! | [`Builder::asset_metadata_update`] | `asset`, `metadata`: `{ uri, contentHash }` or `null` to remove the pointer |
@@ -67,6 +67,7 @@ impl Builder {
     /// `VALIDATOR_RESIGN`: the account, a validator, resigns for a time (`temporary`), for good
     /// (`permanent`) or revokes a temporary resignation (`revoke`). The fee is 0. The operation of
     /// a validator: a wallet for phones or browsers does not offer it.
+    #[cfg(feature = "validator-builders")]
     pub fn validator_resign(&self, kind: &str) -> Result<Draft> {
         let kind = match kind {
             "temporary" => ResignKind::Temporary,

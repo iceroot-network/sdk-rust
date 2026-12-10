@@ -79,6 +79,16 @@ test("the module exports exactly the allow-list and imports only its glue", () =
   for (const name of exported) assert.ok(!/^sdk_/.test(name) && name !== "call");
 });
 
+test("the browser module exports no validator function and no builder of one", () => {
+  const exported = WebAssembly.Module.exports(new WebAssembly.Module(wasmBytes)).map((entry) => entry.name);
+  for (const name of exported) {
+    assert.ok(!/validator|resign|revoke|sharedeclare|consensus/i.test(name), `${name} is a validator function`);
+  }
+  for (const name of ["validatorRegister", "validatorUpdate", "validatorResign", "shareDeclare", "draftValidatorRegister", "draftValidatorUpdate", "draftValidatorResign", "draftShareDeclare"]) {
+    assert.equal(typeof glue[name], "undefined", `${name} is not in the glue`);
+  }
+});
+
 test("a typed phrase and a password are overwritten in the caller's own arrays", () => {
   const phrase = enc(PHRASE);
   const password = enc(PASSWORD);

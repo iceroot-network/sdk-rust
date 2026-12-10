@@ -16,6 +16,8 @@
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;
+#[cfg(feature = "validator-builders")]
+use iceroot_sdk_id::ValidatorKey;
 use iceroot_sdk_id::relay::MilestoneFacts;
 use iceroot_sdk_id::wire::{
     AnyPublicKey, AnySignature, Authentication, AuthorizationEntry, BuildError, CrossCheckPolicy,
@@ -23,7 +25,7 @@ use iceroot_sdk_id::wire::{
     Witness, encode_unsigned, mldsa,
 };
 use iceroot_sdk_id::{
-    Fee, IdAddress, IdBuilder, IdDraft, IdTransaction, NameAuthorization, NameRules, ValidatorKey,
+    Fee, IdAddress, IdBuilder, IdDraft, IdTransaction, NameAuthorization, NameRules,
 };
 use serde_json::{Map, Value, json};
 
@@ -52,10 +54,18 @@ fn role_from_text(text: &str) -> Result<KeyRole> {
     match text {
         "account" => Ok(KeyRole::Account),
         "second" => Ok(KeyRole::Second),
+        // A validator's own keys are proved only by a build that has the validator's builders.
+        #[cfg(feature = "validator-builders")]
         "consensus" => Ok(KeyRole::Consensus),
+        #[cfg(feature = "validator-builders")]
         "node" => Ok(KeyRole::Node),
+        #[cfg(feature = "validator-builders")]
         _ => Err(BindingError::argument(
             "a key role is \"account\", \"second\", \"consensus\" or \"node\"",
+        )),
+        #[cfg(not(feature = "validator-builders"))]
+        _ => Err(BindingError::argument(
+            "a key role is \"account\" or \"second\": this build has no validator keys",
         )),
     }
 }
@@ -418,6 +428,7 @@ impl Builder {
         )?))
     }
 
+    #[cfg(feature = "validator-builders")]
     /// `SHARE_DECLARE`: a validator's reward-sharing terms, `share_basis_points` 0 to 10,000,
     /// `interval_days` 1 or 7, paid from the address `payout`.
     pub fn share_declare(
@@ -433,6 +444,7 @@ impl Builder {
         ))
     }
 
+    #[cfg(feature = "validator-builders")]
     /// `VALIDATOR_REGISTER` with the `consensus` and `node` keys, each as `{ publicKey, proof }`
     /// proved for its role. `name` is the name to register with the validator, or `None` for an
     /// account that holds one already.
@@ -449,6 +461,7 @@ impl Builder {
         )?))
     }
 
+    #[cfg(feature = "validator-builders")]
     /// `VALIDATOR_UPDATE`: the key of `slot` (`consensus` or `node`) becomes `key`, proved for the
     /// slot's role.
     pub fn validator_update(&self, slot: &str, key: &str) -> Result<Draft> {

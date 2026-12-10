@@ -110,6 +110,7 @@ fn round_trip(draft: &Draft, signer: &IdKey) -> Value {
     summary
 }
 
+#[cfg(feature = "validator-builders")]
 #[test]
 fn a_validator_resignation_has_no_fee_and_reads_back() {
     let validator = key("validator");
@@ -622,6 +623,7 @@ fn the_key_operations_read_back_with_their_keys() {
     );
 }
 
+#[cfg(feature = "validator-builders")]
 #[test]
 fn a_validators_registration_and_key_update_read_back_with_their_keys() {
     let validator = key("keyops validator");

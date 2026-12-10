@@ -812,6 +812,28 @@ fn draft_with(
     milestone: Milestone,
     make: impl FnOnce(&Builder, &IdChainHandle) -> Result<Draft>,
 ) -> Result<String> {
+    draft_with_keys(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        milestone,
+        |builder, chain, _| make(builder, chain),
+    )
+}
+
+/// [`draft_with`] for an operation that carries another held key (a second key, a rotation's new
+/// key): `make` is also given the held keys, to take that key's proof of possession from.
+fn draft_with_keys(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    memo: Option<&str>,
+    milestone: Milestone,
+    make: impl FnOnce(&Builder, &IdChainHandle, &Table<HeldKey>) -> Result<Draft>,
+) -> Result<String> {
     with(|state| {
         let held = state.links.items.get(&link).ok_or_else(released)?;
         let (chain, _, _) = pinned_chain(held)?;
@@ -830,7 +852,7 @@ fn draft_with(
         if let Some(facts) = facts {
             builder = builder.with_milestone(facts)?;
         }
-        let draft = make(&builder, &chain)?;
+        let draft = make(&builder, &chain, &state.keys)?;
         let text = draft.preview_for(hrp.as_str(), Some(&signer.key))?;
         // What the transaction will make, known before it is signed: the id of a new asset, the
         // ids of the locks it opens. A host needs them to name the asset or to claim the locks.
@@ -856,6 +878,94 @@ fn draft_with(
         }
         Ok(Value::Object(answer).to_string())
     })
+}
+
+/// The proof of possession of the held key `new_key` for the slot `role`, as the builders take it.
+fn proof_of(builder: &Builder, keys: &Table<HeldKey>, new_key: u32, role: &str) -> Result<String> {
+    let held = keys.items.get(&new_key).ok_or_else(released)?;
+    builder.prove(role, &held.key)
+}
+
+/// Builds the registration of the held key `second_key` as the second key of the held key's
+/// account, with its proof of possession made here, and previews it. From the next transaction on,
+/// every transaction of the account needs both keys' signatures. See `draft_with`.
+pub fn draft_second_key_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    second_key: u32,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with_keys(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _, keys| {
+            let proven = proof_of(builder, keys, second_key, "second")?;
+            builder.second_key_register(&proven)
+        },
+    )
+}
+
+/// Builds the replacement of the `account` key or the `second` key of the held key's account by the
+/// held key `new_key`, with its proof of possession made here, and previews it. See `draft_with`.
+pub fn draft_key_rotate(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    target: &str,
+    new_key: u32,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with_keys(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _, keys| {
+            // The role of the proof is the target's: an unknown target is refused by the builder.
+            let role = match target {
+                "account" | "second" => target,
+                _ => {
+                    return Err(BindingError::argument(
+                        "a rotation target is \"account\" or \"second\"",
+                    ));
+                }
+            };
+            let proven = proof_of(builder, keys, new_key, role)?;
+            builder.key_rotate(target, &proven)
+        },
+    )
+}
+
+/// Builds the conversion of the held key's account to `threshold` of `members` (JSON: an array of
+/// public keys in hexadecimal text, 2 to 5, in the member numbering) and previews it. See
+/// `draft_with`.
+pub fn draft_multisig_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    threshold: u8,
+    members: &str,
+    memo: Option<&str>,
+) -> Result<String> {
+    draft_with(
+        link,
+        fees,
+        key,
+        nonce,
+        memo,
+        Milestone::Builder,
+        |builder, _| builder.multisig_register(threshold, members),
+    )
 }
 
 /// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON `[{

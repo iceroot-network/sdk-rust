@@ -645,6 +645,78 @@ fn the_asset_group_is_previewed_confirmed_by_digest_and_signed_and_never_before_
 }
 
 #[test]
+fn a_second_key_a_rotation_and_a_multisig_are_previewed_with_their_keys_and_signed() {
+    let (link, fees, key, _) = linked(&profile());
+    let listed = parse(
+        &ops::wallet_unlock(
+            &profile(),
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            5,
+        )
+        .unwrap(),
+    );
+    let handle = |index: usize| listed[index]["key"].as_u64().unwrap() as u32;
+    let public = |index: usize| listed[index]["publicKey"].as_str().unwrap().to_owned();
+    let key_id = |index: usize| {
+        let bytes = hex::decode(public(index)).unwrap();
+        let key = iceroot_sdk_id::wire::AnyPublicKey::from_bytes(
+            iceroot_sdk_id::wire::SchemeId::MlDsa65,
+            &bytes,
+        )
+        .unwrap();
+        hex::encode(key.key_id().0)
+    };
+
+    // A second key: the key held under another handle, its proof of possession made inside.
+    let second =
+        parse(&ops::draft_second_key_register(link, fees, key, "2", handle(2), None).unwrap());
+    let preview = parse(second["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "second-key-register");
+    assert_eq!(preview["operation"], json!({ "keyId": key_id(2) }));
+    let signed = confirm(&second);
+    assert_eq!(signed["summary"]["operation"], preview["operation"]);
+    // A key that is not held builds nothing.
+    assert_eq!(
+        code(&ops::draft_second_key_register(link, fees, key, "2", 9_999, None).unwrap_err()),
+        "KeyReleased"
+    );
+
+    // A rotation names its target and the new key; a target that is neither is refused.
+    for target in ["account", "second"] {
+        let rotation =
+            parse(&ops::draft_key_rotate(link, fees, key, "3", target, handle(3), None).unwrap());
+        let preview = parse(rotation["preview"].as_str().unwrap());
+        assert_eq!(preview["kind"], "key-rotate");
+        assert_eq!(
+            preview["operation"],
+            json!({ "target": target, "newKeyId": key_id(3) })
+        );
+        confirm(&rotation);
+    }
+    assert_eq!(
+        code(&ops::draft_key_rotate(link, fees, key, "3", "node", handle(3), None).unwrap_err()),
+        "InvalidArgument"
+    );
+
+    // A multisig registration: the threshold and the members' key ids, in member order.
+    let members = json!([public(2), public(3), public(4)]).to_string();
+    let registration =
+        parse(&ops::draft_multisig_register(link, fees, key, "4", 2, &members, None).unwrap());
+    let preview = parse(registration["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "multisig-register");
+    assert_eq!(
+        preview["operation"],
+        json!({ "threshold": 2, "memberCount": 3, "members": [key_id(2), key_id(3), key_id(4)] })
+    );
+    confirm(&registration);
+    // One member is not a multisig, and a threshold above the members is refused.
+    let one = json!([public(2)]).to_string();
+    assert!(ops::draft_multisig_register(link, fees, key, "4", 1, &one, None).is_err());
+    assert!(ops::draft_multisig_register(link, fees, key, "4", 4, &members, None).is_err());
+}
+
+#[test]
 fn a_swap_offer_is_confirmed_by_digest_signed_by_its_maker_and_taken() {
     let (released, fees) = released_link(&profile());
     let (_, _, maker, taker) = linked(&profile());

@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 64] = [
+pub const EXPORTS: [&str; 67] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -76,6 +76,9 @@ pub const EXPORTS: [&str; 64] = [
     "draftHtlcClaim",
     "draftHtlcRefund",
     "draftSwap",
+    "draftSecondKeyRegister",
+    "draftKeyRotate",
+    "draftMultisigRegister",
     "draftOffer",
     "signOffer",
     "offerRead",
@@ -103,12 +106,13 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
 /// The version of the surface (changes only with the export list or a shape). Version 2 added
 /// the burn, the vote, the name registration, the name claim and the name authorization; version 3
 /// the operations of the asset group (assets, authority, exit, time locks, hash locks, swaps and
-/// their offers). No version has a validator operation: the browser wallet does not register,
+/// their offers); version 4 the key operations (a second key, a key rotation, a multisig
+/// registration). No version has a validator operation: the browser wallet does not register,
 /// update, resign or revoke a validator, nor declare its reward sharing; those are for the SDKs
 /// and the desktop wallet.
 #[wasm_bindgen(js_name = walletAbi)]
 pub fn wallet_abi() -> u32 {
-    3
+    4
 }
 
 /// A new 24-word phrase held in the module: its handle.
@@ -588,6 +592,74 @@ pub fn draft_authority_renounce(
         key,
         nonce,
         asset,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the registration of the held key `second_key` as the account's second key
+/// (its proof of possession is made inside the module): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftSecondKeyRegister)]
+pub fn draft_second_key_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    second_key: u32,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_second_key_register(
+        link,
+        fees,
+        key,
+        nonce,
+        second_key,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the replacement of the account key (`target` `account`) or the second key
+/// (`second`) by the held key `new_key` (its proof is made inside the module): JSON `{ draft,
+/// preview, digest }`.
+#[wasm_bindgen(js_name = draftKeyRotate)]
+pub fn draft_key_rotate(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    target: &str,
+    new_key: u32,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_key_rotate(
+        link,
+        fees,
+        key,
+        nonce,
+        target,
+        new_key,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the conversion of the account to `threshold` of `members` (a JSON array of
+/// 2 to 5 public keys in hexadecimal text): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftMultisigRegister)]
+pub fn draft_multisig_register(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    threshold: u8,
+    members: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_multisig_register(
+        link,
+        fees,
+        key,
+        nonce,
+        threshold,
+        members,
         memo.as_deref(),
     )?)
 }

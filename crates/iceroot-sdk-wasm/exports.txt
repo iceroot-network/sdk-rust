@@ -51,6 +51,9 @@ draftHtlcLock
 draftHtlcClaim
 draftHtlcRefund
 draftSwap
+draftSecondKeyRegister
+draftKeyRotate
+draftMultisigRegister
 draftOffer
 signOffer
 offerRead

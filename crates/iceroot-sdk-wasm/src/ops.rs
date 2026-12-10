@@ -1138,7 +1138,7 @@ fn check_with(
 
 /// Whether every entry of `entries` (JSON, as for `draft_time_lock_transfer`) is at least the
 /// network's minimum for an asset of `decimals` decimals (`BuildRefused` with the problem
-/// `TimeLockEntryBelowMinimum` when not). Nothing is built or held.
+/// `time-lock-entry-below-minimum` when not). Nothing is built or held.
 pub fn check_time_lock_minimum(
     link: u32,
     fees: u32,
@@ -1152,7 +1152,7 @@ pub fn check_time_lock_minimum(
 }
 
 /// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height` (a
-/// decimal string; `BuildRefused` with the problem `HtlcExpiryTooSoon` when not). Nothing is built
+/// decimal string; `BuildRefused` with the problem `htlc-expiry-too-soon` when not). Nothing is built
 /// or held.
 pub fn check_htlc_expiry(
     link: u32,
@@ -1167,7 +1167,7 @@ pub fn check_htlc_expiry(
 }
 
 /// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
-/// string; `BuildRefused` with the problem `OfferExpired` when not).
+/// string; `BuildRefused` with the problem `offer-expired` when not).
 pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<()> {
     Builder::check_offer_expiry(next_height, expiry_height)
 }

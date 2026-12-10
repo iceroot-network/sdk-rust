@@ -1451,3 +1451,47 @@ fn a_keystore_written_by_the_wasm_module_opens_in_native_rust_and_in_wasm() {
     let header = parse(&iceroot_sdk_bindings::keystore::keystore_inspect(&bytes).unwrap());
     assert_eq!(header["memoryKib"], 64 * 1024);
 }
+
+#[test]
+fn a_whole_number_of_a_parameter_is_in_range_or_refused() {
+    use iceroot_sdk_wasm::ops::{whole_number, whole_number_text};
+    assert_eq!(whole_number(0.0, "x", u32::MAX).unwrap(), 0);
+    assert_eq!(
+        whole_number(4_294_967_295.0, "x", u32::MAX).unwrap(),
+        u32::MAX
+    );
+    assert_eq!(whole_number(18.0, "x", 18).unwrap(), 18);
+    for bad in [
+        4_294_967_296.0,
+        -1.0,
+        1.5,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let refused = whole_number(bad, "expiryHeight", u32::MAX).unwrap_err();
+        assert_eq!(code(&refused), "InvalidArgument", "{bad}");
+        assert_eq!(refused.details()["problem"], "out-of-range");
+        assert_eq!(refused.details()["field"], "expiryHeight");
+    }
+    assert!(whole_number(19.0, "decimals", 18).is_err());
+    assert_eq!(
+        whole_number_text("4294967295", "x", u32::MAX).unwrap(),
+        u32::MAX
+    );
+    assert_eq!(whole_number_text("007", "x", u32::MAX).unwrap(), 7);
+    for bad in [
+        "",
+        "-1",
+        "+1",
+        "1.5",
+        "4294967296",
+        "abc",
+        " 7",
+        "7 ",
+        "1e3",
+        "99999999999",
+    ] {
+        assert!(whole_number_text(bad, "x", u32::MAX).is_err(), "{bad:?}");
+    }
+}

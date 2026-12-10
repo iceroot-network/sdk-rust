@@ -100,6 +100,24 @@ pub const EXPORTS: [&str; 71] = [
     "walletAbi",
 ];
 
+/// A whole number of a parameter that JavaScript hands over as a number or as a decimal string
+/// (`field` names it in the refusal). Not wasm-bindgen's own integer conversion, which wraps a
+/// number that does not fit (`4294967296` becomes `0`, `-1` becomes `4294967295`) and reads text
+/// as `0`: a value out of range, fractional, not a number or not a whole decimal text is refused
+/// (`InvalidArgument`, details `{ problem: "out-of-range", field, max }`).
+fn whole_number(value: &JsValue, field: &str, max: u32) -> Result<u32, JsValue> {
+    if let Some(number) = value.as_f64() {
+        return Ok(ops::whole_number(number, field, max)?);
+    }
+    if let Some(text) = value.as_string() {
+        return Ok(ops::whole_number_text(&text, field, max)?);
+    }
+    Err(iceroot_sdk_bindings::BindingError::argument(format!(
+        "{field} must be a whole number from 0 to {max}, as a number or a decimal string"
+    ))
+    .into())
+}
+
 /// A secret's bytes as a new `Uint8Array`, with the module's own copy wiped.
 fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
     let out = Uint8Array::from(bytes.as_slice());
@@ -479,8 +497,9 @@ pub fn draft_name_authorization(
     name: &str,
     claimant: &str,
     holder_nonce: &str,
-    expiry: u32,
+    expiry: JsValue,
 ) -> Result<String, JsValue> {
+    let expiry = whole_number(&expiry, "expiry", u32::MAX)?;
     Ok(ops::draft_name_authorization(
         link,
         key,
@@ -783,9 +802,10 @@ pub fn draft_htlc_lock(
     recipient: &str,
     amount: &str,
     hash_lock: &str,
-    expiry_height: u32,
+    expiry_height: JsValue,
     memo: Option<String>,
 ) -> Result<String, JsValue> {
+    let expiry_height = whole_number(&expiry_height, "expiryHeight", u32::MAX)?;
     Ok(ops::draft_htlc_lock(
         link,
         fees,
@@ -895,9 +915,10 @@ pub fn check_time_lock_minimum(
     link: u32,
     fees: u32,
     key: u32,
-    decimals: u8,
+    decimals: JsValue,
     entries: &str,
 ) -> Result<(), JsValue> {
+    let decimals = u8::try_from(whole_number(&decimals, "decimals", 18)?).unwrap_or(u8::MAX);
     Ok(ops::check_time_lock_minimum(
         link, fees, key, decimals, entries,
     )?)
@@ -911,8 +932,9 @@ pub fn check_htlc_expiry(
     fees: u32,
     key: u32,
     next_height: &str,
-    expiry_height: u32,
+    expiry_height: JsValue,
 ) -> Result<(), JsValue> {
+    let expiry_height = whole_number(&expiry_height, "expiryHeight", u32::MAX)?;
     Ok(ops::check_htlc_expiry(
         link,
         fees,
@@ -925,7 +947,8 @@ pub fn check_htlc_expiry(
 /// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
 /// string); an error (`BuildRefused`) when it has expired.
 #[wasm_bindgen(js_name = checkOfferExpiry)]
-pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<(), JsValue> {
+pub fn check_offer_expiry(next_height: &str, expiry_height: JsValue) -> Result<(), JsValue> {
+    let expiry_height = whole_number(&expiry_height, "expiryHeight", u32::MAX)?;
     Ok(ops::check_offer_expiry(next_height, expiry_height)?)
 }
 

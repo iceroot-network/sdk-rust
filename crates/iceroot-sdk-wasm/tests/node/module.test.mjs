@@ -255,3 +255,36 @@ test("a message and a sign-in are signed through the glue, leave public data onl
   glue.wipeStack();
   assert.equal(Buffer.from(instance.exports.memory.buffer).indexOf(secrets.keySeed), -1, "no seed after signing and lock");
 });
+
+test("an expiry height outside 0 to 4294967295 is refused through the glue, not wrapped to another one", () => {
+  // The next block is 100: an offer that expires at 101 is open, one that expires at 100 is not.
+  glue.checkOfferExpiry("100", 101);
+  glue.checkOfferExpiry("100", "101");
+  for (const bad of [4294967296, -1, 1.5, Number.NaN, Infinity, "abc", "-1", "1.5", "4294967296", "", "1e3", " 7", null, undefined, {}, true]) {
+    assert.throws(
+      () => glue.checkOfferExpiry("100", bad),
+      (e) => e.name === "InvalidArgument" && /whole number/.test(e.message),
+      `${String(bad)} is refused`,
+    );
+  }
+  // The decimals of an asset are 0 to 18, and a hash lock's expiry is judged the same way.
+  assert.throws(() => glue.checkHtlcExpiry(0, 0, 0, "100", 4294967296), (e) => e.name === "InvalidArgument" && e.details.problem === "out-of-range");
+  assert.throws(() => glue.checkTimeLockMinimum(0, 0, 0, 256, "[]"), (e) => e.name === "InvalidArgument" && e.details.field === "decimals");
+  assert.throws(() => glue.checkTimeLockMinimum(0, 0, 0, -1, "[]"), (e) => e.name === "InvalidArgument");
+});
+
+test("a refusal of a check has its own named problem code through the glue", () => {
+  const refused = (call) => {
+    try {
+      call();
+    } catch (e) {
+      return e;
+    }
+    assert.fail("the call was not refused");
+  };
+  const expired = refused(() => glue.checkOfferExpiry("100", 100));
+  assert.equal(expired.name, "BuildRefused");
+  assert.equal(expired.details.problem, "offer-expired");
+  assert.equal(expired.details.expiry, 100);
+  assert.equal(expired.details.height, "100");
+});

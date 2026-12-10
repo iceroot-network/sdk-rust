@@ -177,6 +177,42 @@ fn with<R>(body: impl FnOnce(&mut State) -> Result<R>) -> Result<R> {
     })
 }
 
+/// A whole number from 0 to `max` as the host's number gave it. JavaScript hands the module a
+/// double, and wasm-bindgen's own conversion to an integer wraps it (4294967296 becomes 0, -1
+/// becomes 4294967295, 1.5 becomes 1, "abc" becomes 0), so a height or a count that is a plain
+/// `u32` parameter would be built from a value the caller never wrote. A number that is not a
+/// whole number in range, infinite or not a number is refused instead: `InvalidArgument` with the
+/// details `{ problem: "out-of-range", field, max }`.
+pub fn whole_number(value: f64, field: &str, max: u32) -> Result<u32> {
+    if value.is_finite() && value.fract() == 0.0 && value >= 0.0 && value <= f64::from(max) {
+        // Checked above: a whole number from 0 to a u32; the cast is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return Ok(value as u32);
+    }
+    Err(out_of_range(field, max))
+}
+
+/// [`whole_number`] for a decimal string (digits only, no sign, no space, no exponent).
+pub fn whole_number_text(text: &str, field: &str, max: u32) -> Result<u32> {
+    if !text.is_empty()
+        && text.len() <= 10
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(value) = text.parse::<u32>()
+        && value <= max
+    {
+        return Ok(value);
+    }
+    Err(out_of_range(field, max))
+}
+
+fn out_of_range(field: &str, max: u32) -> BindingError {
+    BindingError::with_details(
+        "InvalidArgument",
+        format!("{field} must be a whole number from 0 to {max}"),
+        json!({ "problem": "out-of-range", "field": field, "max": max }),
+    )
+}
+
 fn released() -> BindingError {
     iceroot_sdk::Error::KeyReleased.into()
 }

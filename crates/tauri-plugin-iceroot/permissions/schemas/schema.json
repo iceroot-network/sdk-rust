@@ -319,6 +319,42 @@
           "markdownDescription": "Denies the id_amount_parse command without any pre-configured scope."
         },
         {
+          "description": "Enables the id_draft_asset_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-asset-create",
+          "markdownDescription": "Enables the id_draft_asset_create command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_asset_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-asset-create",
+          "markdownDescription": "Denies the id_draft_asset_create command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_asset_exit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-asset-exit",
+          "markdownDescription": "Enables the id_draft_asset_exit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_asset_exit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-asset-exit",
+          "markdownDescription": "Denies the id_draft_asset_exit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_asset_metadata_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-asset-metadata-update",
+          "markdownDescription": "Enables the id_draft_asset_metadata_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_asset_metadata_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-asset-metadata-update",
+          "markdownDescription": "Denies the id_draft_asset_metadata_update command without any pre-configured scope."
+        },
+        {
           "description": "Enables the id_draft_asset_transfer command without any pre-configured scope.",
           "type": "string",
           "const": "allow-id-draft-asset-transfer",
@@ -331,6 +367,54 @@
           "markdownDescription": "Denies the id_draft_asset_transfer command without any pre-configured scope."
         },
         {
+          "description": "Enables the id_draft_authority_accept command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-authority-accept",
+          "markdownDescription": "Enables the id_draft_authority_accept command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_authority_accept command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-authority-accept",
+          "markdownDescription": "Denies the id_draft_authority_accept command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_authority_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-authority-cancel",
+          "markdownDescription": "Enables the id_draft_authority_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_authority_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-authority-cancel",
+          "markdownDescription": "Denies the id_draft_authority_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_authority_propose command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-authority-propose",
+          "markdownDescription": "Enables the id_draft_authority_propose command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_authority_propose command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-authority-propose",
+          "markdownDescription": "Denies the id_draft_authority_propose command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_authority_renounce command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-authority-renounce",
+          "markdownDescription": "Enables the id_draft_authority_renounce command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_authority_renounce command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-authority-renounce",
+          "markdownDescription": "Denies the id_draft_authority_renounce command without any pre-configured scope."
+        },
+        {
           "description": "Enables the id_draft_burn command without any pre-configured scope.",
           "type": "string",
           "const": "allow-id-draft-burn",
@@ -341,6 +425,54 @@
           "type": "string",
           "const": "deny-id-draft-burn",
           "markdownDescription": "Denies the id_draft_burn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_burn_asset command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-burn-asset",
+          "markdownDescription": "Enables the id_draft_burn_asset command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_burn_asset command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-burn-asset",
+          "markdownDescription": "Denies the id_draft_burn_asset command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_htlc_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-htlc-claim",
+          "markdownDescription": "Enables the id_draft_htlc_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_htlc_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-htlc-claim",
+          "markdownDescription": "Denies the id_draft_htlc_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_htlc_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-htlc-lock",
+          "markdownDescription": "Enables the id_draft_htlc_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_htlc_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-htlc-lock",
+          "markdownDescription": "Denies the id_draft_htlc_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_htlc_refund command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-htlc-refund",
+          "markdownDescription": "Enables the id_draft_htlc_refund command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_htlc_refund command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-htlc-refund",
+          "markdownDescription": "Denies the id_draft_htlc_refund command without any pre-configured scope."
         },
         {
           "description": "Enables the id_draft_name_authorization command without any pre-configured scope.",
@@ -379,6 +511,18 @@
           "markdownDescription": "Denies the id_draft_name_register command without any pre-configured scope."
         },
         {
+          "description": "Enables the id_draft_offer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-offer",
+          "markdownDescription": "Enables the id_draft_offer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_offer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-offer",
+          "markdownDescription": "Denies the id_draft_offer command without any pre-configured scope."
+        },
+        {
           "description": "Enables the id_draft_release command without any pre-configured scope.",
           "type": "string",
           "const": "allow-id-draft-release",
@@ -389,6 +533,18 @@
           "type": "string",
           "const": "deny-id-draft-release",
           "markdownDescription": "Denies the id_draft_release command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_share_declare command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-share-declare",
+          "markdownDescription": "Enables the id_draft_share_declare command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_share_declare command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-share-declare",
+          "markdownDescription": "Denies the id_draft_share_declare command without any pre-configured scope."
         },
         {
           "description": "Enables the id_draft_sign command without any pre-configured scope.",
@@ -403,6 +559,42 @@
           "markdownDescription": "Denies the id_draft_sign command without any pre-configured scope."
         },
         {
+          "description": "Enables the id_draft_swap command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-swap",
+          "markdownDescription": "Enables the id_draft_swap command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_swap command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-swap",
+          "markdownDescription": "Denies the id_draft_swap command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_time_lock_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-time-lock-claim",
+          "markdownDescription": "Enables the id_draft_time_lock_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_time_lock_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-time-lock-claim",
+          "markdownDescription": "Denies the id_draft_time_lock_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_time_lock_transfer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-time-lock-transfer",
+          "markdownDescription": "Enables the id_draft_time_lock_transfer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_time_lock_transfer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-time-lock-transfer",
+          "markdownDescription": "Denies the id_draft_time_lock_transfer command without any pre-configured scope."
+        },
+        {
           "description": "Enables the id_draft_transfer command without any pre-configured scope.",
           "type": "string",
           "const": "allow-id-draft-transfer",
@@ -415,6 +607,42 @@
           "markdownDescription": "Denies the id_draft_transfer command without any pre-configured scope."
         },
         {
+          "description": "Enables the id_draft_validator_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-validator-register",
+          "markdownDescription": "Enables the id_draft_validator_register command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_validator_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-validator-register",
+          "markdownDescription": "Denies the id_draft_validator_register command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_validator_resign command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-validator-resign",
+          "markdownDescription": "Enables the id_draft_validator_resign command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_validator_resign command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-validator-resign",
+          "markdownDescription": "Denies the id_draft_validator_resign command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_validator_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-validator-update",
+          "markdownDescription": "Enables the id_draft_validator_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_validator_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-validator-update",
+          "markdownDescription": "Denies the id_draft_validator_update command without any pre-configured scope."
+        },
+        {
           "description": "Enables the id_draft_vote command without any pre-configured scope.",
           "type": "string",
           "const": "allow-id-draft-vote",
@@ -425,6 +653,30 @@
           "type": "string",
           "const": "deny-id-draft-vote",
           "markdownDescription": "Denies the id_draft_vote command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_htlc_hash_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-htlc-hash-lock",
+          "markdownDescription": "Enables the id_htlc_hash_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_htlc_hash_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-htlc-hash-lock",
+          "markdownDescription": "Denies the id_htlc_hash_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_htlc_secret_new command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-htlc-secret-new",
+          "markdownDescription": "Enables the id_htlc_secret_new command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_htlc_secret_new command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-htlc-secret-new",
+          "markdownDescription": "Denies the id_htlc_secret_new command without any pre-configured scope."
         },
         {
           "description": "Enables the id_key_from_phrase command without any pre-configured scope.",
@@ -509,6 +761,30 @@
           "type": "string",
           "const": "deny-id-name-authorization-sign",
           "markdownDescription": "Denies the id_name_authorization_sign command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_offer_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-offer-read",
+          "markdownDescription": "Enables the id_offer_read command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_offer_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-offer-read",
+          "markdownDescription": "Denies the id_offer_read command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_offer_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-offer-sign",
+          "markdownDescription": "Enables the id_offer_sign command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_offer_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-offer-sign",
+          "markdownDescription": "Denies the id_offer_sign command without any pre-configured scope."
         },
         {
           "description": "Enables the id_pending_nonce command without any pre-configured scope.",
@@ -883,10 +1159,10 @@
           "markdownDescription": "Denies the wallet_unlock command without any pre-configured scope."
         },
         {
-          "description": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-asset-transfer`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
+          "description": "Every command of the SDK but one, and but the validator's own (`allow-id-draft-validator-resign`, `-register`, `-update` and `allow-id-draft-share-declare`, which a desktop application grants itself): recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-asset-transfer`\n- `allow-id-draft-asset-create`\n- `allow-id-draft-asset-metadata-update`\n- `allow-id-draft-authority-propose`\n- `allow-id-draft-authority-accept`\n- `allow-id-draft-authority-cancel`\n- `allow-id-draft-authority-renounce`\n- `allow-id-draft-burn-asset`\n- `allow-id-draft-asset-exit`\n- `allow-id-draft-time-lock-transfer`\n- `allow-id-draft-time-lock-claim`\n- `allow-id-draft-htlc-lock`\n- `allow-id-draft-htlc-claim`\n- `allow-id-draft-htlc-refund`\n- `allow-id-draft-swap`\n- `allow-id-draft-offer`\n- `allow-id-offer-sign`\n- `allow-id-offer-read`\n- `allow-id-htlc-secret-new`\n- `allow-id-htlc-hash-lock`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-asset-transfer`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`"
+          "markdownDescription": "Every command of the SDK but one, and but the validator's own (`allow-id-draft-validator-resign`, `-register`, `-update` and `allow-id-draft-share-declare`, which a desktop application grants itself): recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-asset-transfer`\n- `allow-id-draft-asset-create`\n- `allow-id-draft-asset-metadata-update`\n- `allow-id-draft-authority-propose`\n- `allow-id-draft-authority-accept`\n- `allow-id-draft-authority-cancel`\n- `allow-id-draft-authority-renounce`\n- `allow-id-draft-burn-asset`\n- `allow-id-draft-asset-exit`\n- `allow-id-draft-time-lock-transfer`\n- `allow-id-draft-time-lock-claim`\n- `allow-id-draft-htlc-lock`\n- `allow-id-draft-htlc-claim`\n- `allow-id-draft-htlc-refund`\n- `allow-id-draft-swap`\n- `allow-id-draft-offer`\n- `allow-id-offer-sign`\n- `allow-id-offer-read`\n- `allow-id-htlc-secret-new`\n- `allow-id-htlc-hash-lock`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`"
         },
         {
           "description": "The commands of the plugin's test build (the feature `test-seams`), for the SDK's own tests: ownership proofs with fixed auxiliary randomness, keystores with given salts and nonces under lowered bounds, and the constants of the vote library and the keystore. A build without the feature has none of these commands, so this permission allows nothing there. Never grant it in an application.\n",

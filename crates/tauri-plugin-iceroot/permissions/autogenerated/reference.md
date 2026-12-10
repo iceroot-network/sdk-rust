@@ -1,6 +1,6 @@
 ## Default Permission
 
-Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership
+Every command of the SDK but one, and but the validator's own (`allow-id-draft-validator-resign`, `-register`, `-update` and `allow-id-draft-share-declare`, which a desktop application grants itself): recovery phrases, the vote library, the keystore, ownership
 proofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and
 name authorizations. Reading the recovery phrase out of a keystore, which only a backup screen
 needs, is `allow-keystore-decrypt`.
@@ -33,6 +33,25 @@ needs, is `allow-keystore-decrypt`.
 - `allow-id-pending-nonce`
 - `allow-id-draft-transfer`
 - `allow-id-draft-asset-transfer`
+- `allow-id-draft-asset-create`
+- `allow-id-draft-asset-metadata-update`
+- `allow-id-draft-authority-propose`
+- `allow-id-draft-authority-accept`
+- `allow-id-draft-authority-cancel`
+- `allow-id-draft-authority-renounce`
+- `allow-id-draft-burn-asset`
+- `allow-id-draft-asset-exit`
+- `allow-id-draft-time-lock-transfer`
+- `allow-id-draft-time-lock-claim`
+- `allow-id-draft-htlc-lock`
+- `allow-id-draft-htlc-claim`
+- `allow-id-draft-htlc-refund`
+- `allow-id-draft-swap`
+- `allow-id-draft-offer`
+- `allow-id-offer-sign`
+- `allow-id-offer-read`
+- `allow-id-htlc-secret-new`
+- `allow-id-htlc-hash-lock`
 - `allow-id-draft-burn`
 - `allow-id-draft-vote`
 - `allow-id-draft-name-register`
@@ -110,6 +129,84 @@ Denies the id_amount_parse command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-id-draft-asset-create`
+
+</td>
+<td>
+
+Enables the id_draft_asset_create command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-asset-create`
+
+</td>
+<td>
+
+Denies the id_draft_asset_create command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-asset-exit`
+
+</td>
+<td>
+
+Enables the id_draft_asset_exit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-asset-exit`
+
+</td>
+<td>
+
+Denies the id_draft_asset_exit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-asset-metadata-update`
+
+</td>
+<td>
+
+Enables the id_draft_asset_metadata_update command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-asset-metadata-update`
+
+</td>
+<td>
+
+Denies the id_draft_asset_metadata_update command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:allow-id-draft-asset-transfer`
 
 </td>
@@ -136,6 +233,110 @@ Denies the id_draft_asset_transfer command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-id-draft-authority-accept`
+
+</td>
+<td>
+
+Enables the id_draft_authority_accept command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-authority-accept`
+
+</td>
+<td>
+
+Denies the id_draft_authority_accept command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-authority-cancel`
+
+</td>
+<td>
+
+Enables the id_draft_authority_cancel command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-authority-cancel`
+
+</td>
+<td>
+
+Denies the id_draft_authority_cancel command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-authority-propose`
+
+</td>
+<td>
+
+Enables the id_draft_authority_propose command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-authority-propose`
+
+</td>
+<td>
+
+Denies the id_draft_authority_propose command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-authority-renounce`
+
+</td>
+<td>
+
+Enables the id_draft_authority_renounce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-authority-renounce`
+
+</td>
+<td>
+
+Denies the id_draft_authority_renounce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:allow-id-draft-burn`
 
 </td>
@@ -155,6 +356,110 @@ Enables the id_draft_burn command without any pre-configured scope.
 <td>
 
 Denies the id_draft_burn command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-burn-asset`
+
+</td>
+<td>
+
+Enables the id_draft_burn_asset command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-burn-asset`
+
+</td>
+<td>
+
+Denies the id_draft_burn_asset command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-htlc-claim`
+
+</td>
+<td>
+
+Enables the id_draft_htlc_claim command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-htlc-claim`
+
+</td>
+<td>
+
+Denies the id_draft_htlc_claim command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-htlc-lock`
+
+</td>
+<td>
+
+Enables the id_draft_htlc_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-htlc-lock`
+
+</td>
+<td>
+
+Denies the id_draft_htlc_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-htlc-refund`
+
+</td>
+<td>
+
+Enables the id_draft_htlc_refund command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-htlc-refund`
+
+</td>
+<td>
+
+Denies the id_draft_htlc_refund command without any pre-configured scope.
 
 </td>
 </tr>
@@ -240,6 +545,32 @@ Denies the id_draft_name_register command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-id-draft-offer`
+
+</td>
+<td>
+
+Enables the id_draft_offer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-offer`
+
+</td>
+<td>
+
+Denies the id_draft_offer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:allow-id-draft-release`
 
 </td>
@@ -259,6 +590,32 @@ Enables the id_draft_release command without any pre-configured scope.
 <td>
 
 Denies the id_draft_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-share-declare`
+
+</td>
+<td>
+
+Enables the id_draft_share_declare command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-share-declare`
+
+</td>
+<td>
+
+Denies the id_draft_share_declare command without any pre-configured scope.
 
 </td>
 </tr>
@@ -292,6 +649,84 @@ Denies the id_draft_sign command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-id-draft-swap`
+
+</td>
+<td>
+
+Enables the id_draft_swap command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-swap`
+
+</td>
+<td>
+
+Denies the id_draft_swap command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-time-lock-claim`
+
+</td>
+<td>
+
+Enables the id_draft_time_lock_claim command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-time-lock-claim`
+
+</td>
+<td>
+
+Denies the id_draft_time_lock_claim command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-time-lock-transfer`
+
+</td>
+<td>
+
+Enables the id_draft_time_lock_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-time-lock-transfer`
+
+</td>
+<td>
+
+Denies the id_draft_time_lock_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:allow-id-draft-transfer`
 
 </td>
@@ -318,6 +753,84 @@ Denies the id_draft_transfer command without any pre-configured scope.
 <tr>
 <td>
 
+`iceroot:allow-id-draft-validator-register`
+
+</td>
+<td>
+
+Enables the id_draft_validator_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-validator-register`
+
+</td>
+<td>
+
+Denies the id_draft_validator_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-validator-resign`
+
+</td>
+<td>
+
+Enables the id_draft_validator_resign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-validator-resign`
+
+</td>
+<td>
+
+Denies the id_draft_validator_resign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-validator-update`
+
+</td>
+<td>
+
+Enables the id_draft_validator_update command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-validator-update`
+
+</td>
+<td>
+
+Denies the id_draft_validator_update command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `iceroot:allow-id-draft-vote`
 
 </td>
@@ -337,6 +850,58 @@ Enables the id_draft_vote command without any pre-configured scope.
 <td>
 
 Denies the id_draft_vote command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-htlc-hash-lock`
+
+</td>
+<td>
+
+Enables the id_htlc_hash_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-htlc-hash-lock`
+
+</td>
+<td>
+
+Denies the id_htlc_hash_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-htlc-secret-new`
+
+</td>
+<td>
+
+Enables the id_htlc_secret_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-htlc-secret-new`
+
+</td>
+<td>
+
+Denies the id_htlc_secret_new command without any pre-configured scope.
 
 </td>
 </tr>
@@ -519,6 +1084,58 @@ Enables the id_name_authorization_sign command without any pre-configured scope.
 <td>
 
 Denies the id_name_authorization_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-offer-read`
+
+</td>
+<td>
+
+Enables the id_offer_read command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-offer-read`
+
+</td>
+<td>
+
+Denies the id_offer_read command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-offer-sign`
+
+</td>
+<td>
+
+Enables the id_offer_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-offer-sign`
+
+</td>
+<td>
+
+Denies the id_offer_sign command without any pre-configured scope.
 
 </td>
 </tr>

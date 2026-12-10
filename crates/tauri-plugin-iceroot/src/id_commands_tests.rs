@@ -55,6 +55,8 @@ struct Relay {
     configuration: Arc<Mutex<String>>,
     /// A route that waits this many milliseconds before it answers.
     slow: Arc<Mutex<Option<(String, u64)>>>,
+    /// What `/network/fees` answers.
+    fees: Arc<Mutex<String>>,
 }
 
 impl Relay {
@@ -70,6 +72,8 @@ impl Relay {
         let refusal = Arc::new(Mutex::new(None));
         let configuration = Arc::new(Mutex::new(CONFIGURATION.to_owned()));
         let slow = Arc::new(Mutex::new(None));
+        let fees = Arc::new(Mutex::new(FEES.to_owned()));
+        let f = fees.clone();
         let (s, v, a, n, r, c, w) = (
             stop.clone(),
             seen.clone(),
@@ -139,7 +143,7 @@ impl Relay {
                             .to_string(),
                     ),
                     "/network/configuration" => (200, c.lock().unwrap().clone()),
-                    "/network/fees" => (200, FEES.to_owned()),
+                    "/network/fees" => (200, f.lock().unwrap().clone()),
                     "/account/details" => {
                         let address = request["account_identifier"]["address"]
                             .as_str()
@@ -225,7 +229,46 @@ impl Relay {
             refusal,
             configuration,
             slow,
+            fees,
         }
+    }
+
+    /// The relay states a milestone with the whole asset release on and the specification's
+    /// surcharges (75 ROOT is 2,400,000 fee units at the base rate, 1 ROOT is 32,000).
+    fn release_assets(&self) {
+        let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+        let milestone = &mut configuration["milestone"];
+        for switch in [
+            "seedbed.assets",
+            "seedbed.timeLocks",
+            "seedbed.htlc",
+            "seedbed.swaps",
+        ] {
+            milestone[switch] = json!(true);
+        }
+        milestone["timeLocks.maxEntries"] = json!(256);
+        milestone["timeLocks.minEntryWholeUnits"] = json!(1);
+        milestone["htlc.minLockBlocks"] = json!(10);
+        *self.configuration.lock().unwrap() = configuration.to_string();
+        let mut fees: Value = serde_json::from_str(FEES).unwrap();
+        for (name, bytes) in [
+            ("ASSET_CREATE", 2_400_000),
+            ("ASSET_METADATA_UPDATE", 32_000),
+            ("AUTHORITY_PROPOSE", 32_000),
+            ("AUTHORITY_ACCEPT", 32_000),
+            ("AUTHORITY_CANCEL", 32_000),
+            ("AUTHORITY_RENOUNCE", 32_000),
+            ("TIME_LOCK_TRANSFER", 32_000),
+            ("TIME_LOCK_CLAIM", 0),
+            ("HTLC_LOCK", 32_000),
+            ("HTLC_CLAIM", 0),
+            ("HTLC_REFUND", 0),
+            ("SWAP", 0),
+            ("ASSET_EXIT", 0),
+        ] {
+            fees["fees"]["add_on_bytes"][name] = json!(bytes);
+        }
+        *self.fees.lock().unwrap() = fees.to_string();
     }
 
     /// A profile that pins the chain of the recorded replies: the holder's saved choice.
@@ -623,6 +666,273 @@ fn an_asset_transfer_is_built_only_under_the_asset_release_the_relay_states() {
         .unwrap_err()
         .code(),
         "InvalidAsset"
+    );
+}
+
+#[test]
+fn the_asset_group_is_previewed_signed_and_read_back_and_never_before_its_release() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let asset = "cd".repeat(32);
+    let spec =
+        json!({ "name": "Gold", "symbol": "GOLD", "decimals": 6, "supply": "1000" }).to_string();
+    // Before the release nothing is built or held.
+    let refused = run(id::draft_asset_create(
+        &state, &page, link, key, &spec, None,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    assert!(
+        run(id::draft_burn_asset(
+            &state, &page, link, key, &asset, "5", None
+        ))
+        .is_err()
+    );
+    assert!(state.with("main", |handles| handles.drafts.is_empty()));
+
+    relay.release_assets();
+    // A creation names the id of the new asset before it is signed.
+    let created = run(id::draft_asset_create(
+        &state, &page, link, key, &spec, None,
+    ))
+    .unwrap();
+    assert_eq!(created.created_asset.as_ref().unwrap().len(), 64);
+    let preview = confirm(&state, &page, &created);
+    assert_eq!(preview["kind"], "asset-create");
+    assert_eq!(preview["operation"]["symbol"], "GOLD");
+
+    // An exit needs its destination.
+    assert!(
+        run(id::draft_asset_exit(
+            &state, &page, link, key, &asset, "5", None
+        ))
+        .is_err()
+    );
+    let exit = run(id::draft_asset_exit(
+        &state,
+        &page,
+        link,
+        key,
+        &asset,
+        "5",
+        Some("bridge:0xabc"),
+    ))
+    .unwrap();
+    assert_eq!(confirm(&state, &page, &exit)["memo"], "bridge:0xabc");
+
+    // Locks name their ids, and a claim carries them.
+    let entries = json!([{ "address": SECOND, "amount": "10", "unlockSlot": 1000 }]).to_string();
+    let lock = run(id::draft_time_lock_transfer(
+        &state, &page, link, key, &asset, &entries, None,
+    ))
+    .unwrap();
+    let ids = lock.escrow_ids.clone().unwrap();
+    assert_eq!(ids.len(), 1);
+    confirm(&state, &page, &lock);
+    let claim = run(id::draft_time_lock_claim(
+        &state,
+        &page,
+        link,
+        key,
+        &asset,
+        &json!(ids).to_string(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        confirm(&state, &page, &claim)["operation"]["ids"],
+        json!(ids)
+    );
+    let secret = id::htlc_secret_new().unwrap();
+    let hash = id::htlc_hash_lock(&secret).unwrap();
+    let htlc = run(id::draft_htlc_lock(
+        &state, &page, link, key, &asset, SECOND, "7", &hash, 5_000, None,
+    ))
+    .unwrap();
+    let lock_id = htlc.escrow_ids.clone().unwrap().remove(0);
+    confirm(&state, &page, &htlc);
+    for drafted in [
+        run(id::draft_htlc_claim(
+            &state, &page, link, key, &asset, &lock_id, &secret, None,
+        )),
+        run(id::draft_htlc_refund(
+            &state, &page, link, key, &asset, &lock_id, None,
+        )),
+        run(id::draft_authority_propose(
+            &state, &page, link, key, &asset, SECOND, None,
+        )),
+        run(id::draft_authority_accept(
+            &state, &page, link, key, &asset, None,
+        )),
+        run(id::draft_authority_cancel(
+            &state, &page, link, key, &asset, None,
+        )),
+        run(id::draft_authority_renounce(
+            &state, &page, link, key, &asset, None,
+        )),
+        run(id::draft_burn_asset(
+            &state, &page, link, key, &asset, "5", None,
+        )),
+        run(id::draft_asset_metadata_update(
+            &state, &page, link, key, &asset, "null", None,
+        )),
+    ] {
+        confirm(&state, &page, &drafted.unwrap());
+    }
+}
+
+#[test]
+fn a_swap_offer_is_confirmed_signed_by_its_maker_and_taken() {
+    let relay = Relay::start();
+    relay.release_assets();
+    let (state, page, maker, link) = setup(&relay);
+    let profile = relay.profile();
+    let taker = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 1)
+        .unwrap()
+        .key;
+    let terms = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "2",
+    })
+    .to_string();
+    let named = json!({ "maker": SECOND, "give": {}, "want": {} }).to_string();
+    assert!(id::draft_offer(&state, &page, link, maker, &named).is_err());
+    let drafted = id::draft_offer(&state, &page, link, maker, &terms).unwrap();
+    let preview: Value = serde_json::from_str(&drafted.preview).unwrap();
+    assert_eq!(preview["kind"], "offer");
+    assert_eq!(preview["maker"], OTHER);
+    // An offer is not a transaction.
+    assert!(id::sign(&state, &page, drafted.draft).is_err());
+    let signed = id::sign_offer(&state, &page, drafted.draft, false).unwrap();
+    assert_eq!(
+        id::sign_offer(&state, &page, drafted.draft, false)
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    let read: Value =
+        serde_json::from_str(&id::read_offer(&state, &page, link, &signed.offer).unwrap()).unwrap();
+    assert_eq!(read["maker"], OTHER);
+    let swap = run(id::draft_swap(
+        &state,
+        &page,
+        link,
+        taker,
+        &signed.offer,
+        None,
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &swap);
+    assert_eq!(preview["kind"], "swap");
+    assert_eq!(preview["operation"]["offer"]["id"], read["id"]);
+    // The maker cannot take its own offer.
+    assert!(
+        run(id::draft_swap(
+            &state,
+            &page,
+            link,
+            maker,
+            &signed.offer,
+            None
+        ))
+        .is_err()
+    );
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_validator_resigns_and_declares_its_share_on_the_desktop() {
+    let relay = Relay::start();
+    relay.release_assets();
+    let (state, page, key, link) = setup(&relay);
+    for (kind, text) in [
+        ("temporary", "temporary"),
+        ("permanent", "permanent"),
+        ("revoke", "revoke"),
+    ] {
+        let drafted = run(id::draft_validator_resign(
+            &state, &page, link, key, kind, None,
+        ))
+        .unwrap();
+        let preview = confirm(&state, &page, &drafted);
+        assert_eq!(preview["kind"], "validator-resign");
+        assert_eq!(preview["operation"]["kind"], text);
+        assert_eq!(preview["fee"], "0");
+    }
+    let declared = run(id::draft_share_declare(
+        &state, &page, link, key, 2_500, 7, OTHER, None,
+    ))
+    .unwrap();
+    assert_eq!(confirm(&state, &page, &declared)["kind"], "share-declare");
+    // The registration proves the possession of two more held keys.
+    let profile = relay.profile();
+    let consensus = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 1)
+        .unwrap()
+        .key;
+    let node = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 2)
+        .unwrap()
+        .key;
+    let registered = run(id::draft_validator_register(
+        &state,
+        &page,
+        link,
+        key,
+        Some("alice"),
+        consensus,
+        node,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        confirm(&state, &page, &registered)["kind"],
+        "validator-register"
+    );
+    let updated = run(id::draft_validator_update(
+        &state, &page, link, key, "node", node, None,
+    ))
+    .unwrap();
+    assert_eq!(confirm(&state, &page, &updated)["kind"], "validator-update");
+}
+
+/// A phone and a browser wallet have no validator functions. Their commands and
+/// handler entries are compiled for the desktop only, and none is in the default permission set.
+#[test]
+fn the_validator_commands_exist_for_the_desktop_only_and_are_in_no_default_set() {
+    let lib = include_str!("lib.rs");
+    let commands = include_str!("commands.rs");
+    let id_source = include_str!("id.rs");
+    let default = include_str!("../permissions/default.toml");
+    for name in [
+        "id_draft_validator_resign",
+        "id_draft_share_declare",
+        "id_draft_validator_register",
+        "id_draft_validator_update",
+    ] {
+        let entry = format!("commands::{name},");
+        let at = lib.find(&entry).unwrap();
+        assert!(
+            lib[..at].trim_end().ends_with("#[cfg(desktop)]"),
+            "{name} is in the handler for the desktop only"
+        );
+        let function = format!("pub(crate) async fn {name}<R: Runtime>");
+        let at = commands.find(&function).unwrap();
+        assert!(commands[..at].contains("#[cfg(desktop)]"), "{name}");
+        assert!(
+            !default.contains(&format!("\"allow-{}\"", name.replace('_', "-"))),
+            "{name} is in the default permission set"
+        );
+    }
+    // Every function of the validator block of id.rs is for the desktop.
+    let block = id_source
+        .split("the validator's own operations")
+        .nth(1)
+        .unwrap();
+    let block = block.split("fn preview_of").next().unwrap();
+    assert_eq!(
+        block.matches("pub(crate) async fn ").count(),
+        block.matches("#[cfg(desktop)]").count()
     );
 }
 

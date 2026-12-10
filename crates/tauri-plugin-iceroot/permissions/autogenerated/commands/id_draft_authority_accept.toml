@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-draft-authority-accept"
+description = "Enables the id_draft_authority_accept command without any pre-configured scope."
+commands.allow = ["id_draft_authority_accept"]
+
+[[permission]]
+identifier = "deny-id-draft-authority-accept"
+description = "Denies the id_draft_authority_accept command without any pre-configured scope."
+commands.deny = ["id_draft_authority_accept"]

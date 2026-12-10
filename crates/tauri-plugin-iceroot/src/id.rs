@@ -1,5 +1,6 @@
 //! The work of the ID chain commands: post-quantum keys that stay here, transactions (a transfer,
-//! a burn, a vote, a name registration and a name claim) built and previewed from the unsigned
+//! a burn, a vote, a name registration and a name claim, the operations of the asset group and,
+//! on the desktop only, a validator's own) built and previewed from the unsigned
 //! bytes, signed here and sent to the profile's relay, and a holder's name authorization previewed
 //! and signed for its claimant.
 //!
@@ -21,6 +22,7 @@ use iceroot_sdk::Profile;
 use iceroot_sdk_bindings::id::build::{Authorization, Builder, Draft};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::id::offer::{self, Offer, SignedOffer};
 use iceroot_sdk_bindings::id::signing::sign_checked;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -47,6 +49,13 @@ pub(crate) struct DraftInfo {
     /// JSON: `{ id, kind, sender, nonce, fee, feeFloor, memo, operation, network, chainId }`,
     /// amounts in base units as decimal strings.
     pub(crate) preview: String,
+    /// For an asset creation, the id the new asset will have (64 hexadecimal digits).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) created_asset: Option<String>,
+    /// For a time-locked transfer and a hash lock, the ids of the locks it opens, which a claim
+    /// or a refund names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) escrow_ids: Option<Vec<String>>,
 }
 
 /// A transaction signed here.
@@ -213,6 +222,8 @@ fn hold(
     Ok(DraftInfo {
         draft: number,
         preview: text,
+        created_asset: None,
+        escrow_ids: None,
     })
 }
 
@@ -254,7 +265,11 @@ async fn draft_with(
     }
     let draft = make(&builder, &link)?;
     let preview = state.with_id_key(&page.label, key, |held| preview_of(&draft, &link, held))?;
-    hold(
+    // What the transaction will make, known before it is signed: the id of a new asset, the ids
+    // of the locks it opens.
+    let created_asset = draft.created_asset();
+    let escrow_ids: Vec<String> = serde_json::from_str(&draft.escrow_ids()).unwrap_or_default();
+    let mut info = hold(
         state,
         page,
         &link,
@@ -262,7 +277,10 @@ async fn draft_with(
         key,
         Pending::Transaction(Box::new(draft)),
         preview,
-    )
+    )?;
+    info.created_asset = created_asset;
+    info.escrow_ids = (!escrow_ids.is_empty()).then_some(escrow_ids);
+    Ok(info)
 }
 
 /// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON,
@@ -309,6 +327,446 @@ pub(crate) async fn draft_asset_transfer(
         |builder, _| Ok(builder.transfer_asset(asset, outputs)?),
     )
     .await
+}
+
+/// Builds and previews a native asset (`spec` is JSON `{ name, symbol, decimals, supply, metadata?, distribution? }`); the answer also holds `createdAsset`, the id the asset will have. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_asset_create(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    spec: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.asset_create(spec)?),
+    )
+    .await
+}
+
+/// Builds and previews the pointer to the hosted document of `asset` (`metadata` is JSON `{ uri, contentHash }`, or `null` to remove it). Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_asset_metadata_update(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    metadata: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.asset_metadata_update(asset, metadata)?),
+    )
+    .await
+}
+
+/// Builds and previews the offer of the authority of `asset` to `holder` (address text). Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_authority_propose(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    holder: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.authority_propose(asset, holder)?),
+    )
+    .await
+}
+
+/// Builds and previews the acceptance of the authority of `asset` that was proposed to the held key's account. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_authority_accept(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.authority_accept(asset)?),
+    )
+    .await
+}
+
+/// Builds and previews the withdrawal of the pending proposal of the authority of `asset`. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_authority_cancel(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.authority_cancel(asset)?),
+    )
+    .await
+}
+
+/// Builds and previews the renouncement of the authority of `asset`, for good. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_authority_renounce(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.authority_renounce(asset)?),
+    )
+    .await
+}
+
+/// Builds and previews a burn of `amount` base units of `asset`. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_burn_asset(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    amount: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.burn_asset(asset, amount)?),
+    )
+    .await
+}
+
+/// Builds and previews the exit of `amount` base units of `asset` from this chain; the memo names the destination and is required. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_asset_exit(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    amount: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.asset_exit(asset, amount)?),
+    )
+    .await
+}
+
+/// Builds and previews a time-locked transfer of `asset` (`entries` is JSON `[{ address, amount, unlockSlot }]`); the answer also holds `escrowIds`, the id of each entry's lock. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_time_lock_transfer(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    entries: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.time_lock_transfer(asset, entries)?),
+    )
+    .await
+}
+
+/// Builds and previews the claim of time-locked entries of `asset` (`ids` is JSON `[lock id]`). Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_time_lock_claim(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    ids: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.time_lock_claim(asset, ids)?),
+    )
+    .await
+}
+
+/// Builds and previews a hash time-locked transfer of `amount` of `asset` to `recipient`; the answer also holds `escrowIds`, the one id of the lock. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn draft_htlc_lock(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    recipient: &str,
+    amount: &str,
+    hash_lock: &str,
+    expiry_height: u32,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.htlc_lock(asset, recipient, amount, hash_lock, expiry_height)?),
+    )
+    .await
+}
+
+/// Builds and previews the claim of the hash lock `lock_id` with `secret` (the claim makes the secret public). Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn draft_htlc_claim(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    lock_id: &str,
+    secret: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.htlc_claim(asset, lock_id, secret)?),
+    )
+    .await
+}
+
+/// Builds and previews the refund of the hash lock `lock_id` to its sender, once its expiry is final. Built only where the milestone the relay's configuration states has
+/// the operation's switch on. See [`draft_with`].
+pub(crate) async fn draft_htlc_refund(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    asset: &str,
+    lock_id: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, _| Ok(builder.htlc_refund(asset, lock_id)?),
+    )
+    .await
+}
+
+/// Builds and previews the swap that takes the maker's offer file `offer_file` (a file the maker's
+/// wallet made with `id_offer_sign`). The taker is the held key's account; the maker cannot be
+/// the taker. Built only where the milestone has swaps on. See [`draft_with`].
+pub(crate) async fn draft_swap(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    offer_file: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Relay,
+        |builder, link| Ok(builder.swap(&SignedOffer::from_file(&link.chain, offer_file)?)?),
+    )
+    .await
+}
+
+/// Prepares the offer of the held key's account as a swap maker: `terms` is JSON `{ give: { asset,
+/// amount }, want: { asset, amount }, expiryHeight, makerNonce }` (the maker is the held key's
+/// account), previewed from the offer itself. Nothing is signed until [`sign_offer`]. The offer
+/// holds only while the maker's nonce is `makerNonce`: any transaction of the maker cancels it.
+pub(crate) fn draft_offer(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    terms: &str,
+) -> Result<DraftInfo> {
+    let (link, sender) = link_for(state, page, link_number, key)?;
+    let mut object: Map<String, Value> = serde_json::from_str(terms)
+        .map_err(|error| Error::argument(format!("the offer is not JSON: {error}")))?;
+    if object.contains_key("maker") {
+        return Err(Error::argument(
+            "the maker of an offer is the held key's account: leave it out",
+        ));
+    }
+    object.insert("maker".to_owned(), json!(sender));
+    let offer = Offer::new(&link.chain, &Value::Object(object).to_string())?;
+    let preview = chain_preview(&offer.preview(), &link)?;
+    hold(
+        state,
+        page,
+        &link,
+        link_number,
+        key,
+        Pending::Offer(Box::new(offer)),
+        preview,
+    )
+}
+
+/// The members an offer's preview is written with, which must still hold when it is signed.
+const OFFER_SHARED: [&str; 7] = [
+    "kind",
+    "id",
+    "maker",
+    "give",
+    "want",
+    "expiryHeight",
+    "makerNonce",
+];
+
+/// An offer signed here, as the taker's wallet takes it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OfferInfo {
+    /// The offer file: sorted-key JSON the taker's `id_draft_swap` reads.
+    pub(crate) offer: String,
+}
+
+/// Signs the offer the maker confirmed with the key it was made for, as member 0. The draft is
+/// spent. Refuses (`PreviewMismatch`) when the offer no longer reads as its preview. `carry_key` is
+/// for a maker whose account has never sent a transaction.
+pub(crate) fn sign_offer(
+    state: &Iceroot,
+    page: &Page,
+    draft: u64,
+    carry_key: bool,
+) -> Result<OfferInfo> {
+    let offer = state.with(&page.label, |handles| {
+        let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
+        let Pending::Offer(offer) = &held.pending else {
+            return Err(Error::argument(
+                "this draft is not an offer: a transaction is signed by id_draft_sign",
+            ));
+        };
+        let again: Value = serde_json::from_str(&offer.preview())
+            .map_err(|_| Error::coded("BadResponse", "the preview could not be read"))?;
+        if OFFER_SHARED
+            .iter()
+            .any(|member| again.get(member) != held.preview.get(member))
+        {
+            return Err(Error::coded(
+                "PreviewMismatch",
+                "the offer is not the one that was shown: nothing was signed",
+            ));
+        }
+        let key = handles
+            .id_keys
+            .get(&held.key)
+            .ok_or_else(Error::key_released)?;
+        let file = offer
+            .sign(&[(0, key)], carry_key)
+            .map_err(Error::from)?
+            .to_file();
+        handles.drafts.remove(&draft);
+        Ok::<_, Error>(file)
+    })?;
+    state.deliver(page, OfferInfo { offer })
+}
+
+/// What an offer file says, in JSON `{ id, maker, give, want, expiryHeight, makerNonce, signers,
+/// carriedKey }`, read for the link's chain. The file's signatures are not checked here.
+pub(crate) fn read_offer(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    offer_file: &str,
+) -> Result<String> {
+    let link = state.link(&page.label, link_number)?;
+    Ok(SignedOffer::from_file(&link.chain, offer_file)?.summary())
+}
+
+/// A new random secret for a hash lock, 64 hexadecimal digits. The application keeps it in its
+/// sealed storage until the claim and shows it to nobody before.
+pub(crate) fn htlc_secret_new() -> Result<String> {
+    Ok(offer::new_secret()?)
+}
+
+/// The hash lock of `secret` (64 hexadecimal digits), 64 hexadecimal digits.
+pub(crate) fn htlc_hash_lock(secret: &str) -> Result<String> {
+    Ok(offer::hash_lock(secret)?)
 }
 
 /// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
@@ -448,6 +906,125 @@ pub(crate) async fn draft_name_authorization(
     )
 }
 
+// ---- the validator's own operations: the desktop only ------------------------------------------
+//
+// Phones and the browser do not register, update, resign or revoke a validator and do not declare
+// a reward share: these functions, their commands and their handler entries exist only where
+// `cfg(desktop)` holds. Voting is not among them and is on every platform.
+
+/// Builds the resignation of the held key's account, a validator: `kind` is `temporary`,
+/// `permanent` or `revoke` (take back a temporary resignation). The fee is 0. See [`draft_with`].
+#[cfg(desktop)]
+pub(crate) async fn draft_validator_resign(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    kind: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| Ok(builder.validator_resign(kind)?),
+    )
+    .await
+}
+
+/// Builds the declaration of the validator's reward sharing: `share_basis_points` 0 to 10,000,
+/// `interval_days` 1 or 7, paid from `payout` (address text). See [`draft_with`].
+#[cfg(desktop)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn draft_share_declare(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    share_basis_points: u16,
+    interval_days: u8,
+    payout: &str,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| Ok(builder.share_declare(share_basis_points, interval_days, payout)?),
+    )
+    .await
+}
+
+/// Builds the registration of the held key's account as a validator, with `name` (or none) and
+/// the held keys `consensus_key` and `node_key`, each proving its possession for its role. See
+/// [`draft_with`].
+#[cfg(desktop)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn draft_validator_register(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    name: Option<&str>,
+    consensus_key: u64,
+    node_key: u64,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| {
+            let consensus = state.with_id_key(&page.label, consensus_key, |held| {
+                Ok(builder.prove("consensus", held)?)
+            })?;
+            let node = state.with_id_key(&page.label, node_key, |held| {
+                Ok(builder.prove("node", held)?)
+            })?;
+            Ok(builder.validator_register(name, &consensus, &node)?)
+        },
+    )
+    .await
+}
+
+/// Builds the update of one key of the held key's account, a validator: `slot` is `consensus` or
+/// `node` and `new_key` the held key that takes its place, proving its possession. See
+/// [`draft_with`].
+#[cfg(desktop)]
+pub(crate) async fn draft_validator_update(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    slot: &str,
+    new_key: u64,
+    memo: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        memo,
+        Milestone::Builder,
+        |builder, _| {
+            let proven =
+                state.with_id_key(&page.label, new_key, |held| Ok(builder.prove(slot, held)?))?;
+            Ok(builder.validator_update(slot, &proven)?)
+        },
+    )
+    .await
+}
+
 fn preview_of(draft: &Draft, link: &Link, key: &IdKey) -> Result<Value> {
     chain_preview(&draft.preview_for(link.hrp.as_str(), Some(key))?, link)
 }
@@ -476,7 +1053,7 @@ pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInf
         let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
         let Pending::Transaction(transaction) = &held.pending else {
             return Err(Error::argument(
-                "this draft is a name authorization: it is signed by id_name_authorization_sign",
+                "this draft is not a transaction: a name authorization is signed by id_name_authorization_sign, an offer by id_offer_sign",
             ));
         };
         let key = handles
@@ -530,7 +1107,7 @@ pub(crate) fn sign_name_authorization(
         let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
         let Pending::Authorization(authorization) = &held.pending else {
             return Err(Error::argument(
-                "this draft is a transaction: it is signed by id_draft_sign",
+                "this draft is not a name authorization: a transaction is signed by id_draft_sign",
             ));
         };
         // The preview is written again from the authorization and must still be the one shown.

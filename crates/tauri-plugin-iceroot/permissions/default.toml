@@ -2,7 +2,7 @@
 
 [default]
 description = """
-Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership
+Every command of the SDK but one, and but the validator's own (`allow-id-draft-validator-resign`, `-register`, `-update` and `allow-id-draft-share-declare`, which a desktop application grants itself): recovery phrases, the vote library, the keystore, ownership
 proofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and
 name authorizations. Reading the recovery phrase out of a keystore, which only a backup screen
 needs, is `allow-keystore-decrypt`.
@@ -34,6 +34,25 @@ permissions = [
     "allow-id-pending-nonce",
     "allow-id-draft-transfer",
     "allow-id-draft-asset-transfer",
+    "allow-id-draft-asset-create",
+    "allow-id-draft-asset-metadata-update",
+    "allow-id-draft-authority-propose",
+    "allow-id-draft-authority-accept",
+    "allow-id-draft-authority-cancel",
+    "allow-id-draft-authority-renounce",
+    "allow-id-draft-burn-asset",
+    "allow-id-draft-asset-exit",
+    "allow-id-draft-time-lock-transfer",
+    "allow-id-draft-time-lock-claim",
+    "allow-id-draft-htlc-lock",
+    "allow-id-draft-htlc-claim",
+    "allow-id-draft-htlc-refund",
+    "allow-id-draft-swap",
+    "allow-id-draft-offer",
+    "allow-id-offer-sign",
+    "allow-id-offer-read",
+    "allow-id-htlc-secret-new",
+    "allow-id-htlc-hash-lock",
     "allow-id-draft-burn",
     "allow-id-draft-vote",
     "allow-id-draft-name-register",

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-draft-htlc-claim"
+description = "Enables the id_draft_htlc_claim command without any pre-configured scope."
+commands.allow = ["id_draft_htlc_claim"]
+
+[[permission]]
+identifier = "deny-id-draft-htlc-claim"
+description = "Denies the id_draft_htlc_claim command without any pre-configured scope."
+commands.deny = ["id_draft_htlc_claim"]

@@ -121,6 +121,25 @@ macro_rules! handler {
             commands::id_pending_nonce,
             commands::id_draft_transfer,
             commands::id_draft_asset_transfer,
+            commands::id_draft_asset_create,
+            commands::id_draft_asset_metadata_update,
+            commands::id_draft_authority_propose,
+            commands::id_draft_authority_accept,
+            commands::id_draft_authority_cancel,
+            commands::id_draft_authority_renounce,
+            commands::id_draft_burn_asset,
+            commands::id_draft_asset_exit,
+            commands::id_draft_time_lock_transfer,
+            commands::id_draft_time_lock_claim,
+            commands::id_draft_htlc_lock,
+            commands::id_draft_htlc_claim,
+            commands::id_draft_htlc_refund,
+            commands::id_draft_swap,
+            commands::id_draft_offer,
+            commands::id_offer_sign,
+            commands::id_offer_read,
+            commands::id_htlc_secret_new,
+            commands::id_htlc_hash_lock,
             commands::id_draft_burn,
             commands::id_draft_vote,
             commands::id_draft_name_register,
@@ -133,6 +152,14 @@ macro_rules! handler {
             commands::id_signed_release,
             commands::id_amount_parse,
             commands::id_amount_format,
+            #[cfg(desktop)]
+            commands::id_draft_validator_resign,
+            #[cfg(desktop)]
+            commands::id_draft_share_declare,
+            #[cfg(desktop)]
+            commands::id_draft_validator_register,
+            #[cfg(desktop)]
+            commands::id_draft_validator_update,
             $($seam,)*
         ]
     };

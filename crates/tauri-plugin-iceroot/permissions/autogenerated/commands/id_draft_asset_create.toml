@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-draft-asset-create"
+description = "Enables the id_draft_asset_create command without any pre-configured scope."
+commands.allow = ["id_draft_asset_create"]
+
+[[permission]]
+identifier = "deny-id-draft-asset-create"
+description = "Denies the id_draft_asset_create command without any pre-configured scope."
+commands.deny = ["id_draft_asset_create"]

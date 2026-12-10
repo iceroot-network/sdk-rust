@@ -25,6 +25,7 @@ use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::id::build::{Authorization, Draft, Signed};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::id::offer::Offer;
 #[cfg(feature = "legacy")]
 use iceroot_sdk_bindings::legacy::ProofKey;
 use serde_json::Value;
@@ -40,11 +41,13 @@ const MOST_HELD: usize = 32;
 /// decoy words another).
 const MOST_PHRASES: usize = 4;
 
-/// What a held draft is: a transaction, or a name authorization (signed off chain by a holder for
-/// a claimant).
+/// What a held draft is: a transaction, a name authorization (signed off chain by a holder for a
+/// claimant) or a swap offer (signed off chain by its maker for a taker).
 pub(crate) enum Pending {
     Transaction(Box<Draft>),
     Authorization(Box<Authorization>),
+    /// A swap offer, signed off chain by its maker for a taker.
+    Offer(Box<Offer>),
 }
 
 /// A transaction or a name authorization built and shown, waiting for the holder's confirmation:

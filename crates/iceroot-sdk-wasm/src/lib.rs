@@ -198,8 +198,9 @@ pub fn wallet_unlock(
     profile: &str,
     keystore: &str,
     password: &mut [u8],
-    count: u32,
+    count: JsValue,
 ) -> Result<String, JsValue> {
+    let count = whole_number(&count, "count", u32::MAX)?;
     Ok(ops::wallet_unlock(profile, keystore, password, count)?)
 }
 
@@ -210,9 +211,10 @@ pub fn wallet_reveal(
     profile: &str,
     keystore: &str,
     password: &mut [u8],
-    index: u32,
+    index: JsValue,
     expected: &str,
 ) -> Result<Uint8Array, JsValue> {
+    let index = whole_number(&index, "index", u32::MAX)?;
     Ok(secret_out(ops::wallet_reveal(
         profile, keystore, password, index, expected,
     )?))
@@ -358,9 +360,11 @@ pub fn signing_facts(
     pending: &str,
     fees: u32,
     kind: &str,
-    length: u32,
-    signatures: u32,
+    length: JsValue,
+    signatures: JsValue,
 ) -> Result<String, JsValue> {
+    let length = whole_number(&length, "length", u32::MAX)?;
+    let signatures = whole_number(&signatures, "signatures", u32::MAX)?;
     Ok(ops::signing_facts(
         details, pending, fees, kind, length, signatures,
     )?)

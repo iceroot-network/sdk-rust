@@ -283,6 +283,21 @@ test("an expiry height outside 0 to 4294967295 is refused through the glue, not 
   assert.throws(() => glue.checkTimeLockMinimum(0, 0, 0, -1, "[]"), (e) => e.name === "InvalidArgument");
 });
 
+test("a count, an index and the sizes of a signing fact outside 0 to 4294967295 are refused through the glue, not wrapped", () => {
+  const refusedAs = (call, field) =>
+    assert.throws(
+      call,
+      (e) => e.name === "InvalidArgument" && e.details.problem === "out-of-range" && e.details.field === field,
+      `${field} is refused`,
+    );
+  for (const bad of [4294967296, 4294972296, -1, 1.5, Number.NaN, "abc", "-1", "1.5"]) {
+    refusedAs(() => glue.walletUnlock(PROFILE, "{}", enc(PASSWORD), bad), "count");
+    refusedAs(() => glue.walletReveal(PROFILE, "{}", enc(PASSWORD), bad, ADDRESS0), "index");
+    refusedAs(() => glue.signingFacts("{}", "[]", 0, "TRANSFER", bad, 1), "length");
+    refusedAs(() => glue.signingFacts("{}", "[]", 0, "TRANSFER", 1, bad), "signatures");
+  }
+});
+
 test("a refusal of a check has its own named problem code through the glue", () => {
   const refused = (call) => {
     try {

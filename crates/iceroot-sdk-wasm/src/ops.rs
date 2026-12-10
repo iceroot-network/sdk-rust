@@ -1705,6 +1705,15 @@ pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String> {
                 .ok_or_else(|| BindingError::argument(MAKER_NONCE_REQUIRED))?;
             object.insert("makerNonce".to_owned(), json!(nonce.to_string()));
         }
+        // The same refusal as the direct expiry arguments: a height that is not a whole number
+        // from 0 to 4294967295 names its field and its limit.
+        if let Some(height) = object.get("expiryHeight")
+            && !height
+                .as_u64()
+                .is_some_and(|height| height <= u64::from(u32::MAX))
+        {
+            return Err(out_of_range("expiryHeight", u32::MAX));
+        }
         object.insert("maker".to_owned(), json!(signing.address));
         let offer = Offer::new(&chain, &Value::Object(object).to_string())?;
         let text = offer.preview();

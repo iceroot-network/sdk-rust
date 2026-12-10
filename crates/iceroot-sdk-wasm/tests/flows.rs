@@ -1062,6 +1062,32 @@ fn an_offer_names_the_confirmed_nonce_which_a_signer_supplies_and_a_plain_key_mu
 }
 
 #[test]
+fn an_offer_height_that_is_not_a_whole_number_in_range_is_refused_with_its_field_and_limit() {
+    let (released, _) = released_link(&profile());
+    let (_, _, maker, _) = linked(&profile());
+    for bad in [
+        json!(4_294_967_296_u64),
+        json!(-1),
+        json!(1.5),
+        json!("300"),
+        json!(null),
+    ] {
+        let terms = json!({
+            "give": { "asset": "ab".repeat(32), "amount": "100" },
+            "want": { "asset": "00".repeat(32), "amount": "5" },
+            "expiryHeight": bad,
+            "makerNonce": "4",
+        })
+        .to_string();
+        let refused = ops::draft_offer(released, maker, &terms).unwrap_err();
+        assert_eq!(code(&refused), "InvalidArgument", "{bad}");
+        assert_eq!(refused.details()["problem"], "out-of-range", "{bad}");
+        assert_eq!(refused.details()["field"], "expiryHeight", "{bad}");
+        assert_eq!(refused.details()["max"], u32::MAX, "{bad}");
+    }
+}
+
+#[test]
 fn the_reads_of_locks_and_assets_are_asked_of_a_relay_and_a_submission_is_not() {
     let (link, _, _, _) = linked(&profile());
     let id = "22".repeat(32);

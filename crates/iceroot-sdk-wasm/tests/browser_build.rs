@@ -9,6 +9,8 @@
 //! at once and turns the feature on for all of them, so the check cannot be a `cfg!` in this
 //! test.)
 
+// Native only: it runs cargo, which the module's own WebAssembly test run cannot.
+#![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::process::Command;

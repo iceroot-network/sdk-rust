@@ -23,6 +23,7 @@ use iceroot_sdk_bindings::id::build::{Authorization, Builder, Draft};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::id::offer::{self, Offer, SignedOffer};
+use iceroot_sdk_bindings::id::signer;
 use iceroot_sdk_bindings::id::signing::sign_checked;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -30,7 +31,7 @@ use serde_json::{Map, Value, json};
 use crate::codec::Secret;
 use crate::error::{Error, Result};
 use crate::link::{self, Link, hrp_of};
-use crate::state::{HeldDraft, HeldSigned, Iceroot, Page, Pending};
+use crate::state::{HeldDraft, HeldSigned, HeldSigner, Iceroot, Page, Pending};
 
 /// A key the plugin holds, as the page sees it.
 #[derive(Debug, Serialize)]
@@ -169,8 +170,88 @@ pub(crate) fn key_info(
     hrp: &str,
 ) -> Result<(String, String)> {
     let hrp = iceroot_sdk_bindings::id::parse_hrp(hrp)?;
-    state.with_id_key(label, key, |key| {
-        Ok((key.address(hrp)?, hex_encode(&key.public_key()?)))
+    // A signer answers its account's address and the public key of its first member.
+    state.with_signing(label, key, |address, keys| {
+        let (_, first) = keys.first().ok_or_else(Error::key_released)?;
+        let address = match address {
+            Some(address) => address.to_owned(),
+            None => first.address(hrp)?,
+        };
+        Ok((address, hex_encode(&first.public_key()?)))
+    })
+}
+
+/// An account's signer as the page sees it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignerInfo {
+    /// The number to use in place of a key's number in the drafts, offers and authorizations of
+    /// the account.
+    pub(crate) key: u64,
+    /// The account's own address: the sender, whichever key signs.
+    pub(crate) address: String,
+    /// The members that sign, in increasing order.
+    pub(crate) members: Vec<u8>,
+    /// The account's state: `none`, `key`, `key_and_second` or `multisig`.
+    pub(crate) state: String,
+}
+
+/// Makes the signer of an account from its record (`details`, the decoded `accountDetails`
+/// answer, which the page reads) and the held keys `keys`: the sender is the account's own
+/// address, and the keys that sign are the ones the record names (the account key after a
+/// rotation, both keys of an account with a second key, a threshold of a multisig account's
+/// members). `BuildRefused` (problem `missing-signers`) when the keys held are not those the
+/// record names. The keys must be plain keys opened for the link's profile. The record is the
+/// confirmed one: after a key operation, read it again once it is confirmed.
+pub(crate) fn account_signer(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    details: &str,
+    keys: &[u64],
+) -> Result<SignerInfo> {
+    let link = state.link(&page.label, link_number)?;
+    if link.pin.is_none() {
+        return Err(Error::coded(
+            "ChainNotPinned",
+            "the network's chain is not pinned: connect to it and confirm its chain first",
+        ));
+    }
+    let plan = state.with(&page.label, |handles| {
+        let mut candidates: Vec<(u64, &IdKey)> = Vec::new();
+        for number in keys {
+            // A key named twice is one key; a signer is not a key.
+            if candidates.iter().any(|(held, _)| held == number) {
+                continue;
+            }
+            let key = handles
+                .id_keys
+                .get(number)
+                .ok_or_else(Error::key_released)?;
+            if handles.key_tags.get(number).map_or("", String::as_str) != link.tag {
+                return Err(Error::coded(
+                    "InvalidProfile",
+                    "this key was not opened for this network's profile",
+                ));
+            }
+            candidates.push((*number, key));
+        }
+        Ok(signer::plan(details, link.hrp, &candidates)?)
+    })?;
+    let members = plan.member_numbers();
+    let number = state.add_signer(
+        page,
+        HeldSigner {
+            address: plan.address.clone(),
+            members: plan.members,
+            tag: link.tag.clone(),
+        },
+    )?;
+    Ok(SignerInfo {
+        key: number,
+        address: plan.address,
+        members,
+        state: plan.state,
     })
 }
 
@@ -194,7 +275,14 @@ fn link_for(state: &Iceroot, page: &Page, link_number: u64, key: u64) -> Result<
             "this key was not opened for this network's profile",
         ));
     }
-    let sender = state.with_id_key(&page.label, key, |key| Ok(key.address(link.hrp)?))?;
+    // The account's own address for a signer, the key's for a key alone.
+    let sender = state.with_signing(&page.label, key, |address, keys| match address {
+        Some(address) => Ok(address.to_owned()),
+        None => {
+            let (_, key) = keys.first().ok_or_else(Error::key_released)?;
+            Ok(key.address(link.hrp)?)
+        }
+    })?;
     Ok((link, sender))
 }
 
@@ -255,16 +343,30 @@ async fn draft_with(
         Milestone::Builder => None,
         Milestone::Relay => Some(link.milestone_facts().await?),
     };
-    let options = match memo {
-        Some(memo) => json!({ "memo": memo }).to_string(),
-        None => String::new(),
+    // The memo, and the members that sign when they are not the account key alone: the fee is
+    // worked out for exactly these witness entries.
+    let members = state.with_signing(&page.label, key, |_, keys| {
+        Ok(keys.iter().map(|(member, _)| *member).collect::<Vec<u8>>())
+    })?;
+    let mut options = Map::new();
+    if let Some(memo) = memo {
+        options.insert("memo".to_owned(), json!(memo));
+    }
+    if members != [0] {
+        options.insert("signers".to_owned(), json!(members));
+    }
+    let options = match options.is_empty() {
+        true => String::new(),
+        false => Value::Object(options).to_string(),
     };
     let mut builder = Builder::new(&link.chain, &fees, &sender, &nonce.to_string(), &options)?;
     if let Some(facts) = facts {
         builder = builder.with_milestone(facts)?;
     }
     let draft = make(&builder, &link)?;
-    let preview = state.with_id_key(&page.label, key, |held| preview_of(&draft, &link, held))?;
+    let preview = state.with_signing(&page.label, key, |_, keys| {
+        preview_of(&draft, &link, first_key(keys))
+    })?;
     // What the transaction will make, known before it is signed: the id of a new asset, the ids
     // of the locks it opens.
     let created_asset = draft.created_asset();
@@ -879,12 +981,9 @@ pub(crate) fn sign_offer(
                 "the offer is not the one that was shown: nothing was signed",
             ));
         }
-        let key = handles
-            .id_keys
-            .get(&held.key)
-            .ok_or_else(Error::key_released)?;
+        let (_, signers) = handles.signing(held.key)?;
         let file = offer
-            .sign(&[(0, key)], carry_key)
+            .sign(&signers, carry_key)
             .map_err(Error::from)?
             .to_file();
         handles.drafts.remove(&draft);
@@ -1172,8 +1271,14 @@ pub(crate) async fn draft_validator_update(
     .await
 }
 
-fn preview_of(draft: &Draft, link: &Link, key: &IdKey) -> Result<Value> {
-    chain_preview(&draft.preview_for(link.hrp.as_str(), Some(key))?, link)
+/// The key of member 0, which the first transaction of an account carries.
+fn first_key<'a>(keys: &[(u8, &'a IdKey)]) -> Option<&'a IdKey> {
+    keys.iter()
+        .find_map(|(member, key)| (*member == 0).then_some(*key))
+}
+
+fn preview_of(draft: &Draft, link: &Link, key: Option<&IdKey>) -> Result<Value> {
+    chain_preview(&draft.preview_for(link.hrp.as_str(), key)?, link)
 }
 
 /// The preview `text` with the chain the profile pins.
@@ -1203,12 +1308,9 @@ pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInf
                 "this draft is not a transaction: a name authorization is signed by id_name_authorization_sign, an offer by id_offer_sign",
             ));
         };
-        let key = handles
-            .id_keys
-            .get(&held.key)
-            .ok_or_else(Error::key_released)?;
+        let (_, signers) = handles.signing(held.key)?;
         let (signed, read) =
-            sign_checked(transaction, key, &held.chain, &held.preview).map_err(Error::from)?;
+            sign_checked(transaction, &signers, &held.chain, &held.preview).map_err(Error::from)?;
         let link = held.link;
         handles.drafts.remove(&draft);
         Ok::<_, Error>((signed, link, read.to_string()))
@@ -1269,12 +1371,9 @@ pub(crate) fn sign_name_authorization(
                 "the authorization is not the one that was shown: nothing was signed",
             ));
         }
-        let key = handles
-            .id_keys
-            .get(&held.key)
-            .ok_or_else(Error::key_released)?;
+        let (_, signers) = handles.signing(held.key)?;
         let signed = authorization
-            .sign(&[(0, key)])
+            .sign(&signers)
             .map_err(Error::from)?
             .to_json(&held.chain);
         handles.drafts.remove(&draft);

@@ -106,6 +106,7 @@ macro_rules! handler {
             commands::id_key_unlock,
             commands::id_key_info,
             commands::id_key_release,
+            commands::id_account_signer,
             commands::wallet_lock,
             commands::wallet_phrase_new,
             commands::wallet_phrase_words,

@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "id_key_unlock",
     "id_key_info",
     "id_key_release",
+    "id_account_signer",
     "wallet_lock",
     "wallet_phrase_new",
     "wallet_phrase_words",

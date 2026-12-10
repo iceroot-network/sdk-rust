@@ -60,6 +60,16 @@ pub(crate) struct HeldDraft {
     pub(crate) preview: Value,
 }
 
+/// An account that more than one key signs for, or whose signing key is not the one its address
+/// came from: the account's address and the held keys that sign, by member. It takes the place of
+/// a key's number in a draft, and holds no secret: the keys it names stay held as keys.
+pub(crate) struct HeldSigner {
+    pub(crate) address: String,
+    pub(crate) members: Vec<(u8, u64)>,
+    /// The profile the keys were opened for.
+    pub(crate) tag: String,
+}
+
 /// A new recovery phrase made here, not yet sealed in a keystore: its words are shown once.
 pub(crate) struct HeldPhrase {
     pub(crate) mnemonic: Mnemonic,
@@ -148,9 +158,11 @@ pub(crate) struct Handles {
     #[cfg(feature = "legacy")]
     pub(crate) proof_keys: HashMap<u64, ProofKey>,
     pub(crate) id_keys: HashMap<u64, IdKey>,
+    /// The accounts made with [`Iceroot::add_signer`], by number: used wherever a key's number is.
+    pub(crate) signers: HashMap<u64, HeldSigner>,
     /// The profile each key was opened for ([`crate::link::profile_tag`]); a draft needs the same
     /// tag on its key and on its link.
-    key_tags: HashMap<u64, String>,
+    pub(crate) key_tags: HashMap<u64, String>,
     pub(crate) phrases: HashMap<u64, HeldPhrase>,
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
@@ -168,6 +180,32 @@ pub struct Iceroot {
     /// command is then named by id, and its relays, indexer and pin are the application's saved
     /// values, never ones the page sends.
     source: Option<Box<dyn crate::ProfileSource>>,
+}
+
+/// The (member, key) pairs that sign.
+pub(crate) type Signers<'a> = Vec<(u8, &'a IdKey)>;
+
+impl Handles {
+    /// What signs for the number `id`: the account's address (none for a key alone, which is its
+    /// own address's) and the (member, key) pairs. `KeyReleased` when the key, or a key the signer
+    /// names, is gone.
+    pub(crate) fn signing(&self, id: u64) -> Result<(Option<&str>, Signers<'_>)> {
+        if let Some(signer) = self.signers.get(&id) {
+            let keys = signer
+                .members
+                .iter()
+                .map(|(member, key)| {
+                    self.id_keys
+                        .get(key)
+                        .map(|key| (*member, key))
+                        .ok_or_else(Error::key_released)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return Ok((Some(signer.address.as_str()), keys));
+        }
+        let key = self.id_keys.get(&id).ok_or_else(Error::key_released)?;
+        Ok((None, vec![(0, key)]))
+    }
 }
 
 impl Iceroot {
@@ -330,6 +368,7 @@ impl Iceroot {
         let (keys, drafts, signed, sending, lock) = self.with(label, |handles| {
             handles.lock = handles.lock.saturating_add(1);
             drop(std::mem::take(&mut handles.phrases));
+            drop(std::mem::take(&mut handles.signers));
             (
                 std::mem::take(&mut handles.id_keys),
                 std::mem::take(&mut handles.drafts),
@@ -353,6 +392,7 @@ impl Iceroot {
                 .values_mut()
                 .map(|handles| {
                     handles.lock = handles.lock.saturating_add(1);
+                    drop(std::mem::take(&mut handles.signers));
                     (
                         std::mem::take(&mut handles.phrases),
                         std::mem::take(&mut handles.id_keys),
@@ -418,9 +458,51 @@ impl Iceroot {
 
     /// The profile tag the key `id` was opened for; `KeyReleased` when the key is gone.
     pub(crate) fn key_tag(&self, label: &str, id: u64) -> Result<String> {
-        self.with(label, |handles| match handles.id_keys.contains_key(&id) {
-            true => Ok(handles.key_tags.get(&id).cloned().unwrap_or_default()),
-            false => Err(Error::key_released()),
+        self.with(label, |handles| {
+            if let Some(signer) = handles.signers.get(&id) {
+                return Ok(signer.tag.clone());
+            }
+            match handles.id_keys.contains_key(&id) {
+                true => Ok(handles.key_tags.get(&id).cloned().unwrap_or_default()),
+                false => Err(Error::key_released()),
+            }
+        })
+    }
+
+    /// Holds the signer of an account for `page` and returns its number. The keys it names must
+    /// be held by the page and opened for the signer's profile; a signer is dropped with any of
+    /// them.
+    pub(crate) fn add_signer(&self, page: &Page, signer: HeldSigner) -> Result<u64> {
+        let named: Vec<u64> = signer.members.iter().map(|(_, key)| *key).collect();
+        self.hold(
+            page,
+            signer,
+            |handles| {
+                if handles.signers.len() >= MOST_HELD {
+                    return Err(Error::too_many("account signers"));
+                }
+                // A key released since the signer was planned is not one it can name.
+                match named.iter().all(|key| handles.id_keys.contains_key(key)) {
+                    true => Ok(()),
+                    false => Err(Error::key_released()),
+                }
+            },
+            |handles, id, signer| drop(handles.signers.insert(id, signer)),
+            Error::key_released,
+        )
+    }
+
+    /// Runs `f` with what signs for the number `id` of the webview `label` (see
+    /// [`Handles::signing`]).
+    pub(crate) fn with_signing<T>(
+        &self,
+        label: &str,
+        id: u64,
+        f: impl FnOnce(Option<&str>, &[(u8, &IdKey)]) -> Result<T>,
+    ) -> Result<T> {
+        self.with(label, |handles| {
+            let (address, keys) = handles.signing(id)?;
+            f(address, &keys)
         })
     }
 
@@ -438,12 +520,25 @@ impl Iceroot {
     }
 
     /// Drops the ID chain key `id` of the webview `label`, which wipes it, and with it every
-    /// draft made for it: a draft cannot outlive the key that will sign it.
+    /// signer that names it and every draft made for it or for such a signer: a draft cannot
+    /// outlive the keys that will sign it. A signer's number drops the signer only.
     pub(crate) fn release_id_key(&self, label: &str, id: u64) {
         let removed = self.with(label, |handles| {
             let key = handles.id_keys.remove(&id);
             handles.key_tags.remove(&id);
-            handles.drafts.retain(|_, held| held.key != id);
+            handles.signers.remove(&id);
+            let gone: Vec<u64> = handles
+                .signers
+                .iter()
+                .filter(|(_, signer)| signer.members.iter().any(|(_, key)| *key == id))
+                .map(|(number, _)| *number)
+                .collect();
+            for number in &gone {
+                handles.signers.remove(number);
+            }
+            handles
+                .drafts
+                .retain(|_, held| held.key != id && !gone.contains(&held.key));
             key
         });
         drop(removed);

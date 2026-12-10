@@ -1033,6 +1033,219 @@ fn a_second_key_a_rotation_and_a_multisig_are_previewed_with_their_keys_and_sign
     );
 }
 
+#[test]
+fn an_account_after_its_key_operations_is_built_for_its_address_and_signed_by_the_keys_it_needs() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let profile = relay.profile();
+    // The account is account 0's address (OTHER); keys 1 to 4 are other keys of the wallet.
+    let held: Vec<_> = (1..=4)
+        .map(|index| {
+            id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, index).unwrap()
+        })
+        .collect();
+    let id_of = |at: usize| key_id_of(&held[at].public_key);
+    let details = |authentication: Value| {
+        json!({ "address": OTHER, "authentication": authentication }).to_string()
+    };
+    let outputs = json!([{"address": SECOND, "amount": "1"}]).to_string();
+
+    // After a rotation of the account key (held[2] is the account key now): the sender is the
+    // account's address, and the new key signs for it.
+    let rotated = details(json!({ "state": "key", "key_id": id_of(2) }));
+    let signer = id::account_signer(&state, &page, link, &rotated, &[key, held[2].key]).unwrap();
+    assert_eq!(signer.address, OTHER);
+    assert_eq!(signer.members, vec![0]);
+    assert_eq!(signer.state, "key");
+    let draft = run(id::draft_transfer(
+        &state, &page, link, signer.key, &outputs, None,
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &draft);
+    assert_eq!(preview["sender"], OTHER);
+    // The new key by itself would have sent from its own address, another account.
+    let alone = run(id::draft_transfer(
+        &state,
+        &page,
+        link,
+        held[2].key,
+        &outputs,
+        None,
+    ))
+    .unwrap();
+    let alone_preview: Value = serde_json::from_str(&alone.preview).unwrap();
+    assert_eq!(alone_preview["sender"], held[2].address.as_str());
+    assert_eq!(
+        id::key_info(&state, "main", signer.key, "tice").unwrap().0,
+        OTHER
+    );
+    // The old key is not the account key any more.
+    let refused = id::account_signer(&state, &page, link, &rotated, &[key]).unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+
+    // A second key: both keys sign, for a transfer and for the rotation of the second key.
+    let second = details(json!({
+        "state": "key_and_second",
+        "key_id": key_id_of(&profile_key_public(&state, key)),
+        "second_key_id": id_of(0),
+    }));
+    let signer = id::account_signer(
+        &state,
+        &page,
+        link,
+        &second,
+        &[held[0].key, key, held[3].key],
+    )
+    .unwrap();
+    assert_eq!(signer.members, vec![0, 1]);
+    let draft = run(id::draft_transfer(
+        &state, &page, link, signer.key, &outputs, None,
+    ))
+    .unwrap();
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    let summary: Value = serde_json::from_str(&signed.summary).unwrap();
+    assert_eq!(summary["members"], json!([0, 1]));
+    assert_eq!(summary["signatureCount"], 2);
+    assert_eq!(summary["sender"], OTHER);
+    let rotation = run(id::draft_key_rotate(
+        &state,
+        &page,
+        link,
+        signer.key,
+        "second",
+        held[3].key,
+        None,
+    ))
+    .unwrap();
+    let signed = id::sign(&state, &page, rotation.draft).unwrap();
+    let summary: Value = serde_json::from_str(&signed.summary).unwrap();
+    assert_eq!(summary["kind"], "key-rotate");
+    assert_eq!(summary["members"], json!([0, 1]));
+    let refused = id::account_signer(&state, &page, link, &second, &[key]).unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+
+    // A multisig account: the lowest members of the threshold.
+    let multisig = details(json!({
+        "state": "multisig",
+        "threshold": 2,
+        "members": [
+            { "member": 0, "key_id": id_of(0) },
+            { "member": 1, "key_id": id_of(1) },
+            { "member": 2, "key_id": id_of(3) },
+        ],
+    }));
+    let signer =
+        id::account_signer(&state, &page, link, &multisig, &[held[3].key, held[1].key]).unwrap();
+    assert_eq!(signer.members, vec![1, 2]);
+    let draft = run(id::draft_transfer(
+        &state, &page, link, signer.key, &outputs, None,
+    ))
+    .unwrap();
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    let summary: Value = serde_json::from_str(&signed.summary).unwrap();
+    assert_eq!(summary["members"], json!([1, 2]));
+    assert_eq!(
+        id::account_signer(&state, &page, link, &multisig, &[held[3].key])
+            .unwrap_err()
+            .code(),
+        "BuildRefused"
+    );
+
+    // An offer of the account names the account as its maker; a name authorization its holder.
+    let terms = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "7",
+    })
+    .to_string();
+    let offer = id::draft_offer(&state, &page, link, signer.key, &terms).unwrap();
+    let preview: Value = serde_json::from_str(&offer.preview).unwrap();
+    assert_eq!(preview["maker"], OTHER);
+    id::sign_offer(&state, &page, offer.draft, false).unwrap();
+
+    // A signer goes with any key it names, and with it its drafts; its own number drops it only.
+    let pending = run(id::draft_transfer(
+        &state, &page, link, signer.key, &outputs, None,
+    ))
+    .unwrap();
+    state.release_id_key("main", held[1].key);
+    assert_eq!(
+        id::sign(&state, &page, pending.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    assert_eq!(
+        run(id::draft_transfer(
+            &state, &page, link, signer.key, &outputs, None
+        ))
+        .unwrap_err()
+        .code(),
+        "KeyReleased"
+    );
+    let signer = id::account_signer(&state, &page, link, &rotated, &[held[2].key]).unwrap();
+    state.release_id_key("main", signer.key);
+    assert!(id::key_info(&state, "main", held[2].key, "tice").is_ok());
+    assert_eq!(
+        id::key_info(&state, "main", signer.key, "tice")
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+
+    // A signer is not a key: it cannot be named as one of a signer's keys, and a lock drops it.
+    let signer = id::account_signer(&state, &page, link, &rotated, &[held[2].key]).unwrap();
+    assert_eq!(
+        id::account_signer(&state, &page, link, &rotated, &[signer.key])
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    state.lock_wallets("main");
+    assert_eq!(
+        id::key_info(&state, "main", signer.key, "tice")
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+}
+
+/// The public key of the held key `key`.
+fn profile_key_public(state: &Iceroot, key: u64) -> String {
+    state
+        .with_id_key("main", key, |held| {
+            Ok(iceroot_sdk_bindings::id::hex_encode(&held.public_key()?))
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_signer_command_is_for_every_platform_and_refuses_what_is_no_accounts_record() {
+    let lib = include_str!("lib.rs");
+    let default = include_str!("../permissions/default.toml");
+    let at = lib.find("commands::id_account_signer,").unwrap();
+    assert!(!lib[..at].trim_end().ends_with(')'));
+    assert!(default.contains("\"allow-id-account-signer\""));
+    // Details that are no account's record make no signer.
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    for (details, code) in [
+        ("{}", "InvalidArgument"),
+        ("nope", "InvalidArgument"),
+        (
+            r#"{"address":"x","authentication":{"state":"none"}}"#,
+            "InvalidAddress",
+        ),
+    ] {
+        assert_eq!(
+            id::account_signer(&state, &page, link, details, &[key])
+                .unwrap_err()
+                .code(),
+            code,
+            "{details}"
+        );
+    }
+}
+
 /// The three key operations are for every platform: in the handler with no platform condition and
 /// in the default permission set.
 #[test]

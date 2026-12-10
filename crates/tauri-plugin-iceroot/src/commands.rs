@@ -313,6 +313,25 @@ pub(crate) async fn id_key_info<R: Runtime>(
     })
 }
 
+/// Makes the signer of an account from its record and the held keys: `details` is the decoded
+/// `accountDetails` answer the page read, `keys` the numbers of the held keys that may sign. The
+/// answer's `key` is used in place of a key's number in every draft, offer and authorization of
+/// the account; its sender is the account's own address and its keys are the ones the record
+/// names (after a rotation, with a second key, as a multisig account). `BuildRefused` (problem
+/// `missing-signers`) when the keys held are not those. `id_key_release` on the signer's number
+/// drops the signer only.
+#[command]
+pub(crate) async fn id_account_signer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    details: String,
+    keys: Vec<u64>,
+) -> Result<id::SignerInfo> {
+    let page = page_of(&state, &webview);
+    id::account_signer(&state, &page, link, &details, &keys)
+}
+
 /// An address and a public key.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

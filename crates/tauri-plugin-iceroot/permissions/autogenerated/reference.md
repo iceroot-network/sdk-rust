@@ -28,6 +28,7 @@ needs, is `allow-keystore-decrypt`.
 - `allow-id-key-unlock`
 - `allow-id-key-info`
 - `allow-id-key-release`
+- `allow-id-account-signer`
 - `allow-id-link-open`
 - `allow-id-link-close`
 - `allow-id-pending-nonce`
@@ -79,6 +80,32 @@ needs, is `allow-keystore-decrypt`.
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`iceroot:allow-id-account-signer`
+
+</td>
+<td>
+
+Enables the id_account_signer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-account-signer`
+
+</td>
+<td>
+
+Denies the id_account_signer command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

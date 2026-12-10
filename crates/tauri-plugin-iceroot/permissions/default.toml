@@ -29,6 +29,7 @@ permissions = [
     "allow-id-key-unlock",
     "allow-id-key-info",
     "allow-id-key-release",
+    "allow-id-account-signer",
     "allow-id-link-open",
     "allow-id-link-close",
     "allow-id-pending-nonce",

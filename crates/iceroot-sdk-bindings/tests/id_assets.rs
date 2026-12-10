@@ -689,3 +689,91 @@ fn the_expiry_and_minimum_checks_are_made_before_anything_is_built() {
         "BuildRefused"
     );
 }
+
+/// The preview of `draft` as a wallet holds it for the holder's confirmation.
+fn shown(draft: &Draft, key: &IdKey) -> Value {
+    json_of(&draft.preview_for("tice", Some(key)).unwrap())
+}
+
+#[test]
+fn an_account_with_a_second_key_is_signed_and_checked_by_both_keys() {
+    use iceroot_sdk_bindings::id::signing::sign_checked;
+    let (account, second, fresh) = (key("both account"), key("both second"), key("both fresh"));
+    let both = builder_with(&account, "3", r#"{"signers":[0,1]}"#, all_on());
+    let draft = both
+        .transfer(&json!([{ "address": address(&fresh), "amount": "5" }]).to_string())
+        .unwrap();
+    let preview = shown(&draft, &account);
+    // One key is not what the fee was worked out for, and nothing is signed.
+    let refused = sign_checked(&draft, &[(0, &account)], &chain(), &preview).unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    assert_eq!(refused.details()["problem"], "witness-members");
+    let (signed, read) =
+        sign_checked(&draft, &[(0, &account), (1, &second)], &chain(), &preview).unwrap();
+    assert_eq!(read["members"], json!([0, 1]));
+    assert_eq!(read["sender"], address(&account).as_str());
+    // The signatures are the keys' own: another key at a member does not verify.
+    signed
+        .verify_signers(&chain(), &[(0, &account), (1, &second)])
+        .unwrap();
+    let wrong = signed
+        .verify_signers(&chain(), &[(0, &account), (1, &fresh)])
+        .unwrap_err();
+    assert_eq!(wrong.code(), "InvalidSignature");
+
+    // A rotation of the second key needs both, and a new key's proof, and is read back.
+    let rotation = both
+        .key_rotate("second", &both.prove("second", &fresh).unwrap())
+        .unwrap();
+    let preview = shown(&rotation, &account);
+    let (_, read) = sign_checked(
+        &rotation,
+        &[(0, &account), (1, &second)],
+        &chain(),
+        &preview,
+    )
+    .unwrap();
+    assert_eq!(read["kind"], "key-rotate");
+}
+
+#[test]
+fn a_rotated_account_is_built_for_its_address_and_signed_by_its_new_key() {
+    use iceroot_sdk_bindings::id::signing::sign_checked;
+    let (old, new, payee) = (key("rot old"), key("rot new"), key("rot payee"));
+    // The sender is the account's address (the old key's); the key that signs is the new one.
+    let plain = builder(&old, "5");
+    let draft = plain
+        .transfer(&json!([{ "address": address(&payee), "amount": "7" }]).to_string())
+        .unwrap();
+    let preview = json_of(&draft.preview_for("tice", None).unwrap());
+    let (signed, read) = sign_checked(&draft, &[(0, &new)], &chain(), &preview).unwrap();
+    assert_eq!(read["sender"], address(&old).as_str());
+    signed.verify_signers(&chain(), &[(0, &new)]).unwrap();
+    assert_eq!(
+        signed
+            .verify_signers(&chain(), &[(0, &old)])
+            .unwrap_err()
+            .code(),
+        "InvalidSignature"
+    );
+}
+
+#[test]
+fn a_multisig_account_is_signed_by_the_members_that_were_planned() {
+    use iceroot_sdk_bindings::id::signing::sign_checked;
+    let (account, one, two, three) = (
+        key("ms account"),
+        key("ms one"),
+        key("ms two"),
+        key("ms three"),
+    );
+    // Members 0 and 2 of a 2-of-3 account sign.
+    let plan = builder_with(&account, "4", r#"{"signers":[0,2]}"#, all_on());
+    let draft = plan.burn_asset(&"ab".repeat(32), "3").unwrap();
+    let preview = json_of(&draft.preview_for("tice", None).unwrap());
+    let (signed, _) = sign_checked(&draft, &[(0, &one), (2, &three)], &chain(), &preview).unwrap();
+    signed
+        .verify_signers(&chain(), &[(0, &one), (2, &three)])
+        .unwrap();
+    assert!(sign_checked(&draft, &[(0, &one), (1, &two)], &chain(), &preview).is_err());
+}

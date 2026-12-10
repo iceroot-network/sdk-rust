@@ -695,6 +695,37 @@ impl Draft {
     }
 }
 
+/// The record the signatures of `signers` are verified against: the account key alone as member
+/// 0, or a multisig record whose threshold is the number of signers. A member that is not among
+/// the signers holds the key of another signer: no entry is made for it, so the key is never
+/// used.
+fn authentication_of(signers: &[(u8, &IdKey)]) -> Result<Authentication> {
+    let keys = signers
+        .iter()
+        .map(|(member, key)| Ok((*member, key.key()?.public_key().clone())))
+        .collect::<Result<Vec<_>>>()?;
+    if let [(0, key)] = keys.as_slice() {
+        return Ok(Authentication::Key(key.clone()));
+    }
+    let (Some((_, first)), Some(top)) = (
+        keys.first(),
+        keys.iter().map(|(member, _)| usize::from(*member)).max(),
+    ) else {
+        return Err(BindingError::argument("no key signs"));
+    };
+    let mut members = vec![first.clone(); top + 1];
+    for (member, key) in &keys {
+        if let Some(slot) = members.get_mut(usize::from(*member)) {
+            *slot = key.clone();
+        }
+    }
+    Ok(Authentication::Multisig {
+        threshold: u8::try_from(keys.len())
+            .map_err(|_| BindingError::argument("too many signers"))?,
+        members,
+    })
+}
+
 /// A signed transaction: one that Heartwood's decoder accepts.
 #[derive(Debug, Clone)]
 pub struct Signed {
@@ -755,14 +786,39 @@ impl Signed {
         ceremony: Option<&Ceremony>,
         key: Option<&IdKey>,
     ) -> Result<()> {
+        let record = match key {
+            Some(key) => Some(Authentication::Key(key.key()?.public_key().clone())),
+            None => None,
+        };
+        self.verify_record(chain, ceremony, record)
+    }
+
+    /// [`Signed::verify`] for a transaction signed by several keys, given as (member, key): a
+    /// second key (members 0 and 1) or the members of a multisig account. Every witness entry is
+    /// verified against the key of its member, and the members present must be exactly the ones
+    /// given. A single key as member 0 is the same check as [`Signed::verify`] with that key.
+    ///
+    /// The threshold of a multisig account is the node's to judge, from the account's record:
+    /// here the members that signed are the members that were meant to.
+    pub fn verify_signers(&self, chain: &IdChainHandle, signers: &[(u8, &IdKey)]) -> Result<()> {
+        let record = authentication_of(signers)?;
+        self.verify_record(chain, None, Some(record))
+    }
+
+    fn verify_record(
+        &self,
+        chain: &IdChainHandle,
+        ceremony: Option<&Ceremony>,
+        record: Option<Authentication>,
+    ) -> Result<()> {
         let refused = |reason: &str| BindingError::new("InvalidSignature", reason.to_owned());
         let scope = match ceremony {
             Some(ceremony) => ceremony.ceremony().signing_scope(),
             None => chain.chain().signing_scope()?,
         };
         let transaction = self.inner.inner();
-        let record = match key {
-            Some(key) => Authentication::Key(key.key()?.public_key().clone()),
+        let record = match record {
+            Some(record) => record,
             None => Authentication::from_carried_key(transaction)
                 .ok_or_else(|| refused("the transaction carries no key and none is on record"))?,
         };

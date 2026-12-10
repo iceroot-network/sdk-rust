@@ -747,6 +747,254 @@ fn a_second_key_a_rotation_and_a_multisig_are_previewed_with_their_keys_and_sign
     assert!(ops::draft_multisig_register(link, fees, key, "4", 4, &members, None).is_err());
 }
 
+/// The key id of a public key in hexadecimal, as an account's record names it.
+fn key_id_of(public: &str) -> String {
+    let bytes = hex::decode(public).unwrap();
+    let key = iceroot_sdk_id::wire::AnyPublicKey::from_bytes(
+        iceroot_sdk_id::wire::SchemeId::MlDsa65,
+        &bytes,
+    )
+    .unwrap();
+    hex::encode(key.key_id().0)
+}
+
+#[test]
+fn an_account_after_its_key_operations_is_built_for_its_address_and_signed_by_the_keys_it_needs() {
+    let (link, fees, _, _) = linked(&profile());
+    let listed = parse(
+        &ops::wallet_unlock(
+            &profile(),
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            5,
+        )
+        .unwrap(),
+    );
+    let handle = |index: usize| listed[index]["key"].as_u64().unwrap() as u32;
+    let id = |index: usize| key_id_of(listed[index]["publicKey"].as_str().unwrap());
+    let all: Vec<u32> = (0..5).map(handle).collect();
+    let keys_of = |indexes: &[usize]| {
+        json!(
+            indexes
+                .iter()
+                .map(|index| handle(*index))
+                .collect::<Vec<_>>()
+        )
+        .to_string()
+    };
+    let details = |authentication: Value| {
+        json!({ "address": ADDRESSES[0], "nonce": "9", "authentication": authentication })
+            .to_string()
+    };
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000" }]).to_string();
+
+    // After a rotation of the account key (key 3 now): the sender is the account's address and
+    // the new key signs, whose own address is another.
+    let rotated = details(json!({ "state": "key", "key_id": id(3) }));
+    let signer = parse(&ops::account_signer(link, &rotated, &keys_of(&[0, 3])).unwrap());
+    assert_eq!(signer["address"], ADDRESSES[0]);
+    assert_eq!(signer["members"], json!([0]));
+    assert_eq!(signer["state"], "key");
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let info = parse(&ops::key_info(account).unwrap());
+    assert_eq!(info["address"], ADDRESSES[0]);
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "5", &outputs, None).unwrap());
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["sender"], ADDRESSES[0]);
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["sender"], ADDRESSES[0]);
+    assert_eq!(signed["summary"]["members"], json!([0]));
+    // The new key alone as a plain handle would have been sent from its own address.
+    let alone = parse(&ops::draft_transfer(link, fees, handle(3), "5", &outputs, None).unwrap());
+    assert_ne!(
+        parse(alone["preview"].as_str().unwrap())["sender"],
+        ADDRESSES[0]
+    );
+    ops::draft_release(alone["draft"].as_u64().unwrap() as u32).unwrap();
+    // The old key is no longer the account key, and keys that are not held are refused.
+    let refused = ops::account_signer(link, &rotated, &keys_of(&[0])).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert_eq!(refused.details()["problem"], "missing-signers");
+    assert_eq!(
+        code(&ops::account_signer(link, &rotated, "[9999]").unwrap_err()),
+        "KeyReleased"
+    );
+    ops::key_release(account).unwrap();
+    assert_eq!(
+        code(&ops::draft_transfer(link, fees, account, "5", &outputs, None).unwrap_err()),
+        "KeyReleased"
+    );
+
+    // A second key: both keys sign, in their members, for a transfer and for the rotation of the
+    // second key itself, which is only valid once the second key exists.
+    let second = details(json!({
+        "state": "key_and_second",
+        "key_id": id(0),
+        "second_key_id": id(2),
+    }));
+    let signer = parse(&ops::account_signer(link, &second, &json!(all).to_string()).unwrap());
+    assert_eq!(signer["members"], json!([0, 1]));
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "6", &outputs, None).unwrap());
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["members"], json!([0, 1]));
+    assert_eq!(signed["summary"]["signatureCount"], 2);
+    let rotation =
+        parse(&ops::draft_key_rotate(link, fees, account, "7", "second", handle(4), None).unwrap());
+    let signed = confirm(&rotation);
+    assert_eq!(signed["summary"]["kind"], "key-rotate");
+    assert_eq!(signed["summary"]["members"], json!([0, 1]));
+    // The second key's fee is worked out for two signatures: dearer than one key's.
+    let single = parse(&ops::draft_transfer(link, fees, handle(0), "6", &outputs, None).unwrap());
+    let two_fee = parse(drafted["preview"].as_str().unwrap())["fee"]
+        .as_str()
+        .unwrap()
+        .parse::<u128>()
+        .unwrap();
+    let one_fee = parse(single["preview"].as_str().unwrap())["fee"]
+        .as_str()
+        .unwrap()
+        .parse::<u128>()
+        .unwrap();
+    assert!(two_fee > one_fee);
+    ops::draft_release(single["draft"].as_u64().unwrap() as u32).unwrap();
+    // Only one of the two keys held: nothing is built.
+    let refused = ops::account_signer(link, &second, &keys_of(&[0, 1])).unwrap_err();
+    assert_eq!(refused.details()["problem"], "missing-signers");
+    ops::key_release(account).unwrap();
+
+    // A multisig account: the threshold's worth of its members, the lowest numbers first.
+    let multisig = details(json!({
+        "state": "multisig",
+        "threshold": 2,
+        "members": [
+            { "member": 0, "key_id": id(1) },
+            { "member": 1, "key_id": id(2) },
+            { "member": 2, "key_id": id(3) },
+        ],
+    }));
+    let signer = parse(&ops::account_signer(link, &multisig, &keys_of(&[3, 1, 4])).unwrap());
+    assert_eq!(signer["members"], json!([0, 2]));
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "8", &outputs, None).unwrap());
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["members"], json!([0, 2]));
+    assert_eq!(signed["summary"]["sender"], ADDRESSES[0]);
+    assert_eq!(
+        parse(&ops::account_signer(link, &multisig, &keys_of(&[1, 2])).unwrap())["members"],
+        json!([0, 1])
+    );
+    let refused = ops::account_signer(link, &multisig, &keys_of(&[3])).unwrap_err();
+    assert_eq!(refused.details()["problem"], "missing-signers");
+    ops::key_release(account).unwrap();
+
+    // An account that has no record yet is signed by the key of its address, as before.
+    let fresh = details(json!({ "state": "none" }));
+    let signer = parse(&ops::account_signer(link, &fresh, &keys_of(&[1, 0])).unwrap());
+    assert_eq!(signer["members"], json!([0]));
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "1", &outputs, None).unwrap());
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["carriedKey"], true);
+    ops::key_release(account).unwrap();
+    // Details that are not an account's record are refused.
+    assert_eq!(
+        code(&ops::account_signer(link, "{}", &keys_of(&[0])).unwrap_err()),
+        "InvalidArgument"
+    );
+    assert_eq!(
+        code(&ops::account_signer(link, &fresh, "nope").unwrap_err()),
+        "InvalidArgument"
+    );
+}
+
+#[test]
+fn the_offer_of_a_rotated_account_names_the_account_as_maker_and_is_signed_by_its_new_key() {
+    let (released, _) = released_link(&profile());
+    let listed = parse(
+        &ops::wallet_unlock(
+            &profile(),
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            2,
+        )
+        .unwrap(),
+    );
+    let handles: Vec<u32> = (0..2)
+        .map(|index| listed[index]["key"].as_u64().unwrap() as u32)
+        .collect();
+    let new_id = key_id_of(listed[1]["publicKey"].as_str().unwrap());
+    let details = json!({
+        "address": ADDRESSES[0],
+        "authentication": { "state": "key", "key_id": new_id },
+    })
+    .to_string();
+    let signer =
+        parse(&ops::account_signer(released, &details, &json!(handles).to_string()).unwrap());
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let terms = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "2",
+    })
+    .to_string();
+    let drafted = parse(&ops::draft_offer(released, account, &terms).unwrap());
+    assert_eq!(
+        parse(drafted["preview"].as_str().unwrap())["maker"],
+        ADDRESSES[0]
+    );
+    let file = ops::sign_offer(
+        drafted["draft"].as_u64().unwrap() as u32,
+        drafted["digest"].as_str().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        parse(&ops::offer_read(released, &file).unwrap())["maker"],
+        ADDRESSES[0]
+    );
+    ops::key_release(account).unwrap();
+}
+
+#[test]
+fn the_reads_of_locks_and_assets_are_asked_of_a_relay_and_a_submission_is_not() {
+    let (link, _, _, _) = linked(&profile());
+    let id = "22".repeat(32);
+    for (operation, args, path) in [
+        (
+            "accountLocks",
+            json!({ "address": ADDRESSES[0], "role": "recipient", "kind": "time-lock" }),
+            "/account/locks",
+        ),
+        ("lock", json!({ "lockId": id }), "/lock"),
+        ("asset", json!({ "assetId": id }), "/asset"),
+        (
+            "assetList",
+            json!({ "creator": ADDRESSES[0] }),
+            "/asset/list",
+        ),
+        ("assetExits", json!({ "assetId": id }), "/asset/exits"),
+    ] {
+        let prepared = parse(&ops::link_prepare(link, operation, &args.to_string()).unwrap());
+        assert_eq!(prepared["request"]["path"], path, "{operation}");
+        ops::call_release(prepared["call"].as_u64().unwrap() as u32).unwrap();
+    }
+    // The arguments are still held to the bindings' shapes, and what a wallet does not read from a
+    // relay stays out (a submission, a validator's list).
+    assert_eq!(
+        code(&ops::link_prepare(link, "lock", "{}").unwrap_err()),
+        "InvalidArgument"
+    );
+    for operation in ["submit", "validatorList", "finalityStall"] {
+        assert_eq!(
+            code(&ops::link_prepare(link, operation, "{}").unwrap_err()),
+            "InvalidArgument",
+            "{operation}"
+        );
+    }
+}
+
 #[test]
 fn a_swap_offer_is_confirmed_by_digest_signed_by_its_maker_and_taken() {
     let (released, fees) = released_link(&profile());

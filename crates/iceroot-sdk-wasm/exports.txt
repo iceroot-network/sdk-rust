@@ -16,6 +16,7 @@ walletExport
 walletRestore
 keyInfo
 keyRelease
+accountSigner
 lock
 wipeStack
 amountParse

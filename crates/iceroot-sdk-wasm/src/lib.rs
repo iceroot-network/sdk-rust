@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 70] = [
+pub const EXPORTS: [&str; 71] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -41,6 +41,7 @@ pub const EXPORTS: [&str; 70] = [
     "walletRestore",
     "keyInfo",
     "keyRelease",
+    "accountSigner",
     "lock",
     "wipeStack",
     "amountParse",
@@ -111,12 +112,15 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
 /// the operations of the asset group (assets, authority, exit, time locks, hash locks, swaps and
 /// their offers); version 4 the key operations (a second key, a key rotation, a multisig
 /// registration); version 5 the pre-submit checks (`checkTimeLockMinimum`, `checkHtlcExpiry`,
-/// `checkOfferExpiry`). No version has a validator operation: the browser wallet does not register,
+/// `checkOfferExpiry`); version 6 `accountSigner` (the sender and the signing keys of an account
+/// whose account key was rotated, that has a second key or that is a multisig account) and the
+/// reads of the asset group's locks, assets and exits through `linkPrepare`. No version has a
+/// validator operation: the browser wallet does not register,
 /// update, resign or revoke a validator, nor declare its reward sharing; those are for the SDKs
 /// and the desktop wallet.
 #[wasm_bindgen(js_name = walletAbi)]
 pub fn wallet_abi() -> u32 {
-    5
+    6
 }
 
 /// A new 24-word phrase held in the module: its handle.
@@ -230,7 +234,17 @@ pub fn key_info(key: u32) -> Result<String, JsValue> {
     Ok(ops::key_info(key)?)
 }
 
-/// Releases a held key.
+/// The signer of an account from its record (`accountDetails`, decoded) and the held keys (a JSON
+/// array of key handles): a handle that stands for the account in every draft, offer and
+/// authorization, with the account's own address as sender and every key the account needs.
+/// JSON `{ key, address, members, state }`; `BuildRefused` (problem `missing-signers`) when the keys
+/// held are not enough.
+#[wasm_bindgen(js_name = accountSigner)]
+pub fn account_signer(link: u32, details: &str, keys: &str) -> Result<String, JsValue> {
+    Ok(ops::account_signer(link, details, keys)?)
+}
+
+/// Releases a held key, or an account signer.
 #[wasm_bindgen(js_name = keyRelease)]
 pub fn key_release(key: u32) -> Result<(), JsValue> {
     Ok(ops::key_release(key)?)

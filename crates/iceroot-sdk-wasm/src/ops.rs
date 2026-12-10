@@ -27,6 +27,7 @@ use iceroot_sdk_bindings::id::chain::{self, FeeScheduleHandle, IdChainHandle};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::id::offer::{self, Offer, SignedOffer};
+use iceroot_sdk_bindings::id::signer;
 use iceroot_sdk_bindings::id::signing::{preview_digest, sign_checked};
 use iceroot_sdk_bindings::id::wallet::{self, Policy};
 use serde_json::{Map, Value, json};
@@ -43,7 +44,7 @@ const MAX_HELD: usize = 64;
 
 /// The operations a link may prepare for the host. The submission is not among them: it is
 /// prepared from a signed handle only ([`submit_request`]).
-const READ_OPERATIONS: [&str; 12] = [
+const READ_OPERATIONS: [&str; 17] = [
     "networkStatus",
     "networkConfiguration",
     "networkFees",
@@ -56,6 +57,15 @@ const READ_OPERATIONS: [&str; 12] = [
     "accountDetails",
     "finalityStatus",
     "finalityConfiguration",
+    // The reads a wallet needs to use the asset group: the locks it can claim or has opened
+    // (`accountLocks`, `lock`: the kind, the unlock slot or the expiry, the counterparty), an
+    // asset's name, authority state and pending holder (`asset`), the asset list and an asset's
+    // exits.
+    "accountLocks",
+    "lock",
+    "asset",
+    "assetList",
+    "assetExits",
 ];
 
 struct Table<T> {
@@ -79,6 +89,14 @@ struct HeldKey {
     key: IdKey,
     address: String,
     public_key: String,
+}
+
+/// An account that more than one key signs for, or whose signing key is not the one its address
+/// came from: the account's address and the held keys that sign, by member. It is used wherever a
+/// key handle is, and the keys it names stay where they are held.
+struct HeldAccount {
+    address: String,
+    members: Vec<(u8, u32)>,
 }
 
 struct HeldLink {
@@ -113,6 +131,7 @@ struct State {
     next: u32,
     phrases: Table<HeldPhrase>,
     keys: Table<HeldKey>,
+    accounts: Table<HeldAccount>,
     links: Table<HeldLink>,
     fees: Table<FeeScheduleHandle>,
     drafts: Table<HeldDraft>,
@@ -126,6 +145,7 @@ impl State {
             next: 1,
             phrases: Table::new(),
             keys: Table::new(),
+            accounts: Table::new(),
             links: Table::new(),
             fees: Table::new(),
             drafts: Table::new(),
@@ -425,14 +445,31 @@ pub fn wallet_restore(profile: &str, keystore: &str, password: &mut [u8]) -> Res
 /// The address and public key of a held key: JSON `{ address, publicKey }`.
 pub fn key_info(key: u32) -> Result<String> {
     with(|state| {
+        if let Some(account) = state.accounts.items.get(&key) {
+            // An account signer: the account's address, and the public key of its first member.
+            let first = account
+                .members
+                .first()
+                .and_then(|(_, handle)| state.keys.items.get(handle))
+                .ok_or_else(released)?;
+            let members: Vec<u8> = account.members.iter().map(|(member, _)| *member).collect();
+            return Ok(json!({
+                "address": account.address,
+                "publicKey": first.public_key,
+                "members": members,
+            })
+            .to_string());
+        }
         let held = state.keys.items.get(&key).ok_or_else(released)?;
         Ok(json!({ "address": held.address, "publicKey": held.public_key }).to_string())
     })
 }
 
-/// Releases a held key (wiped where it is held).
+/// Releases a held key (wiped where it is held), or an account signer (the keys it names are not
+/// released with it).
 pub fn key_release(key: u32) -> Result<()> {
     with(|state| {
+        state.accounts.items.remove(&key);
         if let Some(mut held) = state.keys.items.remove(&key) {
             held.key.release();
         }
@@ -790,6 +827,119 @@ fn hold_preview(
     Ok(json!({ "draft": number, "preview": text, "digest": digest }).to_string())
 }
 
+/// What signs for a key handle: the sender's address and the (member, key) pairs. A plain key is
+/// its own account's member 0; an account signer ([`account_signer`]) names the account's address
+/// and the keys of its members.
+struct Signing<'a> {
+    address: &'a str,
+    signers: Vec<(u8, &'a IdKey)>,
+}
+
+impl Signing<'_> {
+    /// The key of member 0, which the first transaction of an account carries.
+    fn first_key(&self) -> Option<&IdKey> {
+        self.signers
+            .iter()
+            .find_map(|(member, key)| (*member == 0).then_some(*key))
+    }
+}
+
+fn signing_of<'a>(
+    keys: &'a Table<HeldKey>,
+    accounts: &'a Table<HeldAccount>,
+    handle: u32,
+) -> Result<Signing<'a>> {
+    if let Some(account) = accounts.items.get(&handle) {
+        let signers = account
+            .members
+            .iter()
+            .map(|(member, key)| {
+                let held = keys.items.get(key).ok_or_else(released)?;
+                Ok((*member, &held.key))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(Signing {
+            address: &account.address,
+            signers,
+        });
+    }
+    let held = keys.items.get(&handle).ok_or_else(released)?;
+    Ok(Signing {
+        address: &held.address,
+        signers: vec![(0, &held.key)],
+    })
+}
+
+/// The builder's options: the memo, and the members that sign when they are not the account key
+/// alone (the fee is worked out for exactly these witness entries).
+fn builder_options(memo: Option<&str>, signing: &Signing<'_>) -> String {
+    let mut options = Map::new();
+    if let Some(memo) = memo {
+        options.insert("memo".to_owned(), json!(memo));
+    }
+    let members: Vec<u8> = signing.signers.iter().map(|(member, _)| *member).collect();
+    if members != [0] {
+        options.insert("signers".to_owned(), json!(members));
+    }
+    if options.is_empty() {
+        String::new()
+    } else {
+        Value::Object(options).to_string()
+    }
+}
+
+/// Makes the signer of an account from the account's record: which of the held keys `keys` (a JSON
+/// array of key handles, from `walletUnlock`) sign for it, as the record states (`accountDetails`,
+/// decoded, as `details`): the key of its address before it has a record, its account key (after a
+/// rotation, another key than the address's), both its keys when it has a second key, a threshold
+/// of the members of a multisig account. Returns JSON `{ key, address, members, state }`: `key`
+/// is a handle that takes the place of a key handle in every draft, offer and authorization, makes
+/// the account's own address the sender (not the address of the key that signs) and signs with
+/// every member the account needs, so that no transaction the node would refuse as
+/// `witness_members` is built. The keys held are not enough when the record names keys that are
+/// not among them: `BuildRefused` (problem `missing-signers`) and nothing is held.
+///
+/// The record is the confirmed one: after a key operation, ask for the account's details again
+/// once it is confirmed and make a new signer. Release the signer (`keyRelease`) when done; the
+/// keys it names are not released with it.
+pub fn account_signer(link: u32, details: &str, keys: &str) -> Result<String> {
+    let handles: Vec<u32> = serde_json::from_str(keys)
+        .map_err(|_| BindingError::argument("keys is a JSON array of key handles"))?;
+    with(|state| {
+        let held = state.links.items.get(&link).ok_or_else(released)?;
+        let (chain, _, _) = pinned_chain(held)?;
+        if state.accounts.items.len() >= MAX_HELD {
+            return Err(full("account signers"));
+        }
+        let mut candidates: Vec<(u32, &IdKey)> = Vec::new();
+        for handle in &handles {
+            // A handle named twice is one key; an account signer is not a key.
+            if candidates.iter().any(|(held, _)| held == handle) {
+                continue;
+            }
+            let key = state.keys.items.get(handle).ok_or_else(released)?;
+            candidates.push((*handle, &key.key));
+        }
+        let plan = signer::plan(details, chain.hrp(), &candidates)?;
+        let members: Vec<u8> = plan.member_numbers();
+        let number = state.number();
+        let answer = json!({
+            "key": number,
+            "address": plan.address,
+            "members": members,
+            "state": plan.state,
+        });
+        state.accounts.items.insert(
+            number,
+            HeldAccount {
+                address: plan.address,
+                members: plan.members,
+            },
+        );
+        Ok(answer.to_string())
+    })
+}
+
 /// How a draft's builder is set up besides the sender, the nonce and the memo.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Milestone {
@@ -842,18 +992,15 @@ fn draft_with_keys(
             Milestone::Relay => Some(held.session.milestone_facts()?),
         };
         let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
-        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
         let hrp = chain.hrp();
-        let options = match memo {
-            Some(memo) => json!({ "memo": memo }).to_string(),
-            None => String::new(),
-        };
-        let mut builder = Builder::new(&chain, schedule, &signer.address, nonce, &options)?;
+        let options = builder_options(memo, &signing);
+        let mut builder = Builder::new(&chain, schedule, signing.address, nonce, &options)?;
         if let Some(facts) = facts {
             builder = builder.with_milestone(facts)?;
         }
         let draft = make(&builder, &chain, &state.keys)?;
-        let text = draft.preview_for(hrp.as_str(), Some(&signer.key))?;
+        let text = draft.preview_for(hrp.as_str(), signing.first_key())?;
         // What the transaction will make, known before it is signed: the id of a new asset, the
         // ids of the locks it opens. A host needs them to name the asset or to claim the locks.
         let created = draft.created_asset();
@@ -982,9 +1129,9 @@ fn check_with(
         let (chain, _, _) = pinned_chain(held)?;
         let facts = held.session.milestone_facts()?;
         let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
-        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
         let builder =
-            Builder::new(&chain, schedule, &signer.address, "2", "")?.with_milestone(facts)?;
+            Builder::new(&chain, schedule, signing.address, "2", "")?.with_milestone(facts)?;
         check(&builder)
     })
 }
@@ -1481,7 +1628,7 @@ pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String> {
     with(|state| {
         let held = state.links.items.get(&link).ok_or_else(released)?;
         let (chain, _, _) = pinned_chain(held)?;
-        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
         let mut object: Map<String, Value> = serde_json::from_str(terms)
             .map_err(|error| BindingError::argument(format!("the offer is not JSON: {error}")))?;
         if object.contains_key("maker") {
@@ -1489,7 +1636,7 @@ pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String> {
                 "the maker of an offer is the held key's account: leave it out",
             ));
         }
-        object.insert("maker".to_owned(), json!(signer.address));
+        object.insert("maker".to_owned(), json!(signing.address));
         let offer = Offer::new(&chain, &Value::Object(object).to_string())?;
         let text = offer.preview();
         hold_preview(state, link, key, Pending::Offer(Box::new(offer)), &text)
@@ -1536,8 +1683,8 @@ pub fn sign_offer(draft: u32, digest: &str, carry_key: bool) -> Result<String> {
                 "the offer is not the one that was shown: nothing was signed",
             ));
         }
-        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
-        let signed = offer.sign(&[(0, &signer.key)], carry_key)?;
+        let signing = signing_of(&state.keys, &state.accounts, held.key)?;
+        let signed = offer.sign(&signing.signers, carry_key)?;
         let file = signed.to_file();
         state.drafts.items.remove(&draft);
         Ok(file)
@@ -1582,11 +1729,11 @@ pub fn draft_name_authorization(
     with(|state| {
         let held = state.links.items.get(&link).ok_or_else(released)?;
         let (chain, _, _) = pinned_chain(held)?;
-        let signer = state.keys.items.get(&key).ok_or_else(released)?;
+        let signing = signing_of(&state.keys, &state.accounts, key)?;
         let authorization = Authorization::new(
             &chain,
             name,
-            &signer.address,
+            signing.address,
             claimant,
             holder_nonce,
             expiry,
@@ -1644,8 +1791,8 @@ pub fn sign_name_authorization(draft: u32, digest: &str) -> Result<String> {
                 "the authorization is not the one that was shown: nothing was signed",
             ));
         }
-        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
-        let signed = authorization.sign(&[(0, &signer.key)])?;
+        let signing = signing_of(&state.keys, &state.accounts, held.key)?;
+        let signed = authorization.sign(&signing.signers)?;
         let answer = signed.to_json(&held.chain);
         state.drafts.items.remove(&draft);
         Ok(answer)
@@ -1675,8 +1822,9 @@ pub fn sign(draft: u32, digest: &str) -> Result<String> {
         if state.signed.items.len() >= MAX_HELD {
             return Err(full("signed transactions"));
         }
-        let signer = state.keys.items.get(&held.key).ok_or_else(released)?;
-        let (signed, read) = sign_checked(transaction, &signer.key, &held.chain, &held.preview)?;
+        let signing = signing_of(&state.keys, &state.accounts, held.key)?;
+        let (signed, read) =
+            sign_checked(transaction, &signing.signers, &held.chain, &held.preview)?;
         state.drafts.items.remove(&draft);
         let id = signed.id();
         let number = state.number();

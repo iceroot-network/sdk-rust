@@ -25,6 +25,7 @@
 //! | [`build`] | [`build::Builder`], [`build::Draft`], [`build::Signed`] and [`build::Authorization`] |
 //! | [`assets`] | the builders of the asset group (native assets and their authority, the exit, time locks, hash locks, swaps) and of the validator resignation, and the JSON a preview and a summary write for each of them |
 //! | [`offer`] | [`offer::Offer`] and [`offer::SignedOffer`]: a swap offer, its signing and the offer file |
+//! | [`signer`] | [`signer::plan`]: which held keys sign for an account (a rotated account key, a second key, the members of a multisig account), from the account's record |
 //! | [`signin`] | message signatures and the sign-in message, version 2: [`signin::build_sign_in`], [`signin::parse_sign_in`], [`signin::verify_sign_in`], [`signin::verify_message`], and `IdKey::sign_message` and `IdKey::sign_sign_in` |
 //! | [`api`] | [`api::Session`] and [`api::PreparedCall`]: the v2 requests and their decoders |
 //! | [`indexer`] | [`indexer::IndexerSession`]: the client of the indexer's routes, held to the chain by its status and configuration |
@@ -43,6 +44,7 @@ pub mod facts;
 pub mod indexer;
 pub mod keys;
 pub mod offer;
+pub mod signer;
 pub mod signin;
 pub mod signing;
 pub mod stream;

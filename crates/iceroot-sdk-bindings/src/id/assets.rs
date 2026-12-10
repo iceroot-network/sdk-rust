@@ -177,7 +177,9 @@ impl Builder {
 
     /// `ASSET_EXIT`: `amount` of `asset` leaves this chain. The builder's memo is the destination;
     /// an exit without a memo is refused (`BuildRefused`, problem `exit-needs-memo`) because the
-    /// units would be lost, and ROOT never exits.
+    /// units would be lost, and so is a memo that shows nothing: white space, or only invisible
+    /// code points (U+200B, U+2800, U+3164 and the rest of the node's refused code points of a
+    /// name). ROOT never exits (`root-cannot-exit`).
     pub fn asset_exit(&self, asset: &str, amount: &str) -> Result<Draft> {
         let units = decimal(&Value::String(amount.to_owned()), "the amount")?;
         Ok(self.draft(
@@ -236,6 +238,20 @@ impl Builder {
         Ok(self
             .inner
             .check_htlc_expiry(height_of(next_height)?, expiry_height)?)
+    }
+
+    /// Whether a burn of `amount` (a decimal string of base units) of `asset` meets the network's
+    /// minimum: the node refuses a burn of ROOT below `burn.minimumAmount` (0.02 ROOT on the first
+    /// milestone; `burn_below_minimum`) after the holder has signed it, and a burn of another
+    /// asset has no minimum. The floor is the one the milestone states
+    /// ([`Builder::with_milestone`], from the node's configuration); nothing is checked where the
+    /// facts were not given. [`Builder::burn`] and [`Builder::burn_asset`] make the check
+    /// themselves; a wallet calls this to tell the holder as the amount is typed.
+    pub fn check_burn_minimum(&self, asset: &str, amount: &str) -> Result<()> {
+        let units = decimal(&Value::String(amount.to_owned()), "the amount")?;
+        Ok(self
+            .inner
+            .check_burn_minimum(asset_of(asset)?, Amount::from_base_units(units))?)
     }
 
     /// Whether a swap's offer is still open when the next block is at `next_height` (a decimal

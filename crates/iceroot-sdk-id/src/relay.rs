@@ -128,6 +128,10 @@ pub struct MilestoneFacts {
     /// `htlc.minLockBlocks`: the fewest blocks between the next height and a hash lock's expiry
     /// (a rule of the state; see [`check_htlc_expiry`]).
     pub htlc_min_lock_blocks: Option<u32>,
+    /// `burn.minimumAmount`: the least amount of a burn of ROOT, in base units (the node's
+    /// `burn_below_minimum`; a burn of another asset has no minimum). The node's own configuration
+    /// and its `/network/fees` (`burn_minimum`) state it.
+    pub burn_minimum: Option<u128>,
     /// The version of the name lists (`names.listVersion`), when the milestone sets one
     /// (`NameRules::for_version`).
     pub name_list_version: Option<u32>,
@@ -148,6 +152,7 @@ pub fn milestone_facts(configuration: &Configuration) -> Result<MilestoneFacts, 
             .time_lock_params()
             .map(|parameters| parameters.min_entry_whole_units()),
         htlc_min_lock_blocks: params.htlc_params().map(|htlc| htlc.min_lock_blocks),
+        burn_minimum: params.burn_minimum_amount,
         name_list_version: params.names_list_version.map(u32::from),
     })
 }

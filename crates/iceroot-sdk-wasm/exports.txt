@@ -61,6 +61,7 @@ offerRead
 checkTimeLockMinimum
 checkHtlcExpiry
 checkOfferExpiry
+checkBurnMinimum
 htlcSecretNew
 htlcHashLock
 signNameAuthorization

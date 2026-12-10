@@ -93,6 +93,8 @@ pub struct IdBuilder {
     time_lock_min_whole_units: Option<u64>,
     /// `htlc.minLockBlocks` of the milestone, when it is known ([`IdBuilder::with_milestone`]).
     htlc_min_lock_blocks: Option<u32>,
+    /// `burn.minimumAmount` of the milestone, when it is known ([`IdBuilder::with_milestone`]).
+    burn_minimum: Option<u128>,
 }
 
 impl IdBuilder {
@@ -124,6 +126,7 @@ impl IdBuilder {
             signers: vec![0],
             time_lock_min_whole_units: None,
             htlc_min_lock_blocks: None,
+            burn_minimum: None,
         })
     }
 
@@ -153,6 +156,7 @@ impl IdBuilder {
             signers: vec![0],
             time_lock_min_whole_units: None,
             htlc_min_lock_blocks: None,
+            burn_minimum: None,
         })
     }
 
@@ -214,6 +218,7 @@ impl IdBuilder {
         self.rules.time_locks = facts.time_locks;
         self.time_lock_min_whole_units = facts.time_lock_min_entry_whole_units;
         self.htlc_min_lock_blocks = facts.htlc_min_lock_blocks;
+        self.burn_minimum = facts.burn_minimum;
         Ok(self)
     }
 
@@ -284,8 +289,12 @@ impl IdBuilder {
     }
 
     /// `BURN` of `amount` of ROOT. A ROOT burn has a fee floor of 0 and a minimum amount of
-    /// `burn.minimumAmount` (0.02 ROOT); for another asset see [`IdBuilder::burn_asset`].
+    /// `burn.minimumAmount` (0.02 ROOT): under the milestone's facts
+    /// ([`IdBuilder::with_milestone`]) a burn below it is refused here
+    /// ([`BuildProblem::BurnBelowMinimum`], the node's `burn_below_minimum`); for another asset
+    /// see [`IdBuilder::burn_asset`].
     pub fn burn(&self, amount: Amount) -> Result<IdDraft, Error> {
+        self.check_burn_minimum(AssetId::ROOT, amount)?;
         self.draft(|builder| builder.burn(to_wire(amount)))
     }
 
@@ -295,8 +304,30 @@ impl IdBuilder {
     /// fee is in ROOT and, for another asset, it is the size term alone
     /// (`docs/spec/assets.md` section 2). The asset id of ROOT gives the burn of ROOT.
     pub fn burn_asset(&self, asset: AssetId, amount: Amount) -> Result<IdDraft, Error> {
+        self.check_burn_minimum(asset, amount)?;
         let asset = WireAsset::from_bytes(asset.to_bytes());
         self.draft(|builder| builder.burn_asset(asset, to_wire(amount)))
+    }
+
+    /// Whether a burn of `amount` of `asset` meets the network's minimum: the node refuses a burn
+    /// of ROOT below `burn.minimumAmount` (`burn_below_minimum`), cleanly at submit, after the
+    /// holder has signed it, and a burn of another asset has no minimum. The builder reads the
+    /// floor from the milestone's facts ([`IdBuilder::with_milestone`], from the node's
+    /// configuration), the one number the node itself judges by; without them nothing is checked.
+    /// [`IdBuilder::burn`] and [`IdBuilder::burn_asset`] make this check themselves, so a wallet
+    /// calls it only to tell the holder early, before the amount is final.
+    pub fn check_burn_minimum(&self, asset: AssetId, amount: Amount) -> Result<(), Error> {
+        let Some(minimum) = self.burn_minimum else {
+            return Ok(());
+        };
+        if asset.is_root() && amount.base_units() < minimum {
+            return Err(BuildProblem::BurnBelowMinimum {
+                amount: amount.base_units(),
+                minimum,
+            }
+            .into());
+        }
+        Ok(())
     }
 
     /// `VOTE` for the validators named, as (name, basis points). The entries are put in the

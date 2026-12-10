@@ -690,6 +690,49 @@ fn the_expiry_and_minimum_checks_are_made_before_anything_is_built() {
     );
 }
 
+#[test]
+fn a_burn_of_root_below_the_networks_minimum_is_refused_before_it_is_signed() {
+    let alice = key("burn floor");
+    let facts = MilestoneFacts {
+        burn_minimum: Some(20_000_000_000_000_000),
+        ..all_on()
+    };
+    let with_floor = builder_with(&alice, "2", "", facts);
+    let asset = "ef".repeat(32);
+    let root = "00".repeat(32);
+    // At the floor it is built; one unit below it, the check, the ROOT burn and the burn of ROOT
+    // by its asset id all refuse it, with the amounts in the refusal.
+    with_floor
+        .check_burn_minimum(&root, "20000000000000000")
+        .unwrap();
+    with_floor.burn("20000000000000000").unwrap();
+    for refused in [
+        with_floor
+            .check_burn_minimum(&root, "19999999999999999")
+            .unwrap_err(),
+        with_floor.burn("19999999999999999").unwrap_err(),
+        with_floor.burn_asset(&root, "1").unwrap_err(),
+    ] {
+        assert_eq!(refused.code(), "BuildRefused");
+        assert_eq!(refused.details()["problem"], "burn-below-minimum");
+        assert_eq!(refused.details()["minimum"], "20000000000000000");
+    }
+    // Another asset has no minimum, as the node's handler has none.
+    with_floor.check_burn_minimum(&asset, "1").unwrap();
+    with_floor.burn_asset(&asset, "1").unwrap();
+    // Without the milestone's facts nothing is checked (the node still judges).
+    let bare = builder_with(&alice, "2", "", all_on());
+    bare.check_burn_minimum(&root, "1").unwrap();
+    bare.burn("1").unwrap();
+    assert_eq!(
+        with_floor
+            .check_burn_minimum(&root, "many")
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+}
+
 /// The preview of `draft` as a wallet holds it for the holder's confirmation.
 fn shown(draft: &Draft, key: &IdKey) -> Value {
     json_of(&draft.preview_for("tice", Some(key)).unwrap())

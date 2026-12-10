@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 71] = [
+pub const EXPORTS: [&str; 72] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -86,6 +86,7 @@ pub const EXPORTS: [&str; 71] = [
     "checkTimeLockMinimum",
     "checkHtlcExpiry",
     "checkOfferExpiry",
+    "checkBurnMinimum",
     "htlcSecretNew",
     "htlcHashLock",
     "signNameAuthorization",
@@ -132,13 +133,16 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
 /// registration); version 5 the pre-submit checks (`checkTimeLockMinimum`, `checkHtlcExpiry`,
 /// `checkOfferExpiry`); version 6 `accountSigner` (the sender and the signing keys of an account
 /// whose account key was rotated, that has a second key or that is a multisig account) and the
-/// reads of the asset group's locks, assets and exits through `linkPrepare`. No version has a
+/// reads of the asset group's locks, assets and exits through `linkPrepare`; version 7 the check
+/// of a burn's minimum (`checkBurnMinimum`), a whole-number rule for the expiry heights and the
+/// decimals the checks take (a number out of range is refused, not wrapped), and `draftBurn`
+/// refusing a burn below the network's minimum. No version has a
 /// validator operation: the browser wallet does not register,
 /// update, resign or revoke a validator, nor declare its reward sharing; those are for the SDKs
 /// and the desktop wallet.
 #[wasm_bindgen(js_name = walletAbi)]
 pub fn wallet_abi() -> u32 {
-    6
+    7
 }
 
 /// A new 24-word phrase held in the module: its handle.
@@ -922,6 +926,20 @@ pub fn check_time_lock_minimum(
     Ok(ops::check_time_lock_minimum(
         link, fees, key, decimals, entries,
     )?)
+}
+
+/// Whether a burn of `amount` (base units, a decimal string) of `asset` (64 hexadecimal digits)
+/// meets the network's minimum, which only a burn of ROOT has (the id of ROOT is 64 zeros); an
+/// error (`BuildRefused`, problem `burn-below-minimum`) when it is below it. Builds nothing.
+#[wasm_bindgen(js_name = checkBurnMinimum)]
+pub fn check_burn_minimum(
+    link: u32,
+    fees: u32,
+    key: u32,
+    asset: &str,
+    amount: &str,
+) -> Result<(), JsValue> {
+    Ok(ops::check_burn_minimum(link, fees, key, asset, amount)?)
 }
 
 /// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height` (a

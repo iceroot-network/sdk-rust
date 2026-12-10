@@ -38,6 +38,7 @@
 //! | `not-in-force` | an operation whose switch is off in the milestone (the node's `reserved_type`) | `operation` |
 //! | `exit-needs-memo` | an `ASSET_EXIT` whose memo is empty or shows nothing (white space, invisible code points) | |
 //! | `root-cannot-exit` | an `ASSET_EXIT` of ROOT | |
+//! | `burn-below-minimum` | a burn of ROOT under the network's minimum (`burn.minimumAmount`, the node's `burn_below_minimum`) | `amount`, `minimum` (decimal strings, base units) |
 //! | `htlc-expiry-too-soon` | a hash lock that expires before the earliest the next block accepts | `expiry`, `earliest` (decimal string) |
 //! | `offer-expired` | a swap's offer that has expired | `expiry`, `height` (decimal string) |
 //! | `time-lock-entry-below-minimum` | a time-locked entry under the network's minimum | `amount`, `minimum` (decimal strings, base units) |
@@ -197,6 +198,11 @@ fn build_details(problem: &BuildProblem) -> Value {
         BuildProblem::NotInForce { operation } => {
             json!({ "problem": "not-in-force", "operation": operation })
         }
+        BuildProblem::BurnBelowMinimum { amount, minimum } => json!({
+            "problem": "burn-below-minimum",
+            "amount": amount.to_string(),
+            "minimum": minimum.to_string(),
+        }),
         BuildProblem::OfferMaker => json!({ "problem": "offer-maker" }),
         BuildProblem::SwapSelfTrade => json!({ "problem": "swap-self-trade" }),
         BuildProblem::SwapTooLarge => json!({ "problem": "swap-too-large" }),
@@ -308,6 +314,13 @@ mod tests {
             (
                 BuildProblem::NotInForce { operation: "SWAP" },
                 "not-in-force",
+            ),
+            (
+                BuildProblem::BurnBelowMinimum {
+                    amount: 1,
+                    minimum: 2,
+                },
+                "burn-below-minimum",
             ),
             (BuildProblem::OfferMaker, "offer-maker"),
             (BuildProblem::SwapSelfTrade, "swap-self-trade"),

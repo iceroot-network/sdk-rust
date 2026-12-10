@@ -676,6 +676,64 @@ fn what_the_node_would_refuse_at_submit_is_asked_before_anything_is_built() {
 }
 
 #[test]
+fn a_burn_of_root_below_the_minimum_the_configuration_states_is_refused_by_name() {
+    let (link, fees, key, _) = linked(&profile());
+    let root = "00".repeat(32);
+    let other = "ab".repeat(32);
+    // The configuration's `burn.minimumAmount` is 20,000,000,000,000,000 (0.02 ROOT).
+    ops::check_burn_minimum(link, fees, key, &root, "20000000000000000").unwrap();
+    let refused = ops::check_burn_minimum(link, fees, key, &root, "19999999999999999").unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert_eq!(refused.details()["problem"], "burn-below-minimum");
+    assert_eq!(refused.details()["amount"], "19999999999999999");
+    assert_eq!(refused.details()["minimum"], "20000000000000000");
+    // Another asset has no minimum.
+    ops::check_burn_minimum(link, fees, key, &other, "1").unwrap();
+    // The draft refuses it by itself, and holds nothing.
+    let refused = ops::draft_burn(link, fees, key, "2", "1", None).unwrap_err();
+    assert_eq!(refused.details()["problem"], "burn-below-minimum");
+    ops::draft_burn(link, fees, key, "2", "20000000000000000", None).unwrap();
+}
+
+#[test]
+fn the_refusals_of_the_checks_name_their_problem_and_fields() {
+    let (released, fees) = released_link(&profile());
+    let (_, _, key, _) = linked(&profile());
+    let refused = ops::check_htlc_expiry(released, fees, key, "100", 109).unwrap_err();
+    assert_eq!(refused.details()["problem"], "htlc-expiry-too-soon");
+    assert_eq!(refused.details()["earliest"], "110");
+    let entry = json!([{ "address": ADDRESSES[1], "amount": "999999", "unlockSlot": 1000 }]);
+    let refused =
+        ops::check_time_lock_minimum(released, fees, key, 6, &entry.to_string()).unwrap_err();
+    assert_eq!(
+        refused.details()["problem"],
+        "time-lock-entry-below-minimum"
+    );
+    assert_eq!(refused.details()["minimum"], "1000000");
+    let refused = ops::check_offer_expiry("100", 100).unwrap_err();
+    assert_eq!(refused.details()["problem"], "offer-expired");
+    // An exit without a destination, in each of its forms, is refused by name: nothing is held.
+    let asset = "ab".repeat(32);
+    for memo in [
+        None,
+        Some(""),
+        Some(" "),
+        Some("\u{3164}"),
+        Some("\u{2800}"),
+        Some("\u{200B}"),
+    ] {
+        let refused =
+            ops::draft_asset_exit(released, fees, key, "3", &asset, "5", memo).unwrap_err();
+        assert_eq!(code(&refused), "BuildRefused", "{memo:?}");
+        assert_eq!(refused.details()["problem"], "exit-needs-memo", "{memo:?}");
+    }
+    let refused = ops::draft_asset_exit(released, fees, key, "3", &"00".repeat(32), "5", Some("x"))
+        .unwrap_err();
+    assert_eq!(refused.details()["problem"], "root-cannot-exit");
+    ops::draft_asset_exit(released, fees, key, "3", &asset, "5", Some("bridge:0x1")).unwrap();
+}
+
+#[test]
 fn a_second_key_a_rotation_and_a_multisig_are_previewed_with_their_keys_and_signed() {
     let (link, fees, key, _) = linked(&profile());
     let listed = parse(

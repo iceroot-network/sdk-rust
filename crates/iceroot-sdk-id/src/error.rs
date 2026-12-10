@@ -219,6 +219,15 @@ pub enum BuildProblem {
         /// The least amount of one entry in base units.
         minimum: u128,
     },
+    /// A burn of ROOT is below the network's minimum (`burn.minimumAmount`): the node refuses it
+    /// (`burn_below_minimum`).
+    #[error("a burn of {amount} is below the minimum of {minimum} base units")]
+    BurnBelowMinimum {
+        /// The amount of the burn in base units.
+        amount: u128,
+        /// The least amount of a burn of ROOT in base units.
+        minimum: u128,
+    },
     /// A witness entry of a transaction does not hold for the keys it is checked against.
     #[error("the transaction's witness does not hold: {0}")]
     WitnessVerify(VerifyError),

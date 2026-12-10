@@ -1195,6 +1195,16 @@ pub fn check_time_lock_minimum(
     })
 }
 
+/// Whether a burn of `amount` (base units, a decimal string) of `asset` (64 hexadecimal digits; the
+/// id of ROOT is 64 zeros) meets the network's minimum, which only a burn of ROOT has
+/// (`BuildRefused` with the problem `burn-below-minimum` when not). The floor is the milestone's
+/// `burn.minimumAmount` of the link's accepted configuration. Nothing is built or held.
+pub fn check_burn_minimum(link: u32, fees: u32, key: u32, asset: &str, amount: &str) -> Result<()> {
+    check_with(link, fees, key, |builder| {
+        builder.check_burn_minimum(asset, amount)
+    })
+}
+
 /// Whether a hash lock may expire at `expiry_height` when the next block is at `next_height` (a
 /// decimal string; `BuildRefused` with the problem `htlc-expiry-too-soon` when not). Nothing is built
 /// or held.
@@ -1262,8 +1272,9 @@ pub fn draft_asset_transfer(
     )
 }
 
-/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. See
-/// `draft_with`.
+/// Builds a burn of `amount` (base units as a decimal string) of ROOT and previews it. A burn below
+/// the network's minimum (`burn.minimumAmount`, from the relay's checked configuration) builds
+/// nothing: `BuildRefused`, problem `burn-below-minimum`. See `draft_with`.
 pub fn draft_burn(
     link: u32,
     fees: u32,
@@ -1278,7 +1289,7 @@ pub fn draft_burn(
         key,
         nonce,
         memo,
-        Milestone::Builder,
+        Milestone::Relay,
         |builder, _| builder.burn(amount),
     )
 }

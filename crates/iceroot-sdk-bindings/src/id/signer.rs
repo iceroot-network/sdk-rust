@@ -1,0 +1,299 @@
+//! Which of a wallet's keys sign for an account, from the account's record on chain.
+//!
+//! An account is not always signed by the key its address came from. After a key rotation the
+//! account key is another key; with a second key every transaction needs both keys; a multisig
+//! account needs a threshold of its members. The node's `accountDetails` answer says which keys
+//! the account has (their ids, in the member numbering); [`plan`] matches them with the keys a
+//! wallet holds and answers the sender and the (member, key) pairs that sign, or refuses
+//! (`BuildRefused`, problem `missing-signers`) when the keys held are not enough. A wallet that
+//! builds with the plan never makes a transaction the node would refuse as `witness_members`, and
+//! a transaction of a rotated account has the account's address as sender, not the address of the
+//! key that signs.
+//!
+//! The record is read at the confirmed height: a key operation still in the pool is not in it, so
+//! a wallet reads the details again once the operation is confirmed before it builds the next
+//! transaction.
+
+use iceroot_sdk::profile::Hrp;
+use serde_json::{Value, json};
+
+use super::keys::IdKey;
+use super::{hex_encode, parse_address};
+use crate::error::{BindingError, Result};
+
+/// The sender and the signers of an account's next transaction: `members` are (member, holder),
+/// in increasing member order, where a holder is whatever the caller named a candidate key by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignerPlan<H> {
+    /// The account's address, as text with the prefix the plan was made for.
+    pub address: String,
+    /// The members that sign and the candidate that holds each one's key.
+    pub members: Vec<(u8, H)>,
+    /// The state of the account's record: `none`, `key`, `key_and_second` or `multisig`.
+    pub state: String,
+    /// The account's confirmed nonce (`nonce` of the details), when the details state it: the
+    /// nonce a swap offer of the account names.
+    pub confirmed_nonce: Option<u64>,
+}
+
+impl<H> SignerPlan<H> {
+    /// The member numbers, in increasing order: the builder's `signers` option.
+    pub fn member_numbers(&self) -> Vec<u8> {
+        self.members.iter().map(|(member, _)| *member).collect()
+    }
+
+    /// The builder's options for the signers: a JSON object with the `signers` member, or
+    /// `None` when the account key alone signs (the builder's default).
+    pub fn signers_option(&self) -> Option<Value> {
+        let members = self.member_numbers();
+        (members != [0]).then(|| json!({ "signers": members }))
+    }
+}
+
+fn missing(needed: &str, state: &str) -> BindingError {
+    BindingError::with_details(
+        "BuildRefused",
+        format!(
+            "the keys held do not sign for this account ({state}): {needed}; nothing was built"
+        ),
+        json!({ "problem": "missing-signers", "state": state, "needed": needed }),
+    )
+}
+
+fn key_id_of(key: &IdKey) -> Result<String> {
+    Ok(hex_encode(&key.key()?.key_id().0))
+}
+
+fn lower(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_str).map(str::to_ascii_lowercase)
+}
+
+/// Matches the `candidates` (a holder and its key each) with the record of an account.
+/// `details` is the decoded `accountDetails` answer: a JSON object with `address` and
+/// `authentication` (the other members are not read). The plan's address is the account's, and
+/// its members the signers for the account's state:
+///
+/// - `none` (no key on record, the account's first transaction): the candidate whose own address
+///   is the account's, as member 0;
+/// - `key`: the candidate with the account key's id, as member 0 (the key of a rotation, whose
+///   address is another);
+/// - `key_and_second`: the candidates with the account key's id (member 0) and the second key's
+///   id (member 1), both;
+/// - `multisig`: the candidates with the ids of the members, the threshold's worth of them,
+///   lowest member numbers first.
+pub fn plan<H: Copy>(details: &str, hrp: Hrp, candidates: &[(H, &IdKey)]) -> Result<SignerPlan<H>> {
+    let details: Value = serde_json::from_str(details).map_err(|error| {
+        BindingError::argument(format!("the account details are not JSON: {error}"))
+    })?;
+    let address = details
+        .get("address")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BindingError::argument("the account details have no address"))?;
+    let address = parse_address(hrp, address)?.to_text(hrp);
+    let record = details
+        .get("authentication")
+        .filter(|record| record.is_object())
+        .ok_or_else(|| BindingError::argument("the account details have no authentication"))?;
+    let state = record
+        .get("state")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BindingError::argument("the authentication has no state"))?
+        .to_owned();
+
+    let ids = candidates
+        .iter()
+        .map(|(holder, key)| Ok((*holder, key_id_of(key)?, *key)))
+        .collect::<Result<Vec<_>>>()?;
+    let holder_of = |id: &str| {
+        ids.iter()
+            .find(|(_, candidate, _)| candidate == id)
+            .map(|(holder, _, _)| *holder)
+    };
+    let id_of = |member: &str| {
+        lower(record.get(member)).ok_or_else(|| {
+            BindingError::argument(format!("the authentication of this state has no {member}"))
+        })
+    };
+
+    let members = match state.as_str() {
+        "none" => {
+            let own = ids
+                .iter()
+                .find(|(_, _, key)| key.address(hrp).is_ok_and(|own| own == address))
+                .map(|(holder, _, _)| *holder)
+                .ok_or_else(|| missing("the key of this address", &state))?;
+            vec![(0, own)]
+        }
+        "key" => {
+            let holder =
+                holder_of(&id_of("key_id")?).ok_or_else(|| missing("the account key", &state))?;
+            vec![(0, holder)]
+        }
+        "key_and_second" => {
+            let account = holder_of(&id_of("key_id")?)
+                .ok_or_else(|| missing("the account key and the second key", &state))?;
+            let second = holder_of(&id_of("second_key_id")?)
+                .ok_or_else(|| missing("the account key and the second key", &state))?;
+            vec![(0, account), (1, second)]
+        }
+        "multisig" => {
+            let threshold = record
+                .get("threshold")
+                .and_then(Value::as_u64)
+                .and_then(|threshold| usize::try_from(threshold).ok())
+                .filter(|threshold| *threshold > 0)
+                .ok_or_else(|| BindingError::argument("the authentication has no threshold"))?;
+            let listed = record
+                .get("members")
+                .and_then(Value::as_array)
+                .ok_or_else(|| BindingError::argument("the authentication has no members"))?;
+            let mut held = Vec::new();
+            for entry in listed {
+                let member = entry
+                    .get("member")
+                    .and_then(Value::as_u64)
+                    .and_then(|member| u8::try_from(member).ok())
+                    .ok_or_else(|| BindingError::argument("a member has no number"))?;
+                let id = lower(entry.get("key_id"))
+                    .ok_or_else(|| BindingError::argument("a member has no key id"))?;
+                if let Some(holder) = holder_of(&id) {
+                    held.push((member, holder));
+                }
+            }
+            held.sort_by_key(|(member, _)| *member);
+            held.dedup_by_key(|(member, _)| *member);
+            if held.len() < threshold {
+                return Err(missing(
+                    &format!("{threshold} of the members' keys, {} held", held.len()),
+                    &state,
+                ));
+            }
+            held.truncate(threshold);
+            held
+        }
+        other => {
+            return Err(BindingError::argument(format!(
+                "the authentication state {other:?} is not one this release knows"
+            )));
+        }
+    };
+    // The details of the node state it as a decimal string; a number is read as well.
+    let confirmed_nonce = match details.get("nonce") {
+        Some(Value::String(text)) => Some(text.parse::<u64>().map_err(|_| {
+            BindingError::argument("the nonce of the account details is not a decimal number")
+        })?),
+        Some(Value::Number(number)) => number.as_u64(),
+        _ => None,
+    };
+    Ok(SignerPlan {
+        address,
+        members,
+        state,
+        confirmed_nonce,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(seed: u8) -> IdKey {
+        IdKey::from_seed(&mut [seed; 32]).unwrap()
+    }
+
+    fn id(key: &IdKey) -> String {
+        key_id_of(key).unwrap()
+    }
+
+    fn account(authentication: Value) -> String {
+        json!({
+            "address": key(1).address(Hrp::Tice).unwrap(),
+            "authentication": authentication,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn an_account_without_a_key_on_record_is_signed_by_the_key_of_its_address() {
+        let (own, other) = (key(1), key(2));
+        let details = account(json!({ "state": "none" }));
+        let plan = plan(&details, Hrp::Tice, &[(7u32, &other), (8, &own)]).unwrap();
+        assert_eq!(plan.members, vec![(0, 8)]);
+        assert_eq!(plan.signers_option(), None);
+        let refused = super::plan(&details, Hrp::Tice, &[(7u32, &other)]).unwrap_err();
+        assert_eq!(refused.code(), "BuildRefused");
+        assert_eq!(refused.details()["problem"], "missing-signers");
+    }
+
+    #[test]
+    fn a_rotated_account_is_signed_by_its_new_key_and_keeps_its_address() {
+        let (old, new) = (key(1), key(2));
+        let details = account(json!({ "state": "key", "key_id": id(&new) }));
+        let plan = plan(&details, Hrp::Tice, &[(1u32, &old), (2, &new)]).unwrap();
+        assert_eq!(plan.members, vec![(0, 2)]);
+        assert_eq!(plan.address, old.address(Hrp::Tice).unwrap());
+        // The old key is no longer the account key.
+        assert!(super::plan(&details, Hrp::Tice, &[(1u32, &old)]).is_err());
+    }
+
+    #[test]
+    fn a_second_key_needs_both_keys_in_their_members() {
+        let (account_key, second) = (key(1), key(3));
+        let details = account(json!({
+            "state": "key_and_second",
+            "key_id": id(&account_key),
+            "second_key_id": id(&second),
+        }));
+        let both = plan(&details, Hrp::Tice, &[(1u32, &second), (2, &account_key)]).unwrap();
+        assert_eq!(both.members, vec![(0, 2), (1, 1)]);
+        assert_eq!(both.signers_option(), Some(json!({ "signers": [0, 1] })));
+        let refused = super::plan(&details, Hrp::Tice, &[(2u32, &account_key)]).unwrap_err();
+        assert_eq!(refused.details()["problem"], "missing-signers");
+    }
+
+    #[test]
+    fn a_multisig_account_needs_a_threshold_of_its_members() {
+        let keys = [key(4), key(5), key(6)];
+        let details = account(json!({
+            "state": "multisig",
+            "threshold": 2,
+            "members": [
+                { "member": 0, "key_id": id(&keys[0]) },
+                { "member": 1, "key_id": id(&keys[1]) },
+                { "member": 2, "key_id": id(&keys[2]) },
+            ],
+        }));
+        let held = [(10u32, &keys[2]), (11, &keys[0]), (12, &keys[1])];
+        // The lowest two members sign, whatever order the keys are held in.
+        let plan = plan(&details, Hrp::Tice, &held).unwrap();
+        assert_eq!(plan.members, vec![(0, 11), (1, 12)]);
+        let one = super::plan(&details, Hrp::Tice, &[(10u32, &keys[2])]).unwrap_err();
+        assert_eq!(one.details()["problem"], "missing-signers");
+        let skip = super::plan(&details, Hrp::Tice, &[(10u32, &keys[2]), (11, &keys[0])]).unwrap();
+        assert_eq!(skip.members, vec![(0, 11), (2, 10)]);
+    }
+
+    #[test]
+    fn details_that_are_not_an_account_record_are_refused() {
+        let own = key(1);
+        for text in [
+            "nope",
+            "{}",
+            r#"{"address":"tice1x"}"#,
+            &json!({ "address": own.address(Hrp::Tice).unwrap() }).to_string(),
+            &account(json!({ "state": "future" })),
+            &account(json!({ "state": "key" })),
+        ] {
+            assert!(plan(text, Hrp::Tice, &[(1u32, &own)]).is_err(), "{text}");
+        }
+        // An address of another network is refused.
+        assert!(
+            plan(
+                &account(json!({ "state": "none" })),
+                Hrp::Ice,
+                &[(1u32, &own)]
+            )
+            .is_err()
+        );
+    }
+}

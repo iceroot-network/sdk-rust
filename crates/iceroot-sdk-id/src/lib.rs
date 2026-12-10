@@ -15,6 +15,9 @@
 //! - [`build`]: [`IdBuilder`], which builds transactions with their fee worked out, and
 //!   [`IdDraft`], which gives the message to sign, takes the witness entries and returns the
 //!   transaction ([`IdTransaction`]).
+//! - [`offer`]: [`IdOffer`] and [`IdSignedOffer`], the maker's side of an atomic swap: the offer,
+//!   its signing path and the offer file a taker reads. [`htlc`]: the secret and the hash lock of
+//!   a hash time-locked transfer.
 //! - [`names`]: [`NameRules`], the rules a new name must meet, and [`NameAuthorization`], the
 //!   holder's signed permission for a name claim.
 //! - [`message`] and [`signin`]: message signatures (ML-DSA-65 over the off-chain message tag, the
@@ -60,9 +63,11 @@ pub mod chain;
 pub mod derive;
 pub mod error;
 pub mod fee;
+pub mod htlc;
 pub mod key;
 pub mod message;
 pub mod names;
+pub mod offer;
 pub mod relay;
 mod scrub;
 pub mod signin;
@@ -71,10 +76,13 @@ pub mod wire;
 
 pub use crate::account::IdAccount;
 pub use crate::address::IdAddress;
-pub use crate::build::{Fee, IdBuilder, IdDraft, IdTransaction, ValidatorKey};
+pub use crate::build::{
+    AssetMetadata, Fee, IdBuilder, IdDraft, IdTransaction, NewAsset, TimeLockOutput, ValidatorKey,
+};
 pub use crate::ceremony::IdCeremony;
 pub use crate::chain::IdChain;
 pub use crate::error::{BuildProblem, ChainProblem, Error, FeeProblem};
 pub use crate::fee::FeeSchedule;
 pub use crate::key::MlDsaKey;
 pub use crate::names::{NameAuthorization, NameRules};
+pub use crate::offer::{IdOffer, IdSignedOffer};

@@ -349,21 +349,26 @@ fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
         )
     };
     // The table holds 64 signed transactions.
-    let mut first = None;
+    let mut held = Vec::new();
     for nonce in 1..=64 {
         let signed = parse(&confirm_at(&draft_at(nonce)).unwrap());
-        first.get_or_insert(signed["signed"].as_u64().unwrap() as u32);
+        held.push(signed["signed"].as_u64().unwrap() as u32);
     }
     let waiting = draft_at(65);
     let refused = confirm_at(&waiting).unwrap_err();
     assert_eq!(code(&refused), "InvalidArgument");
     // Nothing was spent: after one signed transaction is released the same preview confirms.
-    ops::signed_release(first.unwrap()).unwrap();
+    ops::signed_release(held[0]).unwrap();
     let signed = parse(&confirm_at(&waiting).unwrap());
     assert_eq!(
         signed["id"],
         parse(waiting["preview"].as_str().unwrap())["id"]
     );
+    // The tests of this file share one table when they run in WebAssembly: leave it empty.
+    held.push(signed["signed"].as_u64().unwrap() as u32);
+    for number in held {
+        ops::signed_release(number).unwrap();
+    }
 }
 
 /// Signs a drafted transaction (`{ draft, preview, digest }`) by its digest, after the digest of
@@ -508,6 +513,658 @@ fn an_asset_transfer_is_built_only_under_the_asset_release_the_relay_states() {
             "{bad}"
         );
     }
+}
+
+/// [`confirm`], then the signed transaction is released: the tests of one module run in one
+/// WebAssembly instance and share its tables.
+fn confirm_released(drafted: &Value) -> Value {
+    let signed = confirm(drafted);
+    ops::signed_release(signed["signed"].as_u64().unwrap() as u32).unwrap();
+    signed
+}
+
+/// A link accepted against a configuration whose milestone has the whole asset release on, and the
+/// fee schedule of the release (the specification's surcharges at the base rate).
+fn released_link(profile: &str) -> (u32, u32) {
+    let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    let milestone = &mut configuration["milestone"];
+    for switch in [
+        "seedbed.assets",
+        "seedbed.timeLocks",
+        "seedbed.htlc",
+        "seedbed.swaps",
+    ] {
+        milestone[switch] = json!(true);
+    }
+    milestone["timeLocks.maxEntries"] = json!(256);
+    milestone["timeLocks.minEntryWholeUnits"] = json!(1);
+    milestone["htlc.minLockBlocks"] = json!(10);
+    let link = ops::link_new(profile, "devnet").unwrap();
+    ops::link_configuration(link).unwrap();
+    ops::link_accept(link, 200, "[]", configuration.to_string().as_bytes()).unwrap();
+    let mut fees: Value = serde_json::from_str(FEES).unwrap();
+    // 75 ROOT is 2,400,000 fee units at the base rate and 1 ROOT is 32,000.
+    for (name, bytes) in [
+        ("ASSET_CREATE", 2_400_000),
+        ("ASSET_METADATA_UPDATE", 32_000),
+        ("AUTHORITY_PROPOSE", 32_000),
+        ("AUTHORITY_ACCEPT", 32_000),
+        ("AUTHORITY_CANCEL", 32_000),
+        ("AUTHORITY_RENOUNCE", 32_000),
+        ("TIME_LOCK_TRANSFER", 32_000),
+        ("TIME_LOCK_CLAIM", 0),
+        ("HTLC_LOCK", 32_000),
+        ("HTLC_CLAIM", 0),
+        ("HTLC_REFUND", 0),
+        ("SWAP", 0),
+        ("ASSET_EXIT", 0),
+    ] {
+        fees["fees"]["add_on_bytes"][name] = json!(bytes);
+    }
+    let call = ops::link_prepare(link, "networkFees", "{}").unwrap();
+    let schedule = ops::fees_new(&answer(&call, &fees.to_string())).unwrap();
+    (link, schedule)
+}
+
+#[test]
+fn the_asset_group_is_previewed_confirmed_by_digest_and_signed_and_never_before_its_release() {
+    let (link, fees, key, other) = linked(&profile());
+    let to = parse(&ops::key_info(other).unwrap())["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asset = "cd".repeat(32);
+    // The configuration fixture's milestone has none of it: nothing is built or held.
+    let spec =
+        json!({ "name": "Gold", "symbol": "GOLD", "decimals": 6, "supply": "1000" }).to_string();
+    let refused = ops::draft_asset_create(link, fees, key, "2", &spec, None).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert!(ops::draft_burn_asset(link, fees, key, "2", &asset, "5", None).is_err());
+
+    let (released, fees) = released_link(&profile());
+    // A creation names the id of the new asset before it is signed.
+    let created = parse(&ops::draft_asset_create(released, fees, key, "2", &spec, None).unwrap());
+    assert_eq!(created["createdAsset"].as_str().unwrap().len(), 64);
+    let preview = parse(created["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "asset-create");
+    assert_eq!(preview["operation"]["symbol"], "GOLD");
+    let signed = confirm_released(&created);
+    assert_eq!(signed["summary"]["operation"]["supply"], "1000");
+
+    // An exit needs its destination in the memo.
+    assert!(ops::draft_asset_exit(released, fees, key, "3", &asset, "5", None).is_err());
+    let exit = parse(
+        &ops::draft_asset_exit(released, fees, key, "3", &asset, "5", Some("bridge:0xabc"))
+            .unwrap(),
+    );
+    assert_eq!(
+        parse(exit["preview"].as_str().unwrap())["memo"],
+        "bridge:0xabc"
+    );
+    confirm_released(&exit);
+
+    // A time lock and a hash lock say the ids of their locks, and a claim names them.
+    let entries = json!([{ "address": to, "amount": "10", "unlockSlot": 1000 }]).to_string();
+    let lock = parse(
+        &ops::draft_time_lock_transfer(released, fees, key, "4", &asset, &entries, None).unwrap(),
+    );
+    let ids = lock["escrowIds"].clone();
+    assert_eq!(ids.as_array().unwrap().len(), 1);
+    confirm_released(&lock);
+    let claim = parse(
+        &ops::draft_time_lock_claim(released, fees, other, "2", &asset, &ids.to_string(), None)
+            .unwrap(),
+    );
+    assert_eq!(
+        parse(claim["preview"].as_str().unwrap())["operation"]["ids"],
+        ids
+    );
+    confirm_released(&claim);
+    let secret = ops::htlc_secret_new().unwrap();
+    let hash = ops::htlc_hash_lock(&secret).unwrap();
+    let htlc = parse(
+        &ops::draft_htlc_lock(
+            released, fees, key, "5", &asset, &to, "7", &hash, 5_000, None,
+        )
+        .unwrap(),
+    );
+    let lock_id = htlc["escrowIds"][0].as_str().unwrap().to_owned();
+    confirm_released(&htlc);
+    for drafted in [
+        ops::draft_htlc_claim(released, fees, other, "2", &asset, &lock_id, &secret, None),
+        ops::draft_htlc_refund(released, fees, key, "6", &asset, &lock_id, None),
+        ops::draft_authority_propose(released, fees, key, "7", &asset, &to, None),
+        ops::draft_authority_accept(released, fees, other, "2", &asset, None),
+        ops::draft_authority_cancel(released, fees, key, "8", &asset, None),
+        ops::draft_authority_renounce(released, fees, key, "9", &asset, None),
+        ops::draft_burn_asset(released, fees, key, "10", &asset, "5", None),
+        ops::draft_asset_metadata_update(released, fees, key, "11", &asset, "null", None),
+    ] {
+        confirm_released(&parse(&drafted.unwrap()));
+    }
+}
+
+#[test]
+fn what_the_node_would_refuse_at_submit_is_asked_before_anything_is_built() {
+    let (released, fees) = released_link(&profile());
+    let (_, _, key, _) = linked(&profile());
+    // The fixture milestone: a hash lock must expire 10 blocks after the next block.
+    ops::check_htlc_expiry(released, fees, key, "100", 110).unwrap();
+    let refused = ops::check_htlc_expiry(released, fees, key, "100", 109).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    // An asset with 6 decimals: the least entry is 1 whole unit, 1,000,000 base units.
+    let entry = |amount: &str| {
+        json!([{ "address": ADDRESSES[1], "amount": amount, "unlockSlot": 1000 }]).to_string()
+    };
+    ops::check_time_lock_minimum(released, fees, key, 6, &entry("1000000")).unwrap();
+    let refused =
+        ops::check_time_lock_minimum(released, fees, key, 6, &entry("999999")).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    // An offer is open while the next block is below its expiry.
+    ops::check_offer_expiry("100", 101).unwrap();
+    assert_eq!(
+        code(&ops::check_offer_expiry("100", 100).unwrap_err()),
+        "BuildRefused"
+    );
+    assert_eq!(
+        code(&ops::check_offer_expiry("soon", 100).unwrap_err()),
+        "InvalidArgument"
+    );
+    // The link of the fixture configuration states no hash-lock parameter: nothing is checked.
+    let (link, plain_fees, _, _) = linked(&profile());
+    ops::check_htlc_expiry(link, plain_fees, key, "100", 100).unwrap();
+}
+
+#[test]
+fn a_burn_of_root_below_the_minimum_the_configuration_states_is_refused_by_name() {
+    let (link, fees, key, _) = linked(&profile());
+    let root = "00".repeat(32);
+    let other = "ab".repeat(32);
+    // The configuration's `burn.minimumAmount` is 20,000,000,000,000,000 (0.02 ROOT).
+    ops::check_burn_minimum(link, fees, key, &root, "20000000000000000").unwrap();
+    let refused = ops::check_burn_minimum(link, fees, key, &root, "19999999999999999").unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert_eq!(refused.details()["problem"], "burn-below-minimum");
+    assert_eq!(refused.details()["amount"], "19999999999999999");
+    assert_eq!(refused.details()["minimum"], "20000000000000000");
+    // Another asset has no minimum.
+    ops::check_burn_minimum(link, fees, key, &other, "1").unwrap();
+    // The draft refuses it by itself, and holds nothing.
+    let refused = ops::draft_burn(link, fees, key, "2", "1", None).unwrap_err();
+    assert_eq!(refused.details()["problem"], "burn-below-minimum");
+    ops::draft_burn(link, fees, key, "2", "20000000000000000", None).unwrap();
+}
+
+#[test]
+fn the_refusals_of_the_checks_name_their_problem_and_fields() {
+    let (released, fees) = released_link(&profile());
+    let (_, _, key, _) = linked(&profile());
+    let refused = ops::check_htlc_expiry(released, fees, key, "100", 109).unwrap_err();
+    assert_eq!(refused.details()["problem"], "htlc-expiry-too-soon");
+    assert_eq!(refused.details()["earliest"], "110");
+    let entry = json!([{ "address": ADDRESSES[1], "amount": "999999", "unlockSlot": 1000 }]);
+    let refused =
+        ops::check_time_lock_minimum(released, fees, key, 6, &entry.to_string()).unwrap_err();
+    assert_eq!(
+        refused.details()["problem"],
+        "time-lock-entry-below-minimum"
+    );
+    assert_eq!(refused.details()["minimum"], "1000000");
+    let refused = ops::check_offer_expiry("100", 100).unwrap_err();
+    assert_eq!(refused.details()["problem"], "offer-expired");
+    // An exit without a destination, in each of its forms, is refused by name: nothing is held.
+    let asset = "ab".repeat(32);
+    for memo in [
+        None,
+        Some(""),
+        Some(" "),
+        Some("\u{3164}"),
+        Some("\u{2800}"),
+        Some("\u{200B}"),
+    ] {
+        let refused =
+            ops::draft_asset_exit(released, fees, key, "3", &asset, "5", memo).unwrap_err();
+        assert_eq!(code(&refused), "BuildRefused", "{memo:?}");
+        assert_eq!(refused.details()["problem"], "exit-needs-memo", "{memo:?}");
+    }
+    let refused = ops::draft_asset_exit(released, fees, key, "3", &"00".repeat(32), "5", Some("x"))
+        .unwrap_err();
+    assert_eq!(refused.details()["problem"], "root-cannot-exit");
+    ops::draft_asset_exit(released, fees, key, "3", &asset, "5", Some("bridge:0x1")).unwrap();
+}
+
+#[test]
+fn a_second_key_a_rotation_and_a_multisig_are_previewed_with_their_keys_and_signed() {
+    let (link, fees, key, _) = linked(&profile());
+    let listed = parse(
+        &ops::wallet_unlock(
+            &profile(),
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            5,
+        )
+        .unwrap(),
+    );
+    let handle = |index: usize| listed[index]["key"].as_u64().unwrap() as u32;
+    let public = |index: usize| listed[index]["publicKey"].as_str().unwrap().to_owned();
+    let key_id = |index: usize| {
+        let bytes = hex::decode(public(index)).unwrap();
+        let key = iceroot_sdk_id::wire::AnyPublicKey::from_bytes(
+            iceroot_sdk_id::wire::SchemeId::MlDsa65,
+            &bytes,
+        )
+        .unwrap();
+        hex::encode(key.key_id().0)
+    };
+
+    // A second key: the key held under another handle, its proof of possession made inside.
+    let second =
+        parse(&ops::draft_second_key_register(link, fees, key, "2", handle(2), None).unwrap());
+    let preview = parse(second["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "second-key-register");
+    assert_eq!(preview["operation"], json!({ "keyId": key_id(2) }));
+    let signed = confirm(&second);
+    assert_eq!(signed["summary"]["operation"], preview["operation"]);
+    // A key that is not held builds nothing.
+    assert_eq!(
+        code(&ops::draft_second_key_register(link, fees, key, "2", 9_999, None).unwrap_err()),
+        "KeyReleased"
+    );
+
+    // A rotation names its target and the new key; a target that is neither is refused.
+    for target in ["account", "second"] {
+        let rotation =
+            parse(&ops::draft_key_rotate(link, fees, key, "3", target, handle(3), None).unwrap());
+        let preview = parse(rotation["preview"].as_str().unwrap());
+        assert_eq!(preview["kind"], "key-rotate");
+        assert_eq!(
+            preview["operation"],
+            json!({ "target": target, "newKeyId": key_id(3) })
+        );
+        confirm(&rotation);
+    }
+    assert_eq!(
+        code(&ops::draft_key_rotate(link, fees, key, "3", "node", handle(3), None).unwrap_err()),
+        "InvalidArgument"
+    );
+
+    // A multisig registration: the threshold and the members' key ids, in member order.
+    let members = json!([public(2), public(3), public(4)]).to_string();
+    let registration =
+        parse(&ops::draft_multisig_register(link, fees, key, "4", 2, &members, None).unwrap());
+    let preview = parse(registration["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "multisig-register");
+    assert_eq!(
+        preview["operation"],
+        json!({ "threshold": 2, "memberCount": 3, "members": [key_id(2), key_id(3), key_id(4)] })
+    );
+    confirm(&registration);
+    // One member is not a multisig, and a threshold above the members is refused.
+    let one = json!([public(2)]).to_string();
+    assert!(ops::draft_multisig_register(link, fees, key, "4", 1, &one, None).is_err());
+    assert!(ops::draft_multisig_register(link, fees, key, "4", 4, &members, None).is_err());
+}
+
+/// The key id of a public key in hexadecimal, as an account's record names it.
+fn key_id_of(public: &str) -> String {
+    let bytes = hex::decode(public).unwrap();
+    let key = iceroot_sdk_id::wire::AnyPublicKey::from_bytes(
+        iceroot_sdk_id::wire::SchemeId::MlDsa65,
+        &bytes,
+    )
+    .unwrap();
+    hex::encode(key.key_id().0)
+}
+
+#[test]
+fn an_account_after_its_key_operations_is_built_for_its_address_and_signed_by_the_keys_it_needs() {
+    let (link, fees, _, _) = linked(&profile());
+    let listed = parse(
+        &ops::wallet_unlock(
+            &profile(),
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            5,
+        )
+        .unwrap(),
+    );
+    let handle = |index: usize| listed[index]["key"].as_u64().unwrap() as u32;
+    let id = |index: usize| key_id_of(listed[index]["publicKey"].as_str().unwrap());
+    let all: Vec<u32> = (0..5).map(handle).collect();
+    let keys_of = |indexes: &[usize]| {
+        json!(
+            indexes
+                .iter()
+                .map(|index| handle(*index))
+                .collect::<Vec<_>>()
+        )
+        .to_string()
+    };
+    let details = |authentication: Value| {
+        json!({ "address": ADDRESSES[0], "nonce": "9", "authentication": authentication })
+            .to_string()
+    };
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000" }]).to_string();
+
+    // After a rotation of the account key (key 3 now): the sender is the account's address and
+    // the new key signs, whose own address is another.
+    let rotated = details(json!({ "state": "key", "key_id": id(3) }));
+    let signer = parse(&ops::account_signer(link, &rotated, &keys_of(&[0, 3])).unwrap());
+    assert_eq!(signer["address"], ADDRESSES[0]);
+    assert_eq!(signer["members"], json!([0]));
+    assert_eq!(signer["state"], "key");
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let info = parse(&ops::key_info(account).unwrap());
+    assert_eq!(info["address"], ADDRESSES[0]);
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "5", &outputs, None).unwrap());
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["sender"], ADDRESSES[0]);
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["sender"], ADDRESSES[0]);
+    assert_eq!(signed["summary"]["members"], json!([0]));
+    // The new key alone as a plain handle would have been sent from its own address.
+    let alone = parse(&ops::draft_transfer(link, fees, handle(3), "5", &outputs, None).unwrap());
+    assert_ne!(
+        parse(alone["preview"].as_str().unwrap())["sender"],
+        ADDRESSES[0]
+    );
+    ops::draft_release(alone["draft"].as_u64().unwrap() as u32).unwrap();
+    // The old key is no longer the account key, and keys that are not held are refused.
+    let refused = ops::account_signer(link, &rotated, &keys_of(&[0])).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert_eq!(refused.details()["problem"], "missing-signers");
+    assert_eq!(
+        code(&ops::account_signer(link, &rotated, "[9999]").unwrap_err()),
+        "KeyReleased"
+    );
+    ops::key_release(account).unwrap();
+    assert_eq!(
+        code(&ops::draft_transfer(link, fees, account, "5", &outputs, None).unwrap_err()),
+        "KeyReleased"
+    );
+
+    // A second key: both keys sign, in their members, for a transfer and for the rotation of the
+    // second key itself, which is only valid once the second key exists.
+    let second = details(json!({
+        "state": "key_and_second",
+        "key_id": id(0),
+        "second_key_id": id(2),
+    }));
+    let signer = parse(&ops::account_signer(link, &second, &json!(all).to_string()).unwrap());
+    assert_eq!(signer["members"], json!([0, 1]));
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "6", &outputs, None).unwrap());
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["members"], json!([0, 1]));
+    assert_eq!(signed["summary"]["signatureCount"], 2);
+    let rotation =
+        parse(&ops::draft_key_rotate(link, fees, account, "7", "second", handle(4), None).unwrap());
+    let signed = confirm(&rotation);
+    assert_eq!(signed["summary"]["kind"], "key-rotate");
+    assert_eq!(signed["summary"]["members"], json!([0, 1]));
+    // The second key's fee is worked out for two signatures: dearer than one key's.
+    let single = parse(&ops::draft_transfer(link, fees, handle(0), "6", &outputs, None).unwrap());
+    let two_fee = parse(drafted["preview"].as_str().unwrap())["fee"]
+        .as_str()
+        .unwrap()
+        .parse::<u128>()
+        .unwrap();
+    let one_fee = parse(single["preview"].as_str().unwrap())["fee"]
+        .as_str()
+        .unwrap()
+        .parse::<u128>()
+        .unwrap();
+    assert!(two_fee > one_fee);
+    ops::draft_release(single["draft"].as_u64().unwrap() as u32).unwrap();
+    // Only one of the two keys held: nothing is built.
+    let refused = ops::account_signer(link, &second, &keys_of(&[0, 1])).unwrap_err();
+    assert_eq!(refused.details()["problem"], "missing-signers");
+    ops::key_release(account).unwrap();
+
+    // A multisig account: the threshold's worth of its members, the lowest numbers first.
+    let multisig = details(json!({
+        "state": "multisig",
+        "threshold": 2,
+        "members": [
+            { "member": 0, "key_id": id(1) },
+            { "member": 1, "key_id": id(2) },
+            { "member": 2, "key_id": id(3) },
+        ],
+    }));
+    let signer = parse(&ops::account_signer(link, &multisig, &keys_of(&[3, 1, 4])).unwrap());
+    assert_eq!(signer["members"], json!([0, 2]));
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "8", &outputs, None).unwrap());
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["members"], json!([0, 2]));
+    assert_eq!(signed["summary"]["sender"], ADDRESSES[0]);
+    assert_eq!(
+        parse(&ops::account_signer(link, &multisig, &keys_of(&[1, 2])).unwrap())["members"],
+        json!([0, 1])
+    );
+    let refused = ops::account_signer(link, &multisig, &keys_of(&[3])).unwrap_err();
+    assert_eq!(refused.details()["problem"], "missing-signers");
+    ops::key_release(account).unwrap();
+
+    // An account that has no record yet is signed by the key of its address, as before.
+    let fresh = details(json!({ "state": "none" }));
+    let signer = parse(&ops::account_signer(link, &fresh, &keys_of(&[1, 0])).unwrap());
+    assert_eq!(signer["members"], json!([0]));
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_transfer(link, fees, account, "1", &outputs, None).unwrap());
+    let signed = confirm(&drafted);
+    assert_eq!(signed["summary"]["carriedKey"], true);
+    ops::key_release(account).unwrap();
+    // Details that are not an account's record are refused.
+    assert_eq!(
+        code(&ops::account_signer(link, "{}", &keys_of(&[0])).unwrap_err()),
+        "InvalidArgument"
+    );
+    assert_eq!(
+        code(&ops::account_signer(link, &fresh, "nope").unwrap_err()),
+        "InvalidArgument"
+    );
+}
+
+#[test]
+fn the_offer_of_a_rotated_account_names_the_account_as_maker_and_is_signed_by_its_new_key() {
+    let (released, _) = released_link(&profile());
+    let listed = parse(
+        &ops::wallet_unlock(
+            &profile(),
+            sealed()["keystore"].as_str().unwrap(),
+            &mut bytes(PASSWORD),
+            2,
+        )
+        .unwrap(),
+    );
+    let handles: Vec<u32> = (0..2)
+        .map(|index| listed[index]["key"].as_u64().unwrap() as u32)
+        .collect();
+    let new_id = key_id_of(listed[1]["publicKey"].as_str().unwrap());
+    let details = json!({
+        "address": ADDRESSES[0],
+        "authentication": { "state": "key", "key_id": new_id },
+    })
+    .to_string();
+    let signer =
+        parse(&ops::account_signer(released, &details, &json!(handles).to_string()).unwrap());
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let terms = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "2",
+    })
+    .to_string();
+    let drafted = parse(&ops::draft_offer(released, account, &terms).unwrap());
+    assert_eq!(
+        parse(drafted["preview"].as_str().unwrap())["maker"],
+        ADDRESSES[0]
+    );
+    let file = ops::sign_offer(
+        drafted["draft"].as_u64().unwrap() as u32,
+        drafted["digest"].as_str().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        parse(&ops::offer_read(released, &file).unwrap())["maker"],
+        ADDRESSES[0]
+    );
+    ops::key_release(account).unwrap();
+}
+
+#[test]
+fn an_offer_names_the_confirmed_nonce_which_a_signer_supplies_and_a_plain_key_must_state() {
+    let (released, _) = released_link(&profile());
+    let (_, _, maker, _) = linked(&profile());
+    let bare = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+    })
+    .to_string();
+    // A plain key handle knows no nonce: the terms must name it, and the refusal says which.
+    let refused = ops::draft_offer(released, maker, &bare).unwrap_err();
+    assert_eq!(code(&refused), "InvalidArgument");
+    assert!(refused.to_string().contains("confirmed nonce"));
+    // The signer of an account's record knows the record's confirmed nonce (the details' `nonce`,
+    // not the next one), and the offer names it.
+    let details = json!({
+        "address": ADDRESSES[0],
+        "nonce": "4",
+        "mempool_nonce": "6",
+        "authentication": { "state": "none" },
+    })
+    .to_string();
+    let signer =
+        parse(&ops::account_signer(released, &details, &json!([maker]).to_string()).unwrap());
+    assert_eq!(signer["confirmedNonce"], "4");
+    let account = signer["key"].as_u64().unwrap() as u32;
+    let drafted = parse(&ops::draft_offer(released, account, &bare).unwrap());
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["makerNonce"], "4");
+    // A nonce the terms state is used as stated.
+    let stated = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "9",
+    })
+    .to_string();
+    let drafted = parse(&ops::draft_offer(released, account, &stated).unwrap());
+    assert_eq!(
+        parse(drafted["preview"].as_str().unwrap())["makerNonce"],
+        "9"
+    );
+    ops::key_release(account).unwrap();
+}
+
+#[test]
+fn an_offer_height_that_is_not_a_whole_number_in_range_is_refused_with_its_field_and_limit() {
+    let (released, _) = released_link(&profile());
+    let (_, _, maker, _) = linked(&profile());
+    for bad in [
+        json!(4_294_967_296_u64),
+        json!(-1),
+        json!(1.5),
+        json!("300"),
+        json!(null),
+    ] {
+        let terms = json!({
+            "give": { "asset": "ab".repeat(32), "amount": "100" },
+            "want": { "asset": "00".repeat(32), "amount": "5" },
+            "expiryHeight": bad,
+            "makerNonce": "4",
+        })
+        .to_string();
+        let refused = ops::draft_offer(released, maker, &terms).unwrap_err();
+        assert_eq!(code(&refused), "InvalidArgument", "{bad}");
+        assert_eq!(refused.details()["problem"], "out-of-range", "{bad}");
+        assert_eq!(refused.details()["field"], "expiryHeight", "{bad}");
+        assert_eq!(refused.details()["max"], u32::MAX, "{bad}");
+    }
+}
+
+#[test]
+fn the_reads_of_locks_and_assets_are_asked_of_a_relay_and_a_submission_is_not() {
+    let (link, _, _, _) = linked(&profile());
+    let id = "22".repeat(32);
+    for (operation, args, path) in [
+        (
+            "accountLocks",
+            json!({ "address": ADDRESSES[0], "role": "recipient", "kind": "time-lock" }),
+            "/account/locks",
+        ),
+        ("lock", json!({ "lockId": id }), "/lock"),
+        ("asset", json!({ "assetId": id }), "/asset"),
+        (
+            "assetList",
+            json!({ "creator": ADDRESSES[0] }),
+            "/asset/list",
+        ),
+        ("assetExits", json!({ "assetId": id }), "/asset/exits"),
+    ] {
+        let prepared = parse(&ops::link_prepare(link, operation, &args.to_string()).unwrap());
+        assert_eq!(prepared["request"]["path"], path, "{operation}");
+        ops::call_release(prepared["call"].as_u64().unwrap() as u32).unwrap();
+    }
+    // The arguments are still held to the bindings' shapes, and what a wallet does not read from a
+    // relay stays out (a submission, a validator's list).
+    assert_eq!(
+        code(&ops::link_prepare(link, "lock", "{}").unwrap_err()),
+        "InvalidArgument"
+    );
+    for operation in ["submit", "validatorList", "finalityStall"] {
+        assert_eq!(
+            code(&ops::link_prepare(link, operation, "{}").unwrap_err()),
+            "InvalidArgument",
+            "{operation}"
+        );
+    }
+}
+
+#[test]
+fn a_swap_offer_is_confirmed_by_digest_signed_by_its_maker_and_taken() {
+    let (released, fees) = released_link(&profile());
+    let (_, _, maker, taker) = linked(&profile());
+    let terms = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "2",
+    })
+    .to_string();
+    // The maker is the held key's account: an offer that names another maker is refused.
+    let named = json!({ "maker": ADDRESSES[1], "give": {}, "want": {} }).to_string();
+    assert!(ops::draft_offer(released, maker, &named).is_err());
+    let drafted = parse(&ops::draft_offer(released, maker, &terms).unwrap());
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "offer");
+    assert_eq!(preview["maker"], ADDRESSES[0]);
+    let draft = drafted["draft"].as_u64().unwrap() as u32;
+    let digest = drafted["digest"].as_str().unwrap();
+    // A made-up digest signs nothing, and an offer is not a transaction.
+    assert_eq!(
+        code(&ops::sign_offer(draft, &"0".repeat(64), false).unwrap_err()),
+        "PreviewMismatch"
+    );
+    assert!(ops::sign(draft, digest).is_err());
+    let file = ops::sign_offer(draft, digest, false).unwrap();
+    // The draft is spent.
+    assert!(ops::sign_offer(draft, digest, false).is_err());
+    let read = parse(&ops::offer_read(released, &file).unwrap());
+    assert_eq!(read["maker"], ADDRESSES[0]);
+    assert_eq!(read["want"]["amount"], "5");
+
+    let swap = parse(&ops::draft_swap(released, fees, taker, "2", &file, None).unwrap());
+    let preview = parse(swap["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "swap");
+    assert_eq!(preview["operation"]["offer"]["id"], read["id"]);
+    confirm_released(&swap);
+    // The maker cannot take its own offer.
+    assert!(ops::draft_swap(released, fees, maker, "3", &file, None).is_err());
 }
 
 #[test]
@@ -877,4 +1534,48 @@ fn a_keystore_written_by_the_wasm_module_opens_in_native_rust_and_in_wasm() {
     let bytes = iceroot_sdk_bindings::keystore::keystore_dearmor(WASM_WEB.trim()).unwrap();
     let header = parse(&iceroot_sdk_bindings::keystore::keystore_inspect(&bytes).unwrap());
     assert_eq!(header["memoryKib"], 64 * 1024);
+}
+
+#[test]
+fn a_whole_number_of_a_parameter_is_in_range_or_refused() {
+    use iceroot_sdk_wasm::ops::{whole_number, whole_number_text};
+    assert_eq!(whole_number(0.0, "x", u32::MAX).unwrap(), 0);
+    assert_eq!(
+        whole_number(4_294_967_295.0, "x", u32::MAX).unwrap(),
+        u32::MAX
+    );
+    assert_eq!(whole_number(18.0, "x", 18).unwrap(), 18);
+    for bad in [
+        4_294_967_296.0,
+        -1.0,
+        1.5,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let refused = whole_number(bad, "expiryHeight", u32::MAX).unwrap_err();
+        assert_eq!(code(&refused), "InvalidArgument", "{bad}");
+        assert_eq!(refused.details()["problem"], "out-of-range");
+        assert_eq!(refused.details()["field"], "expiryHeight");
+    }
+    assert!(whole_number(19.0, "decimals", 18).is_err());
+    assert_eq!(
+        whole_number_text("4294967295", "x", u32::MAX).unwrap(),
+        u32::MAX
+    );
+    assert_eq!(whole_number_text("007", "x", u32::MAX).unwrap(), 7);
+    for bad in [
+        "",
+        "-1",
+        "+1",
+        "1.5",
+        "4294967296",
+        "abc",
+        " 7",
+        "7 ",
+        "1e3",
+        "99999999999",
+    ] {
+        assert!(whole_number_text(bad, "x", u32::MAX).is_err(), "{bad:?}");
+    }
 }

@@ -244,6 +244,18 @@ impl FeeScheduleHandle {
         }
     }
 
+    /// The first milestone's schedule with the surcharges of the asset release at its base rate
+    /// (`docs/spec/assets.md` section 8). A live network states its own values: take them from
+    /// [`FeeScheduleHandle::from_configuration`] and [`FeeScheduleHandle::from_next_block_fees`];
+    /// this one is for tests and for a devnet that follows the specification's table.
+    pub fn first_milestone_with_asset_release() -> Result<FeeScheduleHandle> {
+        Ok(FeeScheduleHandle {
+            schedule: FeeSchedule::first_milestone()
+                .with_asset_release()
+                .map_err(iceroot_sdk_id::Error::from)?,
+        })
+    }
+
     /// The schedule in JSON: `{ minFee, witnessAllowance, addonBytes: { <OPERATION>: bytes } }`,
     /// with the operation type names of the specification (`TRANSFER`, `NAME_REGISTER`, ...) and
     /// the base rate a decimal string.
@@ -306,7 +318,7 @@ impl FeeScheduleHandle {
     /// The schedule, in the JSON that [`FeeScheduleHandle::from_json`] reads.
     pub fn to_json(&self) -> String {
         let mut addon = Map::new();
-        for kind in OperationKind::ALL {
+        for kind in OperationKind::ALL.into_iter().chain(OperationKind::ASSETS) {
             if addon_key(kind).is_some() {
                 addon.insert(kind.name().into(), json!(self.schedule.addon_bytes(kind)));
             }

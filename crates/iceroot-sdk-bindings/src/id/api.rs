@@ -21,7 +21,7 @@
 //! | Operation | Arguments | Answer |
 //! |---|---|---|
 //! | `networkStatus`, `networkOptions`, `networkConfiguration` | | `Status`, `Options`, `Configuration` |
-//! | `networkFees` | `estimates?`: `[{ operation, size, signatures }]` | `Fees` |
+//! | `networkFees` | `estimates?`: `[{ operation, size, signatures, units? }]` (`units`: the entries of a `TIME_LOCK_TRANSFER`, only where the asset release is in force) | `Fees` |
 //! | `block` | `block?`: `{ index?, hash? }`, `includeRaw?` | `BlockAnswer` |
 //! | `blockTransaction` | `block`: `{ index, hash }`, `transaction` (hash), `includeRaw?` | `TransactionAnswer` |
 //! | `mempool` | `page?`: `{ offset, limit }` | `MempoolPage` |
@@ -33,7 +33,10 @@
 //! | `validator`, `validatorVoters` | `name` or `address`, `includeKeys?` / `page?` | `ValidatorAnswer`, `VoterPage` |
 //! | `roundValidators` | `round?` | `RoundAnswer` |
 //! | `name` | `name` | `NameAnswer` |
-//! | `assetList`, `asset` | `page?` / `assetId` (`ROOT` or 64 hex digits) | `AssetPage`, `AssetAnswer` |
+//! | `assetList`, `asset` | `page?`, `creator?`, `symbol?` / `assetId` (`ROOT` or 64 hex digits) | `AssetPage`, `AssetAnswer` |
+//! | `assetExits` | `assetId`, `page?` | `AssetExits`: what left the chain through `ASSET_EXIT`, with the memo that names the destination |
+//! | `lock` | `lockId` (64 hex digits: a time-lock entry's escrow id, or the id of the transaction that opened a hash lock) | `LockAnswer` |
+//! | `accountLocks` | `address`, `role?` (`sender` or `recipient`), `kind?` (`time-lock` or `htlc`), `page?` | `AccountLocks`: the open locks of an account |
 //! | `finalityStatus`, `finalityStall`, `finalityConfiguration` | | `FinalityStatus`, `FinalityStall`, `FinalityConfiguration` |
 //! | `finalityValidator` | `name` or `address` | `FinalityValidator` |
 //! | `finalityElection` | `page?` | `FinalityElection` |
@@ -54,8 +57,9 @@
 use iceroot_sdk::Profile;
 use iceroot_sdk::api::v2::{
     AccountDetails, Api, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Currency, Error,
-    FeeQuery, FinalityConfiguration, Hash32, IndexerProblem, Paging, PartialBlockIdentifier,
-    Submission, Transaction, Unchecked, ValidatorId, ValidatorStatus, network_list,
+    FeeQuery, FinalityConfiguration, Hash32, IndexerProblem, LockKind, LockRole, Paging,
+    PartialBlockIdentifier, Submission, Transaction, Unchecked, ValidatorId, ValidatorStatus,
+    network_list,
 };
 use iceroot_sdk::api::{Request, Response};
 use iceroot_sdk_id::relay;
@@ -403,6 +407,25 @@ pub fn profile_with_finality(profile: &Profile, configuration: &str) -> Result<P
     Ok(profile.clone().with_finality(&configuration))
 }
 
+/// `profile` with the capabilities of the asset release (`assets`, `migration-exit`, `time-locks`,
+/// `htlc`, `swaps`) read from `configuration`, the answer to `networkConfiguration` in JSON: each on
+/// exactly when the milestone it states has the matching switch on (`seedbed.assets`,
+/// `seedbed.timeLocks`, `seedbed.htlc`, `seedbed.swaps`), off otherwise.
+pub fn profile_with_milestone(profile: &Profile, configuration: &str) -> Result<Profile> {
+    let configuration: Configuration = serde_json::from_str(configuration).map_err(|error| {
+        BindingError::argument(format!(
+            "the configuration is not an answer of networkConfiguration: {error}"
+        ))
+    })?;
+    let facts = relay::milestone_facts(&configuration)?;
+    Ok(profile.clone().with_asset_release(
+        facts.seedbed.assets,
+        facts.seedbed.time_locks,
+        facts.seedbed.htlc,
+        facts.seedbed.swaps,
+    ))
+}
+
 /// Prepares the node API operation `operation` with `args` on a checked client: the operations of
 /// [`Session::prepare`], which an indexer's session shares for the routes it has in common with a
 /// relay.
@@ -449,7 +472,19 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
         "validatorVoters" => erase(api.validator_voters(&validator_id(&args)?, page()?)?),
         "roundValidators" => erase(api.round_validators(round(&args)?)?),
         "name" => erase(api.name(text("name")?)?),
-        "assetList" => erase(api.asset_list(page()?)),
+        "assetList" => erase(api.asset_list_filtered(
+            page()?,
+            json::optional_string(&args, "creator")?,
+            json::optional_string(&args, "symbol")?,
+        )?),
+        "assetExits" => erase(api.asset_exits(asset(text("assetId")?)?, page()?)),
+        "lock" => erase(api.lock(hash(text("lockId")?)?)),
+        "accountLocks" => erase(api.account_locks(
+            text("address")?,
+            lock_role(&args)?,
+            lock_kind(&args)?,
+            page()?,
+        )?),
         "asset" => erase(api.asset(asset(text("assetId")?)?)),
         "finalityStatus" => erase(api.finality_status()),
         "finalityStall" => erase(api.finality_stall()),
@@ -483,7 +518,11 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
         "networkFees" => &["estimates"],
         "block" => &["block", "includeRaw"],
         "blockTransaction" => &["block", "transaction", "includeRaw"],
-        "mempool" | "assetList" => &["page"],
+        "mempool" => &["page"],
+        "assetList" => &["page", "creator", "symbol"],
+        "assetExits" => &["assetId", "page"],
+        "lock" => &["lockId"],
+        "accountLocks" => &["address", "role", "kind", "page"],
         "mempoolTransaction" => &["transaction", "includeRaw"],
         "accountBalance" | "accountAllBalances" => &["address", "block", "currencies"],
         "accountDetails" => &["address", "includeKeys"],
@@ -514,7 +553,10 @@ fn unchecked() -> BindingError {
 
 /// The nonce, whether the transaction carries the account key, and the fee floor of the account's
 /// next transaction of `kind` that is `length` bytes long with `signatures` signatures, in JSON:
-/// `{ nonce, carriesKey, feeFloor }` (the nonce and the floor decimal strings).
+/// `{ nonce, confirmedNonce, carriesKey, feeFloor }` (the nonces and the floor decimal strings).
+/// `nonce` is the nonce of the transaction to build; `confirmedNonce` is the account's confirmed
+/// nonce, the one a swap offer names as `makerNonce` (an offer holds while the account's nonce is
+/// still that, so the next nonce is the wrong one for it).
 ///
 /// `details` is the `accountDetails` answer; `pending` a JSON array of the account's transactions
 /// read with `mempoolTransaction` (the highest nonce among them counts as well, since a node's
@@ -543,6 +585,7 @@ pub fn signing_facts(
     )?;
     Ok(json!({
         "nonce": facts.nonce.to_string(),
+        "confirmedNonce": facts.confirmed_nonce.to_string(),
         "carriesKey": facts.carries_key,
         "feeFloor": facts.fee_floor.to_string(),
     })
@@ -644,6 +687,26 @@ fn asset(text: &str) -> Result<Hash32> {
     hash(text)
 }
 
+fn lock_role(args: &Map<String, Value>) -> Result<Option<LockRole>> {
+    match json::optional_string(args, "role")? {
+        None => Ok(None),
+        Some("sender") => Ok(Some(LockRole::Sender)),
+        Some("recipient") => Ok(Some(LockRole::Recipient)),
+        Some(_) => Err(BindingError::argument(
+            "role is \"sender\" or \"recipient\"",
+        )),
+    }
+}
+
+fn lock_kind(args: &Map<String, Value>) -> Result<Option<LockKind>> {
+    match json::optional_string(args, "kind")? {
+        None => Ok(None),
+        Some("time-lock") => Ok(Some(LockKind::TimeLock)),
+        Some("htlc") => Ok(Some(LockKind::Htlc)),
+        Some(_) => Err(BindingError::argument("kind is \"time-lock\" or \"htlc\"")),
+    }
+}
+
 fn estimates(args: &Map<String, Value>) -> Result<Vec<FeeQuery>> {
     let Some(list) = json::optional(args, "estimates") else {
         return Ok(Vec::new());
@@ -655,7 +718,7 @@ fn estimates(args: &Map<String, Value>) -> Result<Vec<FeeQuery>> {
             let estimate = json::object(estimate, "an estimate")?;
             only(
                 estimate,
-                &["operation", "size", "signatures"],
+                &["operation", "size", "signatures", "units"],
                 "an estimate",
             )?;
             Ok(FeeQuery {
@@ -667,6 +730,10 @@ fn estimates(args: &Map<String, Value>) -> Result<Vec<FeeQuery>> {
                     u64::from(u32::MAX),
                 )?)
                 .map_err(|_| BindingError::argument("signatures is out of range"))?,
+                units: json::optional(estimate, "units")
+                    .map(|_| json::unsigned(estimate, "units", u64::from(u32::MAX)))
+                    .transpose()?
+                    .and_then(|units| u32::try_from(units).ok()),
             })
         })
         .collect()

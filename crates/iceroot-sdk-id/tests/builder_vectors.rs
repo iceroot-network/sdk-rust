@@ -18,7 +18,7 @@ mod common;
 use heartwood_crypto::transactions::codec::Witness;
 use heartwood_crypto::transactions::registry::OperationKind;
 use heartwood_crypto::transactions::types::AuthorizationEntry;
-use heartwood_crypto::transactions::types::{ProvenKey, RotateTarget};
+use heartwood_crypto::transactions::types::{ProvenKey, ResignKind, RotateTarget};
 use heartwood_primitives::{AnyPublicKey, AnySignature, SchemeId};
 use iceroot_sdk_core::amount::Amount;
 use iceroot_sdk_core::profile::Hrp;
@@ -64,7 +64,7 @@ enum Under<'a> {
     Ceremony(&'a IdCeremony),
 }
 
-const BUILT: [&str; 11] = [
+const BUILT: [&str; 12] = [
     "TRANSFER",
     "BURN",
     "VOTE",
@@ -76,6 +76,7 @@ const BUILT: [&str; 11] = [
     "SHARE_DECLARE",
     "VALIDATOR_REGISTER",
     "VALIDATOR_UPDATE",
+    "VALIDATOR_RESIGN",
 ];
 
 /// The draft the builders make from the fields of a record under `under`, or `None` when the SDK
@@ -207,6 +208,11 @@ fn draft_of(fields: &Value, under: &Under) -> Option<IdDraft> {
             };
             builder.validator_update(slot, proven(body))
         }
+        "VALIDATOR_RESIGN" => builder.validator_resign(match body["kind"].as_u64().unwrap() {
+            0 => ResignKind::Temporary,
+            1 => ResignKind::Permanent,
+            _ => ResignKind::Revoke,
+        }),
         _ => return None,
     };
     Some(draft.unwrap())
@@ -324,6 +330,7 @@ fn i02_the_transactions_the_sdk_builds_are_the_stored_bytes() {
             ("SHARE_DECLARE", 1),
             ("TRANSFER", 8),
             ("VALIDATOR_REGISTER", 6),
+            ("VALIDATOR_RESIGN", 1),
             ("VALIDATOR_UPDATE", 2),
             ("VOTE", 2),
         ]
@@ -331,13 +338,13 @@ fn i02_the_transactions_the_sdk_builds_are_the_stored_bytes() {
         .into_iter()
         .collect()
     );
-    assert_eq!(at_the_floor + off_floor.len(), 26);
+    assert_eq!(at_the_floor + off_floor.len(), 27);
     // Five validator registrations are transactions of the genesis block: no fee, no floor.
     assert_eq!(in_genesis, 5);
     // The four transfers of one stored sender, whose fee is the plain number 10125000000000000
     // (the codec does not judge a fee against the floor); the twelve transactions of names,
     // shares and validators all pay exactly the floor of the first milestone.
-    assert_eq!(at_the_floor, 22, "{off_floor:?}");
+    assert_eq!(at_the_floor, 23, "{off_floor:?}");
     assert!(
         off_floor
             .iter()
@@ -392,8 +399,9 @@ fn i03_the_signing_payload_of_those_transactions() {
     // Three transfers, the transfer of an account with a second key, the burn of two members,
     // the key operations and the two votes, the name claim, the share declaration, the name
     // registrations, the validator registration and the two validator updates, and the five
-    // validator registrations of the genesis block (the genesis issuances are not built here).
-    assert_eq!((compared, in_genesis), (10 + 7 + 5, 5));
+    // validator registrations of the genesis block (the genesis issuances are not built here), and
+    // the validator resignation.
+    assert_eq!((compared, in_genesis), (10 + 7 + 5 + 1, 5));
 }
 
 #[test]

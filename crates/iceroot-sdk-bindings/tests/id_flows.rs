@@ -15,7 +15,9 @@ use std::path::PathBuf;
 use iceroot_sdk::Profile;
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::id::build::{Authorization, Builder, Draft, Signed};
-use iceroot_sdk_bindings::id::chain::{Ceremony, FeeScheduleHandle, IdChainHandle};
+#[cfg(feature = "validator-builders")]
+use iceroot_sdk_bindings::id::chain::Ceremony;
+use iceroot_sdk_bindings::id::chain::{FeeScheduleHandle, IdChainHandle};
 use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::{BindingError, profile};
@@ -446,19 +448,23 @@ fn every_signature_made_through_the_bindings_verifies_in_heartwood() {
     assert_verifies(&payment.attach(&entries).unwrap(), Some(&multisig), &scope);
 
     // Inside the genesis block the signatures are made in the ceremony's scope.
-    let (operator, consensus, node) = (key("verify op"), key("verify cons"), key("verify node"));
-    let ceremony = Ceremony::new(&chain(), &hex_encode(&[9u8; 32])).unwrap();
-    let genesis = Builder::for_ceremony(&ceremony, &address(&operator), "1", "").unwrap();
-    let registration = genesis
-        .validator_register(
-            Some("alpha"),
-            &genesis.prove("consensus", &consensus).unwrap(),
-            &genesis.prove("node", &node).unwrap(),
-        )
-        .unwrap()
-        .sign(&[(0, &operator)])
-        .unwrap();
-    assert_verifies(&registration, None, &ceremony.ceremony().signing_scope());
+    #[cfg(feature = "validator-builders")]
+    {
+        let (operator, consensus, node) =
+            (key("verify op"), key("verify cons"), key("verify node"));
+        let ceremony = Ceremony::new(&chain(), &hex_encode(&[9u8; 32])).unwrap();
+        let genesis = Builder::for_ceremony(&ceremony, &address(&operator), "1", "").unwrap();
+        let registration = genesis
+            .validator_register(
+                Some("alpha"),
+                &genesis.prove("consensus", &consensus).unwrap(),
+                &genesis.prove("node", &node).unwrap(),
+            )
+            .unwrap()
+            .sign(&[(0, &operator)])
+            .unwrap();
+        assert_verifies(&registration, None, &ceremony.ceremony().signing_scope());
+    }
 }
 
 #[test]
@@ -494,18 +500,23 @@ fn signed_verify_checks_signatures_and_proofs_of_possession() {
     // The proofs of possession of the keys an operation introduces, for each role.
     let (proved, extra) = (key("sv proved"), key("sv extra"));
     let one = builder(&proved, "1", "");
-    for draft in [
+    #[allow(unused_mut)]
+    let mut drafts = vec![
         one.second_key_register(&one.prove("second", &extra).unwrap())
             .unwrap(),
         one.key_rotate("account", &one.prove("account", &extra).unwrap())
             .unwrap(),
         one.key_rotate("second", &one.prove("second", &extra).unwrap())
             .unwrap(),
+    ];
+    #[cfg(feature = "validator-builders")]
+    drafts.extend([
         one.validator_update("consensus", &one.prove("consensus", &extra).unwrap())
             .unwrap(),
         one.validator_update("node", &one.prove("node", &extra).unwrap())
             .unwrap(),
-    ] {
+    ]);
+    for draft in drafts {
         draft
             .sign(&[(0, &proved)])
             .unwrap()
@@ -515,27 +526,30 @@ fn signed_verify_checks_signatures_and_proofs_of_possession() {
 
     // In the genesis block the signatures and proofs are made in the ceremony's scope, which is
     // a different message from the chain's.
-    let ceremony = Ceremony::new(&chain, &hex_encode(&[4u8; 32])).unwrap();
-    let node = key("sv node");
-    let genesis = Builder::for_ceremony(&ceremony, &address(&proved), "1", "").unwrap();
-    let registration = genesis
-        .validator_register(
-            Some("alpha"),
-            &genesis.prove("consensus", &extra).unwrap(),
-            &genesis.prove("node", &node).unwrap(),
-        )
-        .unwrap()
-        .sign(&[(0, &proved)])
-        .unwrap();
-    registration.verify(&chain, Some(&ceremony), None).unwrap();
-    assert_eq!(
-        registration
-            .verify(&chain, None, None)
-            .err()
+    #[cfg(feature = "validator-builders")]
+    {
+        let ceremony = Ceremony::new(&chain, &hex_encode(&[4u8; 32])).unwrap();
+        let node = key("sv node");
+        let genesis = Builder::for_ceremony(&ceremony, &address(&proved), "1", "").unwrap();
+        let registration = genesis
+            .validator_register(
+                Some("alpha"),
+                &genesis.prove("consensus", &extra).unwrap(),
+                &genesis.prove("node", &node).unwrap(),
+            )
             .unwrap()
-            .code(),
-        "InvalidSignature"
-    );
+            .sign(&[(0, &proved)])
+            .unwrap();
+        registration.verify(&chain, Some(&ceremony), None).unwrap();
+        assert_eq!(
+            registration
+                .verify(&chain, None, None)
+                .err()
+                .unwrap()
+                .code(),
+            "InvalidSignature"
+        );
+    }
 }
 
 #[test]
@@ -678,6 +692,7 @@ fn an_asset_transfer_is_built_under_the_asset_release_and_names_its_asset() {
         .with_milestone(MilestoneFacts {
             assets: true,
             name_list_version: None,
+            ..MilestoneFacts::default()
         })
         .unwrap();
     let draft = released.transfer_asset(&asset, &outputs).unwrap();
@@ -728,6 +743,7 @@ fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
         .with_milestone(MilestoneFacts {
             assets: false,
             name_list_version: Some(1),
+            ..MilestoneFacts::default()
         })
         .unwrap();
     listed.name_register("alice").unwrap();
@@ -739,6 +755,7 @@ fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
     let unknown = builder(&alice, "1", "").with_milestone(MilestoneFacts {
         assets: false,
         name_list_version: Some(99),
+        ..MilestoneFacts::default()
     });
     assert!(unknown.is_err());
     // A milestone that sets no version keeps the builder's.
@@ -746,6 +763,7 @@ fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
         .with_milestone(MilestoneFacts {
             assets: false,
             name_list_version: None,
+            ..MilestoneFacts::default()
         })
         .unwrap()
         .name_register("alice")
@@ -767,6 +785,7 @@ fn names_are_judged_by_the_lists_before_a_transaction_is_built() {
     }
 }
 
+#[cfg(feature = "validator-builders")]
 #[test]
 fn a_validator_is_registered_in_the_genesis_block_and_updated_later() {
     let chain = chain();
@@ -1227,10 +1246,13 @@ fn the_preview_of_a_draft_is_what_the_signed_bytes_decode_to() {
     assert_preview_is_the_signed_transaction(&vote, &alice);
     let name = builder(&alice, "5", "").name_register("alice").unwrap();
     assert_preview_is_the_signed_transaction(&name, &alice);
-    let share = builder(&alice, "6", "")
-        .share_declare(500, 7, &address(&bob))
-        .unwrap();
-    assert_preview_is_the_signed_transaction(&share, &alice);
+    #[cfg(feature = "validator-builders")]
+    {
+        let share = builder(&alice, "6", "")
+            .share_declare(500, 7, &address(&bob))
+            .unwrap();
+        assert_preview_is_the_signed_transaction(&share, &alice);
+    }
 
     // The address text follows the prefix asked for; a bad prefix is refused.
     let ice: Value = serde_json::from_str(&transfer.preview("ice").unwrap()).unwrap();

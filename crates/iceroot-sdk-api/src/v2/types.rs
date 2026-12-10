@@ -91,7 +91,8 @@ pub struct Amount {
 }
 
 /// The type of an operation: the operations of the operation registry (`Evidence` only on a
-/// network that enforces finality) and the three the node adds. A type this SDK does not know is
+/// network that enforces finality, the thirteen of the asset group only where their feature is in
+/// force) and the three the node adds. A type this SDK does not know is
 /// kept as `Other`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
@@ -126,6 +127,32 @@ pub enum OperationType {
     NameClaim,
     /// `SHARE_DECLARE`.
     ShareDeclare,
+    /// `ASSET_CREATE`: an operation of the asset group, on a network where its feature is in force.
+    AssetCreate,
+    /// `ASSET_METADATA_UPDATE`: an operation of the asset group, on a network where its feature is in force.
+    AssetMetadataUpdate,
+    /// `AUTHORITY_PROPOSE`: an operation of the asset group, on a network where its feature is in force.
+    AuthorityPropose,
+    /// `AUTHORITY_ACCEPT`: an operation of the asset group, on a network where its feature is in force.
+    AuthorityAccept,
+    /// `AUTHORITY_CANCEL`: an operation of the asset group, on a network where its feature is in force.
+    AuthorityCancel,
+    /// `AUTHORITY_RENOUNCE`: an operation of the asset group, on a network where its feature is in force.
+    AuthorityRenounce,
+    /// `ASSET_EXIT`: an operation of the asset group, on a network where its feature is in force.
+    AssetExit,
+    /// `TIME_LOCK_TRANSFER`: an operation of the asset group, on a network where its feature is in force.
+    TimeLockTransfer,
+    /// `TIME_LOCK_CLAIM`: an operation of the asset group, on a network where its feature is in force.
+    TimeLockClaim,
+    /// `HTLC_LOCK`: an operation of the asset group, on a network where its feature is in force.
+    HtlcLock,
+    /// `HTLC_CLAIM`: an operation of the asset group, on a network where its feature is in force.
+    HtlcClaim,
+    /// `HTLC_REFUND`: an operation of the asset group, on a network where its feature is in force.
+    HtlcRefund,
+    /// `SWAP`: an operation of the asset group, on a network where its feature is in force.
+    Swap,
     /// `FEE`.
     Fee,
     /// `REWARD`.
@@ -136,7 +163,7 @@ pub enum OperationType {
     Other(String),
 }
 
-const TYPE_NAMES: [(&str, OperationType); 17] = [
+const TYPE_NAMES: [(&str, OperationType); 30] = [
     ("GENESIS_ISSUE", OperationType::GenesisIssue),
     ("EVIDENCE", OperationType::Evidence),
     ("SECOND_KEY_REGISTER", OperationType::SecondKeyRegister),
@@ -151,6 +178,19 @@ const TYPE_NAMES: [(&str, OperationType); 17] = [
     ("NAME_REGISTER", OperationType::NameRegister),
     ("NAME_CLAIM", OperationType::NameClaim),
     ("SHARE_DECLARE", OperationType::ShareDeclare),
+    ("ASSET_CREATE", OperationType::AssetCreate),
+    ("ASSET_METADATA_UPDATE", OperationType::AssetMetadataUpdate),
+    ("AUTHORITY_PROPOSE", OperationType::AuthorityPropose),
+    ("AUTHORITY_ACCEPT", OperationType::AuthorityAccept),
+    ("AUTHORITY_CANCEL", OperationType::AuthorityCancel),
+    ("AUTHORITY_RENOUNCE", OperationType::AuthorityRenounce),
+    ("ASSET_EXIT", OperationType::AssetExit),
+    ("TIME_LOCK_TRANSFER", OperationType::TimeLockTransfer),
+    ("TIME_LOCK_CLAIM", OperationType::TimeLockClaim),
+    ("HTLC_LOCK", OperationType::HtlcLock),
+    ("HTLC_CLAIM", OperationType::HtlcClaim),
+    ("HTLC_REFUND", OperationType::HtlcRefund),
+    ("SWAP", OperationType::Swap),
     ("FEE", OperationType::Fee),
     ("REWARD", OperationType::Reward),
     ("DONATION", OperationType::Donation),
@@ -673,6 +713,11 @@ pub struct FeeQuery {
     pub size: u64,
     /// The number of ML-DSA-65 signatures in it.
     pub signatures: u32,
+    /// The fee units of the operation, for the asset group: the number of entries of a
+    /// `TIME_LOCK_TRANSFER`, 1 for every other type. Left out it is 1 (the node refuses the
+    /// member where no feature of the asset release is in force).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<u32>,
 }
 
 /// A fee estimate answered.
@@ -684,6 +729,9 @@ pub struct FeeEstimate {
     pub size: u64,
     /// The signature count asked for.
     pub signatures: u32,
+    /// The units asked for, when the node echoes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<u32>,
     /// The fee units of the floor.
     pub fee_units: u64,
     /// The fee floor in base units.
@@ -879,4 +927,11 @@ pub struct AccountDetails {
     pub validator: Option<ValidatorSummary>,
     /// Whether the account ever was a validator.
     pub ever_validator: bool,
+    /// Where the asset layer is in force: the account's balances (`/account/balance` without
+    /// `currencies`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balances: Option<Vec<Amount>>,
+    /// Where a time-lock or hash-lock feature is in force: the account's open locks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locks: Option<super::locks::AccountLockSummary>,
 }

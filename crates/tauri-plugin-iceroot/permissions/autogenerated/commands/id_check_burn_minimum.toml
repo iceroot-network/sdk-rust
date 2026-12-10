@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-check-burn-minimum"
+description = "Enables the id_check_burn_minimum command without any pre-configured scope."
+commands.allow = ["id_check_burn_minimum"]
+
+[[permission]]
+identifier = "deny-id-check-burn-minimum"
+description = "Denies the id_check_burn_minimum command without any pre-configured scope."
+commands.deny = ["id_check_burn_minimum"]

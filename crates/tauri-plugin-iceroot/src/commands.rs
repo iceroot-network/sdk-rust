@@ -69,10 +69,33 @@ pub(crate) async fn version() -> Result<Version> {
 
 // ---- profiles and phrases ----------------------------------------------------------------------
 
-/// The capabilities of a profile (JSON), by name.
+/// The capabilities that are a validator's own functions: this plugin has commands for them on
+/// the desktop only.
+const VALIDATOR_CAPABILITIES: [&str; 3] = [
+    "validator-registration",
+    "validator-resignation",
+    "share-declare",
+];
+
+/// What this build can do of the capabilities a network has: on a phone, `names` without the
+/// validator's own functions, which have no command there, so that an interface that shows a
+/// function by its capability never offers one that does not exist.
+pub(crate) fn platform_capabilities(mut names: Vec<String>, desktop: bool) -> Vec<String> {
+    if !desktop {
+        names.retain(|name| !VALIDATOR_CAPABILITIES.contains(&name.as_str()));
+    }
+    names
+}
+
+/// The capabilities of a profile (JSON), by name, as this build can use them: the validator's own
+/// functions (`validator-registration`, `validator-resignation`, `share-declare`) are listed on the
+/// desktop only. The voting capability is on every platform.
 #[command]
 pub(crate) async fn profile_capabilities(profile: String) -> Result<Vec<String>> {
-    Ok(profiles::capabilities(&self::profile(&profile)?))
+    Ok(platform_capabilities(
+        profiles::capabilities(&self::profile(&profile)?),
+        cfg!(desktop),
+    ))
 }
 
 /// A new 24-word recovery phrase, to show the holder once to write down. The plugin's copy of the
@@ -290,6 +313,25 @@ pub(crate) async fn id_key_info<R: Runtime>(
     })
 }
 
+/// Makes the signer of an account from its record and the held keys: `details` is the decoded
+/// `accountDetails` answer the page read, `keys` the numbers of the held keys that may sign. The
+/// answer's `key` is used in place of a key's number in every draft, offer and authorization of
+/// the account; its sender is the account's own address and its keys are the ones the record
+/// names (after a rotation, with a second key, as a multisig account). `BuildRefused` (problem
+/// `missing-signers`) when the keys held are not those. `id_key_release` on the signer's number
+/// drops the signer only.
+#[command]
+pub(crate) async fn id_account_signer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    details: String,
+    keys: Vec<u64>,
+) -> Result<id::SignerInfo> {
+    let page = page_of(&state, &webview);
+    id::account_signer(&state, &page, link, &details, &keys)
+}
+
 /// An address and a public key.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -392,6 +434,409 @@ pub(crate) async fn id_draft_asset_transfer<R: Runtime>(
 ) -> Result<DraftInfo> {
     let page = page_of(&state, &webview);
     id::draft_asset_transfer(&state, &page, link, key, &asset, &outputs, memo.as_deref()).await
+}
+
+/// Builds and previews a native asset (`spec` is JSON `{ name, symbol, decimals, supply, metadata?, distribution? }`); the answer also holds `createdAsset`, the id the asset will have.
+#[command]
+pub(crate) async fn id_draft_asset_create<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    spec: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_asset_create(&state, &page, link, key, &spec, memo.as_deref()).await
+}
+
+/// Builds and previews the pointer to the hosted document of `asset` (`metadata` is JSON `{ uri, contentHash }`, or `null` to remove it).
+#[command]
+pub(crate) async fn id_draft_asset_metadata_update<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    metadata: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_asset_metadata_update(&state, &page, link, key, &asset, &metadata, memo.as_deref())
+        .await
+}
+
+/// Builds and previews the offer of the authority of `asset` to `holder` (address text).
+#[command]
+pub(crate) async fn id_draft_authority_propose<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    holder: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_authority_propose(&state, &page, link, key, &asset, &holder, memo.as_deref()).await
+}
+
+/// Builds and previews the acceptance of the authority of `asset` that was proposed to the held key's account.
+#[command]
+pub(crate) async fn id_draft_authority_accept<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_authority_accept(&state, &page, link, key, &asset, memo.as_deref()).await
+}
+
+/// Builds and previews the withdrawal of the pending proposal of the authority of `asset`.
+#[command]
+pub(crate) async fn id_draft_authority_cancel<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_authority_cancel(&state, &page, link, key, &asset, memo.as_deref()).await
+}
+
+/// Builds and previews the renouncement of the authority of `asset`, for good.
+#[command]
+pub(crate) async fn id_draft_authority_renounce<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_authority_renounce(&state, &page, link, key, &asset, memo.as_deref()).await
+}
+
+/// Builds and previews the registration of the held key `second_key` as the account's second key;
+/// its proof of possession is made here.
+#[command]
+pub(crate) async fn id_draft_second_key_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    second_key: u64,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_second_key_register(&state, &page, link, key, second_key, memo.as_deref()).await
+}
+
+/// Builds and previews the replacement of the `account` key or the `second` key by the held key
+/// `new_key`; its proof of possession is made here.
+#[command]
+pub(crate) async fn id_draft_key_rotate<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    target: String,
+    new_key: u64,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_key_rotate(&state, &page, link, key, &target, new_key, memo.as_deref()).await
+}
+
+/// Builds and previews the conversion of the account to `threshold` of `members` (a JSON array of 2
+/// to 5 public keys in hexadecimal text).
+#[command]
+pub(crate) async fn id_draft_multisig_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    threshold: u8,
+    members: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_multisig_register(
+        &state,
+        &page,
+        link,
+        key,
+        threshold,
+        &members,
+        memo.as_deref(),
+    )
+    .await
+}
+
+/// Builds and previews a burn of `amount` base units of `asset`.
+#[command]
+pub(crate) async fn id_draft_burn_asset<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    amount: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_burn_asset(&state, &page, link, key, &asset, &amount, memo.as_deref()).await
+}
+
+/// Builds and previews the exit of `amount` base units of `asset` from this chain; the memo names the destination and is required.
+#[command]
+pub(crate) async fn id_draft_asset_exit<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    amount: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_asset_exit(&state, &page, link, key, &asset, &amount, memo.as_deref()).await
+}
+
+/// Builds and previews a time-locked transfer of `asset` (`entries` is JSON `[{ address, amount, unlockSlot }]`); the answer also holds `escrowIds`, the id of each entry's lock.
+#[command]
+pub(crate) async fn id_draft_time_lock_transfer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    entries: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_time_lock_transfer(&state, &page, link, key, &asset, &entries, memo.as_deref()).await
+}
+
+/// Builds and previews the claim of time-locked entries of `asset` (`ids` is JSON `[lock id]`).
+#[command]
+pub(crate) async fn id_draft_time_lock_claim<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    ids: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_time_lock_claim(&state, &page, link, key, &asset, &ids, memo.as_deref()).await
+}
+
+/// Builds and previews a hash time-locked transfer of `amount` of `asset` to `recipient`; the answer also holds `escrowIds`, the one id of the lock.
+#[command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn id_draft_htlc_lock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    recipient: String,
+    amount: String,
+    hash_lock: String,
+    expiry_height: u32,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_htlc_lock(
+        &state,
+        &page,
+        link,
+        key,
+        &asset,
+        &recipient,
+        &amount,
+        &hash_lock,
+        expiry_height,
+        memo.as_deref(),
+    )
+    .await
+}
+
+/// Builds and previews the claim of the hash lock `lock_id` with `secret` (the claim makes the secret public).
+#[command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn id_draft_htlc_claim<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    lock_id: String,
+    secret: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_htlc_claim(
+        &state,
+        &page,
+        link,
+        key,
+        &asset,
+        &lock_id,
+        &secret,
+        memo.as_deref(),
+    )
+    .await
+}
+
+/// Builds and previews the refund of the hash lock `lock_id` to its sender, once its expiry is final.
+#[command]
+pub(crate) async fn id_draft_htlc_refund<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    lock_id: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_htlc_refund(&state, &page, link, key, &asset, &lock_id, memo.as_deref()).await
+}
+
+/// Builds and previews the swap that takes the maker's offer file (as `id_offer_sign` answers it).
+#[command]
+pub(crate) async fn id_draft_swap<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    offer_file: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_swap(&state, &page, link, key, &offer_file, memo.as_deref()).await
+}
+
+/// Prepares the held key's account's swap offer as maker and previews it from the offer itself.
+/// `terms` is JSON `{ give: { asset, amount }, want: { asset, amount }, expiryHeight, makerNonce }`;
+/// `makerNonce` is the maker's confirmed nonce (not the next one) and, left out, is read from the
+/// relay.
+#[command]
+pub(crate) async fn id_draft_offer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    terms: String,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_offer(&state, &page, link, key, &terms).await
+}
+
+/// Signs an offer after its preview was confirmed: the offer file the taker's wallet takes.
+#[command]
+pub(crate) async fn id_offer_sign<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    draft: u64,
+    carry_key: bool,
+) -> Result<id::OfferInfo> {
+    let page = page_of(&state, &webview);
+    id::sign_offer(&state, &page, draft, carry_key)
+}
+
+/// What an offer file says, read for a link's chain: JSON.
+#[command]
+pub(crate) async fn id_offer_read<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    offer_file: String,
+) -> Result<String> {
+    let page = page_of(&state, &webview);
+    id::read_offer(&state, &page, link, &offer_file)
+}
+
+/// Whether every entry of a time-locked transfer (`entries`, as for `id_draft_time_lock_transfer`)
+/// is at least the network's minimum for an asset of `decimals` decimals; `BuildRefused` when not.
+/// Builds nothing.
+#[command]
+pub(crate) async fn id_check_time_lock_minimum<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    decimals: u8,
+    entries: String,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_time_lock_minimum(&state, &page, link, key, decimals, &entries).await
+}
+
+/// Whether a hash lock may expire at `expiry_height`, judged against the next block's height the
+/// relay states; `BuildRefused` when it is too soon. Builds nothing.
+#[command]
+pub(crate) async fn id_check_htlc_expiry<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    expiry_height: u32,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_htlc_expiry(&state, &page, link, key, expiry_height).await
+}
+
+/// Whether a swap's offer (its `expiryHeight` from `id_offer_read`) is still open at the next
+/// block's height the relay states; `BuildRefused` when it has expired. Builds nothing.
+#[command]
+pub(crate) async fn id_check_offer_expiry<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    expiry_height: u32,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_offer_expiry(&state, &page, link, key, expiry_height).await
+}
+
+/// Whether a burn of `amount` (base units, a decimal string) of `asset` (64 hexadecimal digits; ROOT
+/// is 64 zeros) meets the network's minimum, which only a burn of ROOT has (`burn.minimumAmount`,
+/// read from the relay's configuration); `BuildRefused` (problem `burn-below-minimum`) when not.
+/// Builds nothing.
+#[command]
+pub(crate) async fn id_check_burn_minimum<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    amount: String,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_burn_minimum(&state, &page, link, key, &asset, &amount).await
+}
+
+/// A new random secret for a hash lock: 64 hexadecimal digits.
+#[command]
+pub(crate) async fn id_htlc_secret_new() -> Result<String> {
+    id::htlc_secret_new()
+}
+
+/// The hash lock of a secret: 64 hexadecimal digits.
+#[command]
+pub(crate) async fn id_htlc_hash_lock(secret: String) -> Result<String> {
+    id::htlc_hash_lock(&secret)
 }
 
 /// Builds a burn of ROOT from a held key's account and previews it from the unsigned bytes.
@@ -734,4 +1179,96 @@ pub(crate) async fn wallet_restore<R: Runtime>(
 ) -> Result<Restored> {
     let profile = resolve(&state, &webview, &profile)?;
     blocking(move || wallet::restore(&profile, &keystore, password)).await
+}
+
+// ---- the validator's own operations: the desktop only ------------------------------------------
+
+/// Builds the resignation of a held key's account, a validator (`temporary`, `permanent` or
+/// `revoke`), and previews it. Desktop only.
+#[cfg(desktop)]
+#[command]
+pub(crate) async fn id_draft_validator_resign<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    kind: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_validator_resign(&state, &page, link, key, &kind, memo.as_deref()).await
+}
+
+/// Builds a validator's reward-sharing declaration and previews it. Desktop only.
+#[cfg(desktop)]
+#[command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn id_draft_share_declare<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    share_basis_points: u16,
+    interval_days: u8,
+    payout: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_share_declare(
+        &state,
+        &page,
+        link,
+        key,
+        share_basis_points,
+        interval_days,
+        &payout,
+        memo.as_deref(),
+    )
+    .await
+}
+
+/// Builds the registration of a held key's account as a validator, with the held keys
+/// `consensus_key` and `node_key`, and previews it. Desktop only.
+#[cfg(desktop)]
+#[command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn id_draft_validator_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    name: Option<String>,
+    consensus_key: u64,
+    node_key: u64,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_validator_register(
+        &state,
+        &page,
+        link,
+        key,
+        name.as_deref(),
+        consensus_key,
+        node_key,
+        memo.as_deref(),
+    )
+    .await
+}
+
+/// Builds the update of a validator's `consensus` or `node` key to the held key `new_key`, and
+/// previews it. Desktop only.
+#[cfg(desktop)]
+#[command]
+pub(crate) async fn id_draft_validator_update<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    slot: String,
+    new_key: u64,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_validator_update(&state, &page, link, key, &slot, new_key, memo.as_deref()).await
 }

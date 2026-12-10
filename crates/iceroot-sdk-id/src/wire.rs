@@ -4,12 +4,14 @@
 //! in its own forms and needs these types to do it; naming them here keeps the dependency on
 //! Heartwood Core in one place.
 
+pub use heartwood_crypto::assets::{EscrowId, OfferId, TimeLockBounds};
+pub use heartwood_crypto::managers::SeedbedFeatures;
 pub use heartwood_crypto::transactions::builders::BuildError;
 pub use heartwood_crypto::transactions::codec::{Transaction, TxRules, Witness};
 pub use heartwood_crypto::transactions::registry::OperationKind;
 pub use heartwood_crypto::transactions::serialiser::encode_unsigned;
 pub use heartwood_crypto::transactions::types::{
-    AuthorizationEntry, Operation, ProvenKey, RotateTarget,
+    AuthorizationEntry, Operation, ProvenKey, ResignKind, RotateTarget,
 };
 pub use heartwood_crypto::transactions::verifier::{Authentication, VerifyError};
 pub use heartwood_crypto::utils::fee_floor::addon_key;

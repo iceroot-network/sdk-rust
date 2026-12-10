@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-draft-burn-asset"
+description = "Enables the id_draft_burn_asset command without any pre-configured scope."
+commands.allow = ["id_draft_burn_asset"]
+
+[[permission]]
+identifier = "deny-id-draft-burn-asset"
+description = "Denies the id_draft_burn_asset command without any pre-configured scope."
+commands.deny = ["id_draft_burn_asset"]

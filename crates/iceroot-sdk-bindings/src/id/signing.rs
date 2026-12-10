@@ -49,26 +49,32 @@ pub fn check_token(symbol: &str, decimals: u32) -> Result<()> {
     Ok(())
 }
 
-/// Signs `draft` with `key` after the holder confirmed the preview `shown`, and gives the signed
-/// transaction with its decoded summary (no signature in it).
+/// Signs `draft` with `signers`, given as (member, key), after the holder confirmed the preview
+/// `shown`, and gives the signed transaction with its decoded summary (no signature in it). The
+/// members must be the ones the draft's fee was worked out for (`BuildRefused`, problem
+/// `witness-members`, when they are not). The first transaction of an account is previewed with
+/// the key of member 0, which it carries.
 pub fn sign_checked(
     draft: &Draft,
-    key: &IdKey,
+    signers: &[(u8, &IdKey)],
     chain: &IdChainHandle,
     shown: &Value,
 ) -> Result<(Signed, Value)> {
     let hrp = draft.hrp();
+    let key = signers
+        .iter()
+        .find_map(|(member, key)| (*member == 0).then_some(*key));
     // The preview is written again from the draft's own unsigned bytes and must still be the one
     // the holder was shown.
-    let again: Value = serde_json::from_str(&draft.preview_for(hrp.as_str(), Some(key))?)
+    let again: Value = serde_json::from_str(&draft.preview_for(hrp.as_str(), key)?)
         .map_err(|_| BindingError::new("BadResponse", "the preview could not be read"))?;
     for member in SHARED {
         if again.get(member) != shown.get(member) {
             return Err(mismatch());
         }
     }
-    let signed = draft.sign(&[(0, key)])?;
-    signed.verify(chain, None, Some(key))?;
+    let signed = draft.sign(signers)?;
+    signed.verify_signers(chain, signers)?;
     let read: Value = serde_json::from_str(&signed.summary(hrp.as_str())?).map_err(|_| {
         BindingError::new("BadResponse", "the signed transaction could not be read")
     })?;

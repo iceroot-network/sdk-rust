@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-draft-key-rotate"
+description = "Enables the id_draft_key_rotate command without any pre-configured scope."
+commands.allow = ["id_draft_key_rotate"]
+
+[[permission]]
+identifier = "deny-id-draft-key-rotate"
+description = "Denies the id_draft_key_rotate command without any pre-configured scope."
+commands.deny = ["id_draft_key_rotate"]

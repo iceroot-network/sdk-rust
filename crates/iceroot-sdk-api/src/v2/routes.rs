@@ -531,7 +531,7 @@ impl Api {
         if estimates.len() > MAX_ESTIMATES
             || estimates
                 .iter()
-                .any(|q| q.operation.is_empty() || q.size == 0)
+                .any(|q| q.operation.is_empty() || q.size == 0 || q.units == Some(0))
         {
             return Err(Error::invalid(
                 "up to 20 estimates, each with an operation name and a size of 1 or more",
@@ -561,6 +561,9 @@ impl Api {
                             answer.operation == asked.operation
                                 && answer.size == asked.size
                                 && answer.signatures == asked.signatures
+                                && asked
+                                    .units
+                                    .is_none_or(|units| answer.units.unwrap_or(1) == units)
                         });
                 if same {
                     Ok(fees)

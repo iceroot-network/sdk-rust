@@ -876,6 +876,52 @@ fn the_capability_list_of_a_phone_has_no_validator_function() {
     assert_eq!(platform_capabilities(all.clone(), true), all);
 }
 
+#[test]
+fn what_the_node_would_refuse_at_submit_is_asked_before_anything_is_built() {
+    let relay = Relay::start();
+    relay.release_assets();
+    let (state, page, key, link) = setup(&relay);
+    // The relay's account details read at block 937: the next block is 938, and a hash lock must
+    // expire 10 blocks later (948) at the earliest.
+    run(id::check_htlc_expiry(&state, &page, link, key, 948)).unwrap();
+    let refused = run(id::check_htlc_expiry(&state, &page, link, key, 947)).unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    // A swap's offer is open while the next block is below its expiry.
+    run(id::check_offer_expiry(&state, &page, link, key, 939)).unwrap();
+    let refused = run(id::check_offer_expiry(&state, &page, link, key, 938)).unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    // An entry of an asset with 6 decimals is at least 1 whole unit.
+    let entry = |amount: &str| {
+        json!([{ "address": SECOND, "amount": amount, "unlockSlot": 1000 }]).to_string()
+    };
+    run(id::check_time_lock_minimum(
+        &state,
+        &page,
+        link,
+        key,
+        6,
+        &entry("1000000"),
+    ))
+    .unwrap();
+    let refused = run(id::check_time_lock_minimum(
+        &state,
+        &page,
+        link,
+        key,
+        6,
+        &entry("999999"),
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    // Nothing was held by any of it.
+    assert_eq!(
+        run(id::check_htlc_expiry(&state, &page, link, 9_999, 948))
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+}
+
 /// The key id of a held key's public key, as the previews of the key operations write it.
 fn key_id_of(public_key: &str) -> String {
     use iceroot_sdk_id::wire::{AnyPublicKey, SchemeId};

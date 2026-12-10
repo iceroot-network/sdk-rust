@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-id-check-htlc-expiry"
+description = "Enables the id_check_htlc_expiry command without any pre-configured scope."
+commands.allow = ["id_check_htlc_expiry"]
+
+[[permission]]
+identifier = "deny-id-check-htlc-expiry"
+description = "Denies the id_check_htlc_expiry command without any pre-configured scope."
+commands.deny = ["id_check_htlc_expiry"]

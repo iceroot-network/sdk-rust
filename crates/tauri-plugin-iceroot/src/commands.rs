@@ -745,6 +745,50 @@ pub(crate) async fn id_offer_read<R: Runtime>(
     id::read_offer(&state, &page, link, &offer_file)
 }
 
+/// Whether every entry of a time-locked transfer (`entries`, as for `id_draft_time_lock_transfer`)
+/// is at least the network's minimum for an asset of `decimals` decimals; `BuildRefused` when not.
+/// Builds nothing.
+#[command]
+pub(crate) async fn id_check_time_lock_minimum<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    decimals: u8,
+    entries: String,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_time_lock_minimum(&state, &page, link, key, decimals, &entries).await
+}
+
+/// Whether a hash lock may expire at `expiry_height`, judged against the next block's height the
+/// relay states; `BuildRefused` when it is too soon. Builds nothing.
+#[command]
+pub(crate) async fn id_check_htlc_expiry<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    expiry_height: u32,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_htlc_expiry(&state, &page, link, key, expiry_height).await
+}
+
+/// Whether a swap's offer (its `expiryHeight` from `id_offer_read`) is still open at the next
+/// block's height the relay states; `BuildRefused` when it has expired. Builds nothing.
+#[command]
+pub(crate) async fn id_check_offer_expiry<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    expiry_height: u32,
+) -> Result<()> {
+    let page = page_of(&state, &webview);
+    id::check_offer_expiry(&state, &page, link, key, expiry_height).await
+}
+
 /// A new random secret for a hash lock: 64 hexadecimal digits.
 #[command]
 pub(crate) async fn id_htlc_secret_new() -> Result<String> {

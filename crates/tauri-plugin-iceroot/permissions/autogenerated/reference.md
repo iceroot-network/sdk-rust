@@ -53,6 +53,9 @@ needs, is `allow-keystore-decrypt`.
 - `allow-id-draft-offer`
 - `allow-id-offer-sign`
 - `allow-id-offer-read`
+- `allow-id-check-time-lock-minimum`
+- `allow-id-check-htlc-expiry`
+- `allow-id-check-offer-expiry`
 - `allow-id-htlc-secret-new`
 - `allow-id-htlc-hash-lock`
 - `allow-id-draft-burn`
@@ -125,6 +128,84 @@ Enables the id_amount_parse command without any pre-configured scope.
 <td>
 
 Denies the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-check-htlc-expiry`
+
+</td>
+<td>
+
+Enables the id_check_htlc_expiry command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-check-htlc-expiry`
+
+</td>
+<td>
+
+Denies the id_check_htlc_expiry command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-check-offer-expiry`
+
+</td>
+<td>
+
+Enables the id_check_offer_expiry command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-check-offer-expiry`
+
+</td>
+<td>
+
+Denies the id_check_offer_expiry command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-check-time-lock-minimum`
+
+</td>
+<td>
+
+Enables the id_check_time_lock_minimum command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-check-time-lock-minimum`
+
+</td>
+<td>
+
+Denies the id_check_time_lock_minimum command without any pre-configured scope.
 
 </td>
 </tr>

@@ -283,6 +283,64 @@ async fn draft_with(
     Ok(info)
 }
 
+/// The refusals the node would give at submit that a wallet can know before it builds anything:
+/// a time-locked entry below the network's minimum for the asset, a hash lock that expires too
+/// soon, a swap of an offer that has expired. Each reads the network's rules from the link's
+/// relay (the milestone's facts and, where the height counts, the next block's height) and
+/// builds and holds nothing. They answer nothing when the check holds and `BuildRefused` when it
+/// does not.
+pub(crate) async fn check_time_lock_minimum(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    decimals: u8,
+    entries: &str,
+) -> Result<()> {
+    let (link, sender) = link_for(state, page, link_number, key)?;
+    let builder = check_builder(&link, &sender).await?;
+    Ok(builder.check_time_lock_minimum(decimals, entries)?)
+}
+
+/// Whether a hash lock may expire at `expiry_height`, as the next block (read from the relay)
+/// would judge it. See [`check_time_lock_minimum`].
+pub(crate) async fn check_htlc_expiry(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    expiry_height: u32,
+) -> Result<()> {
+    let (link, sender) = link_for(state, page, link_number, key)?;
+    let builder = check_builder(&link, &sender).await?;
+    let (_, next_height) = link.account_facts(&sender).await?;
+    Ok(builder.check_htlc_expiry(&next_height.to_string(), expiry_height)?)
+}
+
+/// Whether a swap's offer, which expires at `expiry_height`, is still open at the next block (read
+/// from the relay). See [`check_time_lock_minimum`].
+pub(crate) async fn check_offer_expiry(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    expiry_height: u32,
+) -> Result<()> {
+    let (link, sender) = link_for(state, page, link_number, key)?;
+    let (_, next_height) = link.account_facts(&sender).await?;
+    Ok(Builder::check_offer_expiry(
+        &next_height.to_string(),
+        expiry_height,
+    )?)
+}
+
+/// A builder under the milestone the link's relay states, for a check that builds nothing.
+async fn check_builder(link: &Link, sender: &str) -> Result<Builder> {
+    let fees = link.next_block_fees().await?;
+    let facts = link.milestone_facts().await?;
+    Ok(Builder::new(&link.chain, &fees, sender, "2", "")?.with_milestone(facts)?)
+}
+
 /// Builds a transfer of ROOT from the held key's account and previews it. `outputs` is JSON,
 /// `[{ address, amount }]` with amounts as decimal strings of base units. See [`draft_with`].
 pub(crate) async fn draft_transfer(

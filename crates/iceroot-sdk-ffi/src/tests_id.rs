@@ -682,3 +682,24 @@ fn the_capability_follows_the_answer_of_the_relay() {
     let bad = with(&mut session, "{}");
     assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
 }
+
+#[test]
+fn the_asset_capabilities_follow_the_milestone_of_the_relay() {
+    let mut session = Session::default();
+    let plain = call(
+        &mut session,
+        json!({"op":"idProfileMilestone","profile":pinned_profile(),
+            "configuration":fixture!("network-configuration.answer")}),
+    );
+    let capabilities = plain["result"]["capabilities"].as_array().unwrap();
+    assert!(!capabilities.contains(&json!("assets")), "{plain}");
+    assert!(
+        capabilities.contains(&json!("validator-resignation")),
+        "{plain}"
+    );
+    let bad = call(
+        &mut session,
+        json!({"op":"idProfileMilestone","profile":pinned_profile(),"configuration":"{}"}),
+    );
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+}

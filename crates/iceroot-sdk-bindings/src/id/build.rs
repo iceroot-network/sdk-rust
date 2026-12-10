@@ -95,7 +95,7 @@ fn member_of(object: &Map<String, Value>) -> Result<u8> {
         .map_err(|_| BindingError::argument("member is out of range"))
 }
 
-fn witness_json(witness: &Witness) -> Value {
+pub(super) fn witness_json(witness: &Witness) -> Value {
     let mut object = Map::new();
     object.insert("member".into(), json!(witness.member));
     if let Some(key) = &witness.public_key {
@@ -108,7 +108,7 @@ fn witness_json(witness: &Witness) -> Value {
     Value::Object(object)
 }
 
-fn witness_of(value: &Value) -> Result<Witness> {
+pub(super) fn witness_of(value: &Value) -> Result<Witness> {
     let object = json::object(value, "a witness entry")?;
     only(
         object,
@@ -168,8 +168,8 @@ fn nonce_of(text: &str) -> Result<u64> {
 /// The builder of the transactions of one account at one nonce.
 #[derive(Debug, Clone)]
 pub struct Builder {
-    inner: IdBuilder,
-    hrp: Hrp,
+    pub(super) inner: IdBuilder,
+    pub(super) hrp: Hrp,
 }
 
 impl Builder {
@@ -260,15 +260,13 @@ impl Builder {
 
     /// The same builder with what the milestone in force says
     /// ([`iceroot_sdk_id::relay::milestone_facts`] of the relay's checked configuration): the name
-    /// lists of its `names.listVersion`, when it sets one, and the asset release when its
-    /// `seedbed.assets` is on. A version this release does not know is refused.
+    /// lists of its `names.listVersion`, when it sets one; the four switches of the asset release
+    /// (`seedbed.assets`, `.timeLocks`, `.htlc`, `.swaps`), so that an operation whose switch is
+    /// off is refused as the node refuses it (`reserved_type`); the time-lock bounds; and the
+    /// minimums the builder can check before anything is signed. A version of the name lists this
+    /// release does not know is refused.
     pub fn with_milestone(mut self, facts: MilestoneFacts) -> Result<Builder> {
-        if let Some(version) = facts.name_list_version {
-            self.inner = self.inner.with_name_rules(NameRules::for_version(version)?);
-        }
-        if facts.assets {
-            self.inner = self.inner.with_assets();
-        }
+        self.inner = self.inner.with_milestone(&facts)?;
         Ok(self)
     }
 
@@ -281,7 +279,7 @@ impl Builder {
         ))
     }
 
-    fn draft(&self, draft: IdDraft) -> Draft {
+    pub(super) fn draft(&self, draft: IdDraft) -> Draft {
         Draft {
             inner: draft,
             hrp: self.hrp,
@@ -472,7 +470,7 @@ impl Builder {
 /// a name claim (`{ name, holder, holderNonce, expiry }`) and a share declaration; `null` for the
 /// others. Shared by [`Draft::preview`] and
 /// [`Signed::summary`], so both write the same operation from the same code.
-fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
+pub(super) fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
     match operation {
         Operation::Transfer(transfer) => {
@@ -516,15 +514,15 @@ fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
             "intervalDays": terms.interval_days,
             "payout": text(&terms.payout),
         }),
-        _ => Value::Null,
+        other => super::assets::asset_operation_json(other, hrp),
     }
 }
 
 /// A transaction built and ready to sign.
 #[derive(Debug, Clone)]
 pub struct Draft {
-    inner: IdDraft,
-    hrp: Hrp,
+    pub(super) inner: IdDraft,
+    pub(super) hrp: Hrp,
 }
 
 impl Draft {
@@ -690,7 +688,7 @@ impl Draft {
 /// A signed transaction: one that Heartwood's decoder accepts.
 #[derive(Debug, Clone)]
 pub struct Signed {
-    inner: IdTransaction,
+    pub(super) inner: IdTransaction,
 }
 
 impl Signed {
@@ -699,6 +697,21 @@ impl Signed {
     pub fn decode(bytes: &[u8]) -> Result<Signed> {
         Ok(Signed {
             inner: IdTransaction::decode(bytes, &TxRules::default())?,
+        })
+    }
+
+    /// Reads `bytes` under the rules of the milestone `facts` states (the switches of the asset
+    /// release and the time-lock bounds), which a wallet needs to read a transaction of the asset
+    /// group from history. [`Signed::decode`] reads under the fresh genesis's rules and refuses
+    /// every operation of the asset group as `reserved_type`.
+    pub fn decode_under(bytes: &[u8], facts: &MilestoneFacts) -> Result<Signed> {
+        let rules = TxRules {
+            seedbed: facts.seedbed,
+            time_locks: facts.time_locks,
+            ..TxRules::default()
+        };
+        Ok(Signed {
+            inner: IdTransaction::decode(bytes, &rules)?,
         })
     }
 

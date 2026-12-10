@@ -78,7 +78,7 @@ const SHARED: [&str; 9] = [
 
 /// The operations of the relay's pool and live state and of its finality routes, which the indexer
 /// does not serve.
-const RELAY_ONLY: [&str; 14] = [
+const RELAY_ONLY: [&str; 17] = [
     "mempool",
     "mempoolTransaction",
     "accountDetails",
@@ -93,6 +93,9 @@ const RELAY_ONLY: [&str; 14] = [
     "finalityValidator",
     "finalityElection",
     "finalityConfiguration",
+    "assetExits",
+    "lock",
+    "accountLocks",
 ];
 
 enum Held {

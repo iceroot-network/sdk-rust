@@ -543,3 +543,107 @@ fn a_misspelt_argument_is_an_error_and_not_a_request_without_it() {
         assert_eq!(error.code(), "InvalidArgument", "{operation} {args}");
     }
 }
+
+#[test]
+fn the_routes_of_locks_exits_and_asset_filters_are_prepared_and_checked() {
+    let session = session();
+    let address = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+    let id = "22".repeat(32);
+    let body = |call: &PreparedCall| -> Value {
+        serde_json::from_str(request(call)["body"].as_str().unwrap()).unwrap()
+    };
+    let call = session
+        .prepare("lock", &json!({ "lockId": id }).to_string())
+        .unwrap();
+    assert_eq!(request(&call)["path"], "/lock");
+    assert_eq!(body(&call)["lock_id"], id);
+    let call = session
+        .prepare(
+            "accountLocks",
+            &json!({ "address": address, "role": "recipient", "kind": "htlc" }).to_string(),
+        )
+        .unwrap();
+    assert_eq!(request(&call)["path"], "/account/locks");
+    assert_eq!(body(&call)["role"], "recipient");
+    assert_eq!(body(&call)["kind"], "htlc");
+    let call = session
+        .prepare("assetExits", &json!({ "assetId": id }).to_string())
+        .unwrap();
+    assert_eq!(request(&call)["path"], "/asset/exits");
+    let call = session
+        .prepare(
+            "assetList",
+            &json!({ "creator": address, "symbol": "GOLD" }).to_string(),
+        )
+        .unwrap();
+    assert_eq!(body(&call)["symbol"], "GOLD");
+    let call = session
+        .prepare(
+            "networkFees",
+            r#"{"estimates":[{"operation":"TIME_LOCK_TRANSFER","size":300,"signatures":1,"units":4}]}"#,
+        )
+        .unwrap();
+    assert_eq!(body(&call)["estimates"][0]["units"], 4);
+    for (operation, args) in [
+        ("lock", r#"{"lockId":"zz"}"#.to_owned()),
+        ("lock", "{}".to_owned()),
+        (
+            "accountLocks",
+            json!({ "address": address, "role": "owner" }).to_string(),
+        ),
+        (
+            "accountLocks",
+            json!({ "address": address, "kind": "escrow" }).to_string(),
+        ),
+        ("assetExits", r#"{"assetId":"ROOT","x":1}"#.to_owned()),
+        ("assetList", r#"{"symbol":""}"#.to_owned()),
+        (
+            "networkFees",
+            r#"{"estimates":[{"operation":"TRANSFER","size":10,"signatures":1,"units":0}]}"#
+                .to_owned(),
+        ),
+    ] {
+        let error = session.prepare(operation, &args).err().unwrap();
+        assert!(
+            ["InvalidArgument", "InvalidRequest"].contains(&error.code()),
+            "{operation} {args}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn the_asset_capabilities_are_read_from_the_milestone_the_relay_states() {
+    use iceroot_sdk::profile::Capability;
+    use iceroot_sdk_bindings::id::api::profile_with_milestone;
+    let profile = pinned();
+    let plain = fixture("network-configuration.answer.json");
+    let before = profile_with_milestone(&profile, &plain).unwrap();
+    for capability in [
+        Capability::Assets,
+        Capability::TimeLocks,
+        Capability::Htlc,
+        Capability::Swaps,
+        Capability::MigrationExit,
+    ] {
+        assert!(!before.capabilities().has(capability), "{capability}");
+    }
+    let mut released: Value = serde_json::from_str(&plain).unwrap();
+    for switch in ["seedbed.assets", "seedbed.timeLocks", "seedbed.htlc"] {
+        released["milestone"][switch] = serde_json::json!(true);
+    }
+    released["milestone"]["timeLocks.maxEntries"] = serde_json::json!(256);
+    released["milestone"]["timeLocks.minEntryWholeUnits"] = serde_json::json!(1);
+    released["milestone"]["htlc.minLockBlocks"] = serde_json::json!(10);
+    let after = profile_with_milestone(&profile, &released.to_string()).unwrap();
+    assert!(after.capabilities().has(Capability::Assets));
+    assert!(after.capabilities().has(Capability::MigrationExit));
+    assert!(after.capabilities().has(Capability::TimeLocks));
+    assert!(after.capabilities().has(Capability::Htlc));
+    assert!(!after.capabilities().has(Capability::Swaps));
+    assert_eq!(
+        profile_with_milestone(&profile, "not json")
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+}

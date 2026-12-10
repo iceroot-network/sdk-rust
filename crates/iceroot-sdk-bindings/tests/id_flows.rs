@@ -678,6 +678,7 @@ fn an_asset_transfer_is_built_under_the_asset_release_and_names_its_asset() {
         .with_milestone(MilestoneFacts {
             assets: true,
             name_list_version: None,
+            ..MilestoneFacts::default()
         })
         .unwrap();
     let draft = released.transfer_asset(&asset, &outputs).unwrap();
@@ -728,6 +729,7 @@ fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
         .with_milestone(MilestoneFacts {
             assets: false,
             name_list_version: Some(1),
+            ..MilestoneFacts::default()
         })
         .unwrap();
     listed.name_register("alice").unwrap();
@@ -739,6 +741,7 @@ fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
     let unknown = builder(&alice, "1", "").with_milestone(MilestoneFacts {
         assets: false,
         name_list_version: Some(99),
+        ..MilestoneFacts::default()
     });
     assert!(unknown.is_err());
     // A milestone that sets no version keeps the builder's.
@@ -746,6 +749,7 @@ fn the_milestone_sets_the_name_lists_a_registration_is_judged_by() {
         .with_milestone(MilestoneFacts {
             assets: false,
             name_list_version: None,
+            ..MilestoneFacts::default()
         })
         .unwrap()
         .name_register("alice")

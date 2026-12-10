@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 45] = [
+pub const EXPORTS: [&str; 64] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -62,6 +62,25 @@ pub const EXPORTS: [&str; 45] = [
     "draftNameRegister",
     "draftNameClaim",
     "draftNameAuthorization",
+    "draftAssetCreate",
+    "draftAssetMetadataUpdate",
+    "draftAuthorityPropose",
+    "draftAuthorityAccept",
+    "draftAuthorityCancel",
+    "draftAuthorityRenounce",
+    "draftBurnAsset",
+    "draftAssetExit",
+    "draftTimeLockTransfer",
+    "draftTimeLockClaim",
+    "draftHtlcLock",
+    "draftHtlcClaim",
+    "draftHtlcRefund",
+    "draftSwap",
+    "draftOffer",
+    "signOffer",
+    "offerRead",
+    "htlcSecretNew",
+    "htlcHashLock",
     "signNameAuthorization",
     "sign",
     "draftRelease",
@@ -82,10 +101,14 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
 }
 
 /// The version of the surface (changes only with the export list or a shape). Version 2 added
-/// the burn, the vote, the name registration, the name claim and the name authorization.
+/// the burn, the vote, the name registration, the name claim and the name authorization; version 3
+/// the operations of the asset group (assets, authority, exit, time locks, hash locks, swaps and
+/// their offers). No version has a validator operation: the browser wallet does not register,
+/// update, resign or revoke a validator, nor declare its reward sharing; those are for the SDKs
+/// and the desktop wallet.
 #[wasm_bindgen(js_name = walletAbi)]
 pub fn wallet_abi() -> u32 {
-    2
+    3
 }
 
 /// A new 24-word phrase held in the module: its handle.
@@ -445,6 +468,345 @@ pub fn draft_name_authorization(
     )?)
 }
 
+/// Builds and previews a native asset (`spec` is JSON `{ name, symbol, decimals, supply, metadata?, distribution? }`); the answer also holds `createdAsset`, the id the asset will have: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAssetCreate)]
+pub fn draft_asset_create(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    spec: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_asset_create(
+        link,
+        fees,
+        key,
+        nonce,
+        spec,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the pointer to the hosted document of `asset` (`metadata` is JSON `{ uri, contentHash }`, or `null` to remove it): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAssetMetadataUpdate)]
+pub fn draft_asset_metadata_update(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    metadata: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_asset_metadata_update(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        metadata,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the offer of the authority of `asset` to `holder` (address text): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAuthorityPropose)]
+pub fn draft_authority_propose(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    holder: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_authority_propose(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        holder,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the acceptance of the authority of `asset` that was proposed to the held key's account: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAuthorityAccept)]
+pub fn draft_authority_accept(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_authority_accept(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the withdrawal of the pending proposal of the authority of `asset`: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAuthorityCancel)]
+pub fn draft_authority_cancel(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_authority_cancel(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the renouncement of the authority of `asset`, for good: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAuthorityRenounce)]
+pub fn draft_authority_renounce(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_authority_renounce(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews a burn of `amount` base units of `asset`: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftBurnAsset)]
+pub fn draft_burn_asset(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    amount: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_burn_asset(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        amount,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the exit of `amount` base units of `asset` from this chain; the memo names the destination and is required: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftAssetExit)]
+pub fn draft_asset_exit(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    amount: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_asset_exit(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        amount,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews a time-locked transfer of `asset` (`entries` is JSON `[{ address, amount, unlockSlot }]`); the answer also holds `escrowIds`, the id of each entry's lock: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftTimeLockTransfer)]
+pub fn draft_time_lock_transfer(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    entries: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_time_lock_transfer(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        entries,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the claim of time-locked entries of `asset` (`ids` is JSON `[lock id]`): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftTimeLockClaim)]
+pub fn draft_time_lock_claim(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    ids: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_time_lock_claim(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        ids,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews a hash time-locked transfer of `amount` of `asset` to `recipient`; the answer also holds `escrowIds`, the one id of the lock: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftHtlcLock)]
+#[allow(clippy::too_many_arguments)]
+pub fn draft_htlc_lock(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    recipient: &str,
+    amount: &str,
+    hash_lock: &str,
+    expiry_height: u32,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_htlc_lock(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        recipient,
+        amount,
+        hash_lock,
+        expiry_height,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the claim of the hash lock `lock_id` with `secret` (the claim makes the secret public): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftHtlcClaim)]
+#[allow(clippy::too_many_arguments)]
+pub fn draft_htlc_claim(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    lock_id: &str,
+    secret: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_htlc_claim(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        lock_id,
+        secret,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the refund of the hash lock `lock_id` to its sender, once its expiry is final: JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftHtlcRefund)]
+pub fn draft_htlc_refund(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    asset: &str,
+    lock_id: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_htlc_refund(
+        link,
+        fees,
+        key,
+        nonce,
+        asset,
+        lock_id,
+        memo.as_deref(),
+    )?)
+}
+
+/// Builds and previews the swap that takes the maker's offer file `offer_file` (the offer's signatures are checked against the maker's key it carries, or left to the node): JSON `{ draft, preview, digest }`.
+#[wasm_bindgen(js_name = draftSwap)]
+pub fn draft_swap(
+    link: u32,
+    fees: u32,
+    key: u32,
+    nonce: &str,
+    offer_file: &str,
+    memo: Option<String>,
+) -> Result<String, JsValue> {
+    Ok(ops::draft_swap(
+        link,
+        fees,
+        key,
+        nonce,
+        offer_file,
+        memo.as_deref(),
+    )?)
+}
+
+/// Prepares the offer of the held key's account as a swap maker and previews it: JSON `{ draft,
+/// preview, digest }`.
+#[wasm_bindgen(js_name = draftOffer)]
+pub fn draft_offer(link: u32, key: u32, terms: &str) -> Result<String, JsValue> {
+    Ok(ops::draft_offer(link, key, terms)?)
+}
+
+/// Signs the offer whose preview the maker confirmed (by its digest): the offer file.
+#[wasm_bindgen(js_name = signOffer)]
+pub fn sign_offer(draft: u32, digest: &str, carry_key: bool) -> Result<String, JsValue> {
+    Ok(ops::sign_offer(draft, digest, carry_key)?)
+}
+
+/// What an offer file says, for the link's checked chain: JSON.
+#[wasm_bindgen(js_name = offerRead)]
+pub fn offer_read(link: u32, offer_file: &str) -> Result<String, JsValue> {
+    Ok(ops::offer_read(link, offer_file)?)
+}
+
+/// A new random secret for a hash lock: 64 hexadecimal digits.
+#[wasm_bindgen(js_name = htlcSecretNew)]
+pub fn htlc_secret_new() -> Result<String, JsValue> {
+    Ok(ops::htlc_secret_new()?)
+}
+
+/// The hash lock of a secret: 64 hexadecimal digits.
+#[wasm_bindgen(js_name = htlcHashLock)]
+pub fn htlc_hash_lock(secret: &str) -> Result<String, JsValue> {
+    Ok(ops::htlc_hash_lock(secret)?)
+}
+
 /// Signs the name authorization whose preview the holder confirmed (by its digest): the JSON the
 /// claimant's wallet takes.
 #[wasm_bindgen(js_name = signNameAuthorization)]
@@ -540,5 +902,17 @@ mod tests {
         assert_eq!(sorted.len(), EXPORTS.len());
         let source = include_str!("lib.rs");
         assert_eq!(source.matches("\n#[wasm_bindgen").count(), EXPORTS.len());
+    }
+
+    /// The browser wallet has no validator functions: none is exported, whatever
+    /// else is added later.
+    #[test]
+    fn no_validator_function_is_exported() {
+        for name in EXPORTS {
+            let lower = name.to_ascii_lowercase();
+            for word in ["validator", "resign", "revoke", "sharedeclare"] {
+                assert!(!lower.contains(word), "{name} is a validator function");
+            }
+        }
     }
 }

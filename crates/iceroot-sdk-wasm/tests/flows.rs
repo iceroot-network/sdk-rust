@@ -349,21 +349,26 @@ fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
         )
     };
     // The table holds 64 signed transactions.
-    let mut first = None;
+    let mut held = Vec::new();
     for nonce in 1..=64 {
         let signed = parse(&confirm_at(&draft_at(nonce)).unwrap());
-        first.get_or_insert(signed["signed"].as_u64().unwrap() as u32);
+        held.push(signed["signed"].as_u64().unwrap() as u32);
     }
     let waiting = draft_at(65);
     let refused = confirm_at(&waiting).unwrap_err();
     assert_eq!(code(&refused), "InvalidArgument");
     // Nothing was spent: after one signed transaction is released the same preview confirms.
-    ops::signed_release(first.unwrap()).unwrap();
+    ops::signed_release(held[0]).unwrap();
     let signed = parse(&confirm_at(&waiting).unwrap());
     assert_eq!(
         signed["id"],
         parse(waiting["preview"].as_str().unwrap())["id"]
     );
+    // The tests of this file share one table when they run in WebAssembly: leave it empty.
+    held.push(signed["signed"].as_u64().unwrap() as u32);
+    for number in held {
+        ops::signed_release(number).unwrap();
+    }
 }
 
 /// Signs a drafted transaction (`{ draft, preview, digest }`) by its digest, after the digest of
@@ -508,6 +513,177 @@ fn an_asset_transfer_is_built_only_under_the_asset_release_the_relay_states() {
             "{bad}"
         );
     }
+}
+
+/// [`confirm`], then the signed transaction is released: the tests of one module run in one
+/// WebAssembly instance and share its tables.
+fn confirm_released(drafted: &Value) -> Value {
+    let signed = confirm(drafted);
+    ops::signed_release(signed["signed"].as_u64().unwrap() as u32).unwrap();
+    signed
+}
+
+/// A link accepted against a configuration whose milestone has the whole asset release on, and the
+/// fee schedule of the release (the specification's surcharges at the base rate).
+fn released_link(profile: &str) -> (u32, u32) {
+    let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    let milestone = &mut configuration["milestone"];
+    for switch in [
+        "seedbed.assets",
+        "seedbed.timeLocks",
+        "seedbed.htlc",
+        "seedbed.swaps",
+    ] {
+        milestone[switch] = json!(true);
+    }
+    milestone["timeLocks.maxEntries"] = json!(256);
+    milestone["timeLocks.minEntryWholeUnits"] = json!(1);
+    milestone["htlc.minLockBlocks"] = json!(10);
+    let link = ops::link_new(profile, "devnet").unwrap();
+    ops::link_configuration(link).unwrap();
+    ops::link_accept(link, 200, "[]", configuration.to_string().as_bytes()).unwrap();
+    let mut fees: Value = serde_json::from_str(FEES).unwrap();
+    // 75 ROOT is 2,400,000 fee units at the base rate and 1 ROOT is 32,000.
+    for (name, bytes) in [
+        ("ASSET_CREATE", 2_400_000),
+        ("ASSET_METADATA_UPDATE", 32_000),
+        ("AUTHORITY_PROPOSE", 32_000),
+        ("AUTHORITY_ACCEPT", 32_000),
+        ("AUTHORITY_CANCEL", 32_000),
+        ("AUTHORITY_RENOUNCE", 32_000),
+        ("TIME_LOCK_TRANSFER", 32_000),
+        ("TIME_LOCK_CLAIM", 0),
+        ("HTLC_LOCK", 32_000),
+        ("HTLC_CLAIM", 0),
+        ("HTLC_REFUND", 0),
+        ("SWAP", 0),
+        ("ASSET_EXIT", 0),
+    ] {
+        fees["fees"]["add_on_bytes"][name] = json!(bytes);
+    }
+    let call = ops::link_prepare(link, "networkFees", "{}").unwrap();
+    let schedule = ops::fees_new(&answer(&call, &fees.to_string())).unwrap();
+    (link, schedule)
+}
+
+#[test]
+fn the_asset_group_is_previewed_confirmed_by_digest_and_signed_and_never_before_its_release() {
+    let (link, fees, key, other) = linked(&profile());
+    let to = parse(&ops::key_info(other).unwrap())["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asset = "cd".repeat(32);
+    // The configuration fixture's milestone has none of it: nothing is built or held.
+    let spec =
+        json!({ "name": "Gold", "symbol": "GOLD", "decimals": 6, "supply": "1000" }).to_string();
+    let refused = ops::draft_asset_create(link, fees, key, "2", &spec, None).unwrap_err();
+    assert_eq!(code(&refused), "BuildRefused");
+    assert!(ops::draft_burn_asset(link, fees, key, "2", &asset, "5", None).is_err());
+
+    let (released, fees) = released_link(&profile());
+    // A creation names the id of the new asset before it is signed.
+    let created = parse(&ops::draft_asset_create(released, fees, key, "2", &spec, None).unwrap());
+    assert_eq!(created["createdAsset"].as_str().unwrap().len(), 64);
+    let preview = parse(created["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "asset-create");
+    assert_eq!(preview["operation"]["symbol"], "GOLD");
+    let signed = confirm_released(&created);
+    assert_eq!(signed["summary"]["operation"]["supply"], "1000");
+
+    // An exit needs its destination in the memo.
+    assert!(ops::draft_asset_exit(released, fees, key, "3", &asset, "5", None).is_err());
+    let exit = parse(
+        &ops::draft_asset_exit(released, fees, key, "3", &asset, "5", Some("bridge:0xabc"))
+            .unwrap(),
+    );
+    assert_eq!(
+        parse(exit["preview"].as_str().unwrap())["memo"],
+        "bridge:0xabc"
+    );
+    confirm_released(&exit);
+
+    // A time lock and a hash lock say the ids of their locks, and a claim names them.
+    let entries = json!([{ "address": to, "amount": "10", "unlockSlot": 1000 }]).to_string();
+    let lock = parse(
+        &ops::draft_time_lock_transfer(released, fees, key, "4", &asset, &entries, None).unwrap(),
+    );
+    let ids = lock["escrowIds"].clone();
+    assert_eq!(ids.as_array().unwrap().len(), 1);
+    confirm_released(&lock);
+    let claim = parse(
+        &ops::draft_time_lock_claim(released, fees, other, "2", &asset, &ids.to_string(), None)
+            .unwrap(),
+    );
+    assert_eq!(
+        parse(claim["preview"].as_str().unwrap())["operation"]["ids"],
+        ids
+    );
+    confirm_released(&claim);
+    let secret = ops::htlc_secret_new().unwrap();
+    let hash = ops::htlc_hash_lock(&secret).unwrap();
+    let htlc = parse(
+        &ops::draft_htlc_lock(
+            released, fees, key, "5", &asset, &to, "7", &hash, 5_000, None,
+        )
+        .unwrap(),
+    );
+    let lock_id = htlc["escrowIds"][0].as_str().unwrap().to_owned();
+    confirm_released(&htlc);
+    for drafted in [
+        ops::draft_htlc_claim(released, fees, other, "2", &asset, &lock_id, &secret, None),
+        ops::draft_htlc_refund(released, fees, key, "6", &asset, &lock_id, None),
+        ops::draft_authority_propose(released, fees, key, "7", &asset, &to, None),
+        ops::draft_authority_accept(released, fees, other, "2", &asset, None),
+        ops::draft_authority_cancel(released, fees, key, "8", &asset, None),
+        ops::draft_authority_renounce(released, fees, key, "9", &asset, None),
+        ops::draft_burn_asset(released, fees, key, "10", &asset, "5", None),
+        ops::draft_asset_metadata_update(released, fees, key, "11", &asset, "null", None),
+    ] {
+        confirm_released(&parse(&drafted.unwrap()));
+    }
+}
+
+#[test]
+fn a_swap_offer_is_confirmed_by_digest_signed_by_its_maker_and_taken() {
+    let (released, fees) = released_link(&profile());
+    let (_, _, maker, taker) = linked(&profile());
+    let terms = json!({
+        "give": { "asset": "ab".repeat(32), "amount": "100" },
+        "want": { "asset": "00".repeat(32), "amount": "5" },
+        "expiryHeight": 9_000,
+        "makerNonce": "2",
+    })
+    .to_string();
+    // The maker is the held key's account: an offer that names another maker is refused.
+    let named = json!({ "maker": ADDRESSES[1], "give": {}, "want": {} }).to_string();
+    assert!(ops::draft_offer(released, maker, &named).is_err());
+    let drafted = parse(&ops::draft_offer(released, maker, &terms).unwrap());
+    let preview = parse(drafted["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "offer");
+    assert_eq!(preview["maker"], ADDRESSES[0]);
+    let draft = drafted["draft"].as_u64().unwrap() as u32;
+    let digest = drafted["digest"].as_str().unwrap();
+    // A made-up digest signs nothing, and an offer is not a transaction.
+    assert_eq!(
+        code(&ops::sign_offer(draft, &"0".repeat(64), false).unwrap_err()),
+        "PreviewMismatch"
+    );
+    assert!(ops::sign(draft, digest).is_err());
+    let file = ops::sign_offer(draft, digest, false).unwrap();
+    // The draft is spent.
+    assert!(ops::sign_offer(draft, digest, false).is_err());
+    let read = parse(&ops::offer_read(released, &file).unwrap());
+    assert_eq!(read["maker"], ADDRESSES[0]);
+    assert_eq!(read["want"]["amount"], "5");
+
+    let swap = parse(&ops::draft_swap(released, fees, taker, "2", &file, None).unwrap());
+    let preview = parse(swap["preview"].as_str().unwrap());
+    assert_eq!(preview["kind"], "swap");
+    assert_eq!(preview["operation"]["offer"]["id"], read["id"]);
+    confirm_released(&swap);
+    // The maker cannot take its own offer.
+    assert!(ops::draft_swap(released, fees, maker, "3", &file, None).is_err());
 }
 
 #[test]

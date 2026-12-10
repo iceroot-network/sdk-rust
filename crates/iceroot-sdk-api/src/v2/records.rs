@@ -21,6 +21,9 @@ pub(super) struct Asked {
     pub(super) round: Option<u64>,
     pub(super) name: String,
     pub(super) asset: Option<Hash32>,
+    pub(super) lock: Option<Hash32>,
+    pub(super) lock_role: Option<super::locks::LockRole>,
+    pub(super) lock_kind: Option<super::locks::LockKind>,
 }
 
 /// The status of a validator.
@@ -297,6 +300,72 @@ pub struct Asset {
     /// For ROOT only: the subtotals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<RootTotals>,
+    /// Where the asset layer is in force: the asset's name as text (ROOT: `Root`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where the asset layer is in force: `fixed` for a native asset, `protocol` for ROOT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_policy: Option<String>,
+    /// Where the asset layer is in force: the pointer to the hosted metadata document, `null`
+    /// (here `None`) when the asset has none, always `None` for ROOT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<AssetMetadataPointer>,
+    /// Where the asset layer is in force: who holds the authority, as the node writes it
+    /// (`{ "asset": { "holder", "pending" } }`, the text `renounced`, or `protocol`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorities: Option<Value>,
+    /// Where the asset layer is in force: the units in open locks.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "dec_option")]
+    pub locked: Option<u128>,
+    /// Where the asset layer is in force: the creating transaction, absent for ROOT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<AssetCreated>,
+}
+
+/// The pointer to the hosted metadata document of an asset (`asset-metadata.md`): consensus keeps
+/// it and never reads the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetMetadataPointer {
+    /// `https://` or `ipfs://`.
+    pub uri: String,
+    /// The SHA-256 of the document, in hexadecimal.
+    pub content_hash: Hash32,
+}
+
+/// Where an asset came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetCreated {
+    /// The creating transaction.
+    pub transaction_identifier: super::types::TransactionIdentifier,
+    /// The height of its block.
+    pub height: u64,
+    /// The creator's address.
+    pub creator: String,
+}
+
+mod dec_option {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<u128>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(value) => serializer.serialize_str(&value.to_string()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u128>, D::Error> {
+        let text: Option<String> = Option::deserialize(deserializer)?;
+        text.map(|text| {
+            text.parse::<u128>()
+                .map_err(|_| serde::de::Error::custom("an amount is a decimal string"))
+        })
+        .transpose()
+    }
 }
 
 /// `/asset/list`.
@@ -691,7 +760,43 @@ impl Api {
 
     /// `/asset/list`: the assets by asset id, a page at a time.
     pub fn asset_list(&self, paging: Paging) -> Call<AssetPage> {
+        self.asset_list_with(self.common(), paging)
+    }
+
+    /// `/asset/list` with the filters of the asset layer: the assets `creator` (an address of the
+    /// network) made, and the assets whose `symbol` (1 to 12 of `A-Z` and `0-9`) it is. A node
+    /// where the layer is not in force refuses a request that carries a filter (`unknown_field`).
+    pub fn asset_list_filtered(
+        &self,
+        paging: Paging,
+        creator: Option<&str>,
+        symbol: Option<&str>,
+    ) -> Result<Call<AssetPage>, Error> {
         let mut body = self.common();
+        if let Some(creator) = creator {
+            let creator = self.address(creator)?;
+            body.insert("creator".to_owned(), json!(creator));
+        }
+        if let Some(symbol) = symbol {
+            let valid = (1..=12).contains(&symbol.len())
+                && symbol
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+            if !valid {
+                return Err(Error::invalid(
+                    "a symbol is 1 to 12 characters from A-Z and 0-9",
+                ));
+            }
+            body.insert("symbol".to_owned(), json!(symbol));
+        }
+        Ok(self.asset_list_with(body, paging))
+    }
+
+    fn asset_list_with(
+        &self,
+        mut body: serde_json::Map<String, Value>,
+        paging: Paging,
+    ) -> Call<AssetPage> {
         body.insert("offset".to_owned(), json!(paging.offset()));
         body.insert("limit".to_owned(), json!(paging.limit()));
         let context = Context {

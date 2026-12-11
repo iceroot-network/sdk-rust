@@ -6,7 +6,8 @@
 //! `one`, `page`, `voter`, `settling`, `history`, `zero` or `other-*` in the name are copied from the
 //! specification's examples; the rest are hand written from its field tables (the test names say
 //! `hand_written_from_the_spec`). An edit in memory changes plain numbers or words only (never a
-//! hash, key, signature or encoded byte) and says so in the test's name.
+//! hash, key, signature or encoded byte) and says so in the test's name. Fixtures with `live-devnet` in
+//! the name are the answers the shared devnet gave (public data only), not examples of the specification.
 
 #![allow(
     clippy::unwrap_used,
@@ -24,8 +25,8 @@ use iceroot_sdk_api::v2::{
     IndexerState, IndexerStatus, IndexerUnchecked, IntervalState, KeyEventKind, MissedSlotAnswer,
     MissedSlotSearch, OperationStatusFilter, Operator, Paging, PartialBlockIdentifier,
     ReceivedAnswer, ReceivedKind, ReceivedQuery, ReliabilityAnswer, RoundHistory, SharingAnswer,
-    SharingQuery, SnapshotAnswer, TermsTimeline, TransactionSearch, TransactionSearchAnswer,
-    ValidatorId, ValidatorStatus, VoteSearch, VoteSearchAnswer,
+    SharingQuery, SnapshotAnswer, TermsTimeline, TransactionMetadata, TransactionSearch,
+    TransactionSearchAnswer, ValidatorId, ValidatorStatus, VoteSearch, VoteSearchAnswer,
 };
 use iceroot_sdk_api::{Method, Response};
 use serde::Serialize;
@@ -1902,5 +1903,96 @@ fn a_search_under_and_is_answered_by_one_operation_that_meets_every_operation_co
     assert!(matches!(
         call.decode(&unsuccessful),
         Err(Error::BadResponse { detail, .. }) if detail.contains("operation conditions")
+    ));
+}
+
+// ---- the history of a validator: block-level records next to transactions ----
+
+const LIVE_GENESIS: &str = "780acbf08d64b213334714e2b226b3a1f20505cdd17dc8a277714705bb28ab9e";
+const LIVE_VALIDATOR: &str = "tice1zrldj8fv3s6sfxzysp5v25rnnryv2u5hcug49zs727x2wknhth4sffgwhu";
+const LIVE_RECIPIENT: &str = "tice1xrrcjmrhxnpuf7c6sxm3g6p8gj87kfufdz22gu4ln36fefxdrmwq2cpjpk";
+
+/// The client of the shared devnet, held to its own pin: the answers of `*.live-devnet.*` fixtures are the ones
+/// the devnet's relay and indexer gave (public data only: addresses, hashes, heights, amounts).
+fn live_indexer() -> Indexer {
+    let pin = ChainPin::new(Some(27668), Some(*hash(LIVE_GENESIS).as_bytes())).unwrap();
+    let unchecked = IndexerUnchecked::new(pin, "devnet").unwrap();
+    let configuration = unchecked
+        .configuration()
+        .decode(&answer("network-configuration.live-devnet.answer.json"))
+        .unwrap();
+    let status = unchecked
+        .status()
+        .decode(&answer("indexer-status.live-devnet.answer.json"))
+        .unwrap();
+    unchecked.accept(&status, &configuration).unwrap()
+}
+
+#[test]
+fn a_validators_history_holds_block_level_records_and_the_answer_is_read() {
+    let search = TransactionSearch {
+        address: Some(LIVE_VALIDATOR.to_owned()),
+        ..TransactionSearch::default()
+    };
+    let call = live_indexer()
+        .search_transactions(&search, page(0, 25))
+        .unwrap();
+    let fixture = "indexer-search-transactions.live-devnet-validator-history.answer.json";
+    let found: TransactionSearchAnswer = call.decode(&answer(fixture)).unwrap();
+    assert_eq!(found.transactions.len(), 25);
+    assert_eq!(found.total_count, 4280);
+    assert_eq!(found.next_offset, Some(25));
+    let blocks = found
+        .transactions
+        .iter()
+        .filter(|entry| matches!(entry.transaction.metadata, TransactionMetadata::Block(_)))
+        .count();
+    // The page mixes both kinds: the block-level records have no sender, no type name and no fee.
+    assert!(
+        blocks >= 10 && blocks < found.transactions.len(),
+        "{blocks}"
+    );
+    assert!(matches!(
+        found.transactions[0].transaction.metadata,
+        TransactionMetadata::Block(_)
+    ));
+    let rewards = found.transactions[0]
+        .transaction
+        .operations
+        .iter()
+        .filter(|operation| String::from(operation.kind.clone()) == "REWARD")
+        .count();
+    assert_eq!(rewards, 1);
+}
+
+#[test]
+fn a_donation_recipients_history_and_a_search_by_block_id_are_read() {
+    let indexer = live_indexer();
+    let by_account = TransactionSearch {
+        address: Some(LIVE_RECIPIENT.to_owned()),
+        ..TransactionSearch::default()
+    };
+    let call = indexer
+        .search_transactions(&by_account, page(0, 5))
+        .unwrap();
+    let fixture = "indexer-search-transactions.live-devnet-donation-recipient.answer.json";
+    let found: TransactionSearchAnswer = call.decode(&answer(fixture)).unwrap();
+    assert_eq!(found.transactions.len(), 5);
+    assert_eq!(found.next_paging(page(0, 5)).unwrap(), Some(page(5, 5)));
+    // A block-level transaction is searched by the id of its block.
+    let fixture = "indexer-search-transactions.live-devnet-block-id.answer.json";
+    let id = value(fixture)["transactions"][0]["transaction"]["transaction_identifier"]["hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let by_id = TransactionSearch {
+        transaction: Some(hash(&id)),
+        ..TransactionSearch::default()
+    };
+    let call = indexer.search_transactions(&by_id, page(0, 1)).unwrap();
+    let found: TransactionSearchAnswer = call.decode(&answer(fixture)).unwrap();
+    assert!(matches!(
+        found.transactions[0].transaction.metadata,
+        TransactionMetadata::Block(_)
     ));
 }

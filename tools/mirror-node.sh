@@ -6,7 +6,8 @@
 # Writes vendor/heartwood/ (the source of the crypto and primitives crates, with the data files
 # their non-test code embeds, each crate's own LICENSE, a NOTICE for them, and a manifest each,
 # rewritten to stand alone) and vendor/<crate>/ (the ML-DSA-65 verifier's crates, byte for byte). The
-# commit the mirror was taken from is written to vendor/heartwood/SOURCE. Nothing is fetched; the
+# commit the mirror was taken from is written to vendor/heartwood/SOURCE, and the SHA-256 of every file of
+# vendor/heartwood/ to vendor/heartwood/MANIFEST.sha256. Nothing is fetched; the
 # checkout is only read. Run it, review the diff, commit. A change to the mirror is a change to the
 # bytes the SDK signs and parses.
 #
@@ -79,6 +80,14 @@ for c in $crates; do
     cp -R "$src/packages/$c/src" "$dst/heartwood/packages/$c/src"
     cp "$src/packages/$c/LICENSE" "$dst/heartwood/packages/$c/LICENSE"
 done
+# The one editorial change: an internal work-item label in the first line of a documentation
+# comment. Stated in SOURCE below; nothing executable changes.
+bodies="$dst/heartwood/packages/crypto/src/assets/bodies.rs"
+sed -i '1s/ of AC-1 (/ (/' "$bodies"
+if head -n 1 "$bodies" | grep -q 'AC-1'; then
+    echo "bodies.rs still names the internal label after the editorial change" >&2
+    exit 1
+fi
 mkdir -p "$dst/heartwood/packages/primitives/vectors"
 cp "$src/packages/primitives/vectors/mldsa-selftest.bin" "$dst/heartwood/packages/primitives/vectors/"
 cp "$src/docs/spec/banned-words-v1.txt" "$dst/heartwood/docs/spec/"
@@ -185,8 +194,14 @@ TOML
 cat > "$dst/heartwood/SOURCE" <<TXT
 Mirror of the crypto and primitives crates of Heartwood Core (Apache-2.0).
 commit: $commit
-branch: $(git -C "$src" rev-parse --abbrev-ref HEAD)
-The manifests are rewritten to stand alone; the sources are copied unchanged.
+The commit is in Heartwood Core's development repository, which the public repository does not
+serve. Check the mirror with MANIFEST.sha256 in this folder, which lists every other file with its SHA-256.
+The manifests are rewritten to stand alone. The sources are copied unchanged, with one editorial
+change: line 1 of packages/crypto/src/assets/bodies.rs, a documentation comment, loses the words
+"of AC-1" (the label of an internal work item). Nothing executable differs.
 TXT
+
+# Every file of the mirror with its SHA-256, so that the mirror can be checked without the commit.
+(cd "$dst/heartwood" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > MANIFEST.sha256)
 
 echo "mirrored $commit into $dst"

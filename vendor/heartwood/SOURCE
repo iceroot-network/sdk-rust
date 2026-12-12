@@ -1,7 +1,7 @@
 Mirror of the crypto and primitives crates of Heartwood Core (Apache-2.0).
-commit: 385778a9cb2a66609752b0a25688eaf30583f675
-The commit is in Heartwood Core's development repository, which the public repository does not
-serve. Check the mirror with MANIFEST.sha256 in this folder, which lists every other file with its SHA-256.
-The manifests are rewritten to stand alone. The sources are copied unchanged, with one editorial
-change: line 1 of packages/crypto/src/assets/bodies.rs, a documentation comment, loses the words
-"of AC-1" (the label of an internal work item). Nothing executable differs.
+commit: 4db4b8eb7ac9e9e7311a44663f0e15106e716053
+repository: https://github.com/iceroot-network/heartwood-core
+
+The crate sources and embedded data are copied byte for byte. The SDK writes
+standalone Cargo manifests and a combined NOTICE. MANIFEST.sha256 lists the
+SHA-256 of every file in this directory except itself.

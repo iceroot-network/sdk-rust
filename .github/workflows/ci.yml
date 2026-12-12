@@ -265,7 +265,17 @@ jobs:
               --config "patch.'$url'.heartwood-crypto.path='$GITHUB_WORKSPACE/heartwood-core/packages/crypto'"
           elif [ -f "$GITHUB_WORKSPACE/heartwood-core/packages/crypto/LICENSE" ] && [ -f "$GITHUB_WORKSPACE/heartwood-core/packages/primitives/LICENSE" ]; then
             # The mirror script refuses a crate that is not Apache-2.0 and needs the crate's own LICENSE.
-            tools/mirror-node.sh "$GITHUB_WORKSPACE/heartwood-core"
+            core="$GITHUB_WORKSPACE/heartwood-core"
+            tools/mirror-node.sh "$core"
+            node tools/oracle/extract-ac-transfers.mjs "$core"
+            node tools/oracle/extract-ac-assets.mjs "$core"
+            (
+              cd vectors/heartwood
+              for vector in ac/transfers.jsonl ac/assets.jsonl ac-signed/assets.jsonl; do
+                checksum=$(sha256sum "$vector")
+                sed -i "\|  $vector$|c $checksum" MANIFEST.sha256
+              done
+            )
             cargo test --workspace --all-features
           else
             echo "Heartwood Core crates are vendored under vendor/heartwood; skipping dev canary until heartwood-core dev has a LICENSE file in each Apache-2.0 crate."

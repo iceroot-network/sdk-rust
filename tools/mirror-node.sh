@@ -8,8 +8,8 @@
 # rewritten to stand alone) and vendor/<crate>/ (the ML-DSA-65 verifier's crates, byte for byte). The
 # commit the mirror was taken from is written to vendor/heartwood/SOURCE, and the SHA-256 of every file of
 # vendor/heartwood/ to vendor/heartwood/MANIFEST.sha256. Nothing is fetched; the
-# checkout is only read. Run it, review the diff, commit. A change to the mirror is a change to the
-# bytes the SDK signs and parses.
+# checkout is only read. Its origin must be the public Heartwood Core repository and HEAD must
+# be on its prod history. Review the diff and rerun the SDK tests after refreshing the mirror.
 #
 # This SDK is Apache-2.0, so it mirrors only crates that Heartwood Core licenses under Apache-2.0.
 # The script reads the `license` field of each crate in the checkout and stops, before it changes
@@ -23,6 +23,16 @@ dst="$root/vendor"
 [ -d "$src/packages/crypto/src" ] || { echo "not a Heartwood Core checkout: $src" >&2; exit 1; }
 
 commit=$(git -C "$src" rev-parse HEAD)
+public_repo="https://github.com/iceroot-network/heartwood-core"
+origin=$(git -C "$src" remote get-url origin)
+case "${origin%.git}" in
+    "$public_repo"|git@github.com:iceroot-network/heartwood-core|ssh://git@github.com/iceroot-network/heartwood-core) ;;
+    *) echo "refusing to mirror: origin must be $public_repo" >&2; exit 1 ;;
+esac
+if ! git -C "$src" merge-base --is-ancestor "$commit" refs/remotes/origin/prod; then
+    echo "refusing to mirror: the checkout must be on origin/prod; fetch prod first" >&2
+    exit 1
+fi
 if [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ]; then
     echo "the checkout has uncommitted changes; the mirror records a commit, so it must be clean" >&2
     exit 1
@@ -80,14 +90,6 @@ for c in $crates; do
     cp -R "$src/packages/$c/src" "$dst/heartwood/packages/$c/src"
     cp "$src/packages/$c/LICENSE" "$dst/heartwood/packages/$c/LICENSE"
 done
-# The one editorial change: an internal work-item label in the first line of a documentation
-# comment. Stated in SOURCE below; nothing executable changes.
-bodies="$dst/heartwood/packages/crypto/src/assets/bodies.rs"
-sed -i '1s/ of AC-1 (/ (/' "$bodies"
-if head -n 1 "$bodies" | grep -q 'AC-1'; then
-    echo "bodies.rs still names the internal label after the editorial change" >&2
-    exit 1
-fi
 mkdir -p "$dst/heartwood/packages/primitives/vectors"
 cp "$src/packages/primitives/vectors/mldsa-selftest.bin" "$dst/heartwood/packages/primitives/vectors/"
 cp "$src/docs/spec/banned-words-v1.txt" "$dst/heartwood/docs/spec/"
@@ -194,11 +196,11 @@ TOML
 cat > "$dst/heartwood/SOURCE" <<TXT
 Mirror of the crypto and primitives crates of Heartwood Core (Apache-2.0).
 commit: $commit
-The commit is in Heartwood Core's development repository, which the public repository does not
-serve. Check the mirror with MANIFEST.sha256 in this folder, which lists every other file with its SHA-256.
-The manifests are rewritten to stand alone. The sources are copied unchanged, with one editorial
-change: line 1 of packages/crypto/src/assets/bodies.rs, a documentation comment, loses the words
-"of AC-1" (the label of an internal work item). Nothing executable differs.
+repository: $public_repo
+
+The crate sources and embedded data are copied byte for byte. The SDK writes
+standalone Cargo manifests and a combined NOTICE. MANIFEST.sha256 lists the
+SHA-256 of every file in this directory except itself.
 TXT
 
 # Every file of the mirror with its SHA-256, so that the mirror can be checked without the commit.

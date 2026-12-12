@@ -1,10 +1,7 @@
 //! The mirror of Heartwood Core's crypto and primitives crates under `vendor/heartwood/`.
 //!
-//! The commit that `SOURCE` records is in Heartwood Core's development repository, which the
-//! public repository does not serve. What anyone can check without it is `MANIFEST.sha256`: every
-//! file of the mirror with its SHA-256. These tests hold the mirror to it, and hold `SOURCE` to
-//! what the mirror really is: the one editorial change it names is the only line that differs
-//! from the node's source, and it is made.
+//! The source note identifies the public commit. The manifest checks the SDK copy, including
+//! the standalone Cargo manifests and combined notice.
 
 // Tests may panic on a broken fixture: that is how they fail.
 #![allow(
@@ -30,7 +27,7 @@ fn every_file_of_the_mirror_is_listed_with_its_hash_and_unchanged_since() {
 }
 
 #[test]
-fn the_source_note_names_the_commit_the_public_repository_does_not_serve_and_the_one_edit() {
+fn the_source_note_identifies_the_public_repository_and_commit() {
     let source = std::fs::read_to_string(mirror().join("SOURCE")).expect("SOURCE");
     let commit = source
         .lines()
@@ -39,25 +36,9 @@ fn the_source_note_names_the_commit_the_public_repository_does_not_serve_and_the
     assert_eq!(commit.len(), 40);
     assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert!(
-        source.contains("MANIFEST.sha256"),
-        "the way to check the mirror is named"
+        source.lines().any(|line| {
+            line == "repository: https://github.com/iceroot-network/heartwood-core"
+        })
     );
-    assert!(
-        source.contains("development repository, which the public repository does not"),
-        "where the commit is, and that it is not public, is said"
-    );
-    // The edit it names is made, and a mirror that claims no changes is not what is here.
-    assert!(
-        !source.contains("copied unchanged.\n"),
-        "it must not claim no change at all"
-    );
-    assert!(source.contains("packages/crypto/src/assets/bodies.rs"));
-    let bodies = std::fs::read_to_string(mirror().join("packages/crypto/src/assets/bodies.rs"))
-        .expect("bodies.rs");
-    let first = bodies.lines().next().expect("a first line");
-    assert!(
-        !first.contains("AC-1"),
-        "the label named in SOURCE is still in line 1: {first}"
-    );
-    assert!(source.contains("\"of AC-1\""));
+    assert!(source.contains("MANIFEST.sha256"));
 }

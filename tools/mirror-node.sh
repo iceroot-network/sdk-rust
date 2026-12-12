@@ -8,8 +8,8 @@
 # rewritten to stand alone) and vendor/<crate>/ (the ML-DSA-65 verifier's crates, byte for byte). The
 # commit the mirror was taken from is written to vendor/heartwood/SOURCE, and the SHA-256 of every file of
 # vendor/heartwood/ to vendor/heartwood/MANIFEST.sha256. Nothing is fetched; the
-# checkout is only read. Its origin must be the public Heartwood Core repository and HEAD must
-# be on its prod history. Review the diff and rerun the SDK tests after refreshing the mirror.
+# checkout is only read. Refresh from public prod for a committed mirror. CI also mirrors public
+# dev into a temporary checkout for its upstream compatibility check.
 #
 # This SDK is Apache-2.0, so it mirrors only crates that Heartwood Core licenses under Apache-2.0.
 # The script reads the `license` field of each crate in the checkout and stops, before it changes
@@ -29,8 +29,16 @@ case "${origin%.git}" in
     "$public_repo"|git@github.com:iceroot-network/heartwood-core|ssh://git@github.com/iceroot-network/heartwood-core) ;;
     *) echo "refusing to mirror: origin must be $public_repo" >&2; exit 1 ;;
 esac
-if ! git -C "$src" merge-base --is-ancestor "$commit" refs/remotes/origin/prod; then
-    echo "refusing to mirror: the checkout must be on origin/prod; fetch prod first" >&2
+public_commit=false
+for ref in refs/remotes/origin/prod refs/remotes/origin/dev; do
+    if git -C "$src" rev-parse --verify --quiet "$ref" >/dev/null &&
+        git -C "$src" merge-base --is-ancestor "$commit" "$ref"; then
+        public_commit=true
+        break
+    fi
+done
+if [ "$public_commit" != true ]; then
+    echo "refusing to mirror: the checkout must be on a fetched public dev or prod branch" >&2
     exit 1
 fi
 if [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ]; then

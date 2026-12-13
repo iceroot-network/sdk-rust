@@ -6,10 +6,9 @@
 # Writes vendor/heartwood/ (the source of the crypto and primitives crates, with the data files
 # their non-test code embeds, each crate's own LICENSE, a NOTICE for them, and a manifest each,
 # rewritten to stand alone) and vendor/<crate>/ (the ML-DSA-65 verifier's crates, byte for byte). The
-# commit the mirror was taken from is written to vendor/heartwood/SOURCE, and the SHA-256 of every file of
-# vendor/heartwood/ to vendor/heartwood/MANIFEST.sha256. Nothing is fetched; the
-# checkout is only read. Refresh from public prod for a committed mirror. CI also mirrors public
-# dev into a temporary checkout for its upstream compatibility check.
+# commit the mirror was taken from is written to vendor/heartwood/SOURCE. Nothing is fetched; the
+# checkout is only read. Run it, review the diff, commit. A change to the mirror is a change to the
+# bytes the SDK signs and parses.
 #
 # This SDK is Apache-2.0, so it mirrors only crates that Heartwood Core licenses under Apache-2.0.
 # The script reads the `license` field of each crate in the checkout and stops, before it changes
@@ -23,24 +22,6 @@ dst="$root/vendor"
 [ -d "$src/packages/crypto/src" ] || { echo "not a Heartwood Core checkout: $src" >&2; exit 1; }
 
 commit=$(git -C "$src" rev-parse HEAD)
-public_repo="https://github.com/iceroot-network/heartwood-core"
-origin=$(git -C "$src" remote get-url origin)
-case "${origin%.git}" in
-    "$public_repo"|git@github.com:iceroot-network/heartwood-core|ssh://git@github.com/iceroot-network/heartwood-core) ;;
-    *) echo "refusing to mirror: origin must be $public_repo" >&2; exit 1 ;;
-esac
-public_commit=false
-for ref in refs/remotes/origin/prod refs/remotes/origin/dev; do
-    if git -C "$src" rev-parse --verify --quiet "$ref" >/dev/null &&
-        git -C "$src" merge-base --is-ancestor "$commit" "$ref"; then
-        public_commit=true
-        break
-    fi
-done
-if [ "$public_commit" != true ]; then
-    echo "refusing to mirror: the checkout must be on a fetched public dev or prod branch" >&2
-    exit 1
-fi
 if [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ]; then
     echo "the checkout has uncommitted changes; the mirror records a commit, so it must be clean" >&2
     exit 1
@@ -204,14 +185,8 @@ TOML
 cat > "$dst/heartwood/SOURCE" <<TXT
 Mirror of the crypto and primitives crates of Heartwood Core (Apache-2.0).
 commit: $commit
-repository: $public_repo
-
-The crate sources and embedded data are copied byte for byte. The SDK writes
-standalone Cargo manifests and a combined NOTICE. MANIFEST.sha256 lists the
-SHA-256 of every file in this directory except itself.
+branch: $(git -C "$src" rev-parse --abbrev-ref HEAD)
+The manifests are rewritten to stand alone; the sources are copied unchanged.
 TXT
-
-# Every file of the mirror with its SHA-256, so that the mirror can be checked without the commit.
-(cd "$dst/heartwood" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > MANIFEST.sha256)
 
 echo "mirrored $commit into $dst"

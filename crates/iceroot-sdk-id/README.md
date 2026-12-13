@@ -23,9 +23,3 @@ The derivation is checked against the reference of Heartwood Core's specificatio
 ## Status
 
 The keystore does not yet write or read the payload kind `ml-dsa-65-seed` (the kind is reserved in the format; see [the format](../../docs/keystore-format.md)). A phrase account is kept in a keystore as its phrase entropy, as before.
-
-## Reading the current validator roster
-
-Read the current round from a checked relay and fetch every validator snapshot page from the same network at that block, pinned by height and hash. Pass the pages and round answer to `vote::vote_snapshot_with_roster`. Retry the whole read if the block changes. An incumbent can remain seated while another validator has a higher vote rank.
-
-Use `vote::vote_snapshot` alone only when the indexer reports the actual round membership. For relay-only snapshots, supply `RelayValidator.seated` from the round roster. Keep vote rank and resignation status separate.

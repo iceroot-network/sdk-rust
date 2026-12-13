@@ -1284,26 +1284,35 @@ fn offline_transfer_round_trips_without_a_network_session() {
     assert!(Profile::id_offline("70101", &hash, Hrp::Tice).is_err());
     let pool = key("offline pool");
     let sender = pool.address(Hrp::Ice).unwrap();
-    let outputs = json!([{"address":key("recipient").address(Hrp::Ice).unwrap(), "amount":"118"}]);
-    let draft = Builder::new(
-        &chain,
-        &FeeScheduleHandle::first_milestone(),
-        &sender,
-        "1",
-        r#"{"memo":"payout rehearsal"}"#,
-    )
-    .unwrap()
-    .transfer(&outputs.to_string())
-    .unwrap();
-    let signed = draft.sign(&[(0, &pool)]).unwrap();
-    let decoded = Signed::decode(&signed.bytes()).unwrap();
-    decoded.verify_signers(&chain, &[(0, &pool)]).unwrap();
     let other = Profile::id_offline("70101", GENESIS, Hrp::Ice).unwrap();
     let wrong = IdChainHandle::load(&other, &file.replace(&hash, GENESIS)).unwrap();
-    assert!(decoded.verify_signers(&wrong, &[(0, &pool)]).is_err());
-    let view: Value = serde_json::from_str(&decoded.summary("ice").unwrap()).unwrap();
-    assert_eq!(view["id"], draft.id());
-    assert_eq!(view["sender"], sender);
-    assert_eq!(view["memo"], "payout rehearsal");
-    assert_eq!(view["operation"]["outputs"], outputs);
+    let recipient = key("recipient").address(Hrp::Ice).unwrap();
+    let mut transfers = Vec::new();
+    for amount in ["118", "120"] {
+        let outputs = json!([{"address":recipient, "amount":amount}]);
+        let nonce = (transfers.len() + 1).to_string();
+        let draft = Builder::new(
+            &chain,
+            &FeeScheduleHandle::first_milestone(),
+            &sender,
+            &nonce,
+            r#"{"memo":"payout rehearsal"}"#,
+        )
+        .unwrap()
+        .transfer(&outputs.to_string())
+        .unwrap();
+        let signed = draft.sign(&[(0, &pool)]).unwrap();
+        let decoded = Signed::decode(&signed.bytes()).unwrap();
+        decoded.verify_signers(&chain, &[(0, &pool)]).unwrap();
+        assert!(decoded.verify_signers(&wrong, &[(0, &pool)]).is_err());
+        let view: Value = serde_json::from_str(&decoded.summary("ice").unwrap()).unwrap();
+        assert_eq!(view["id"], draft.id());
+        assert_eq!(view["sender"], sender);
+        assert_eq!(view["memo"], "payout rehearsal");
+        assert_eq!(view["nonce"], nonce);
+        assert_eq!(view["carriedKey"], transfers.is_empty());
+        assert_eq!(view["operation"]["outputs"], outputs);
+        assert!(!transfers.contains(&draft.id()));
+        transfers.push(draft.id());
+    }
 }

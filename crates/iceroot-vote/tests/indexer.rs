@@ -132,13 +132,13 @@ fn a_validator_without_a_seat_is_standby_and_a_resigned_one_keeps_its_account() 
 }
 
 #[test]
-fn a_resigned_incumbent_keeps_the_seat_until_replaced() {
+fn a_resigned_validator_that_the_indexer_still_shows_seated_holds_no_seat_here() {
     let mut resigned = validator("resigned");
     resigned.resignation = Some(Resignation::Temporary);
     assert!(resigned.seated);
     let built = VoteSnapshot::from_indexer(snapshot(vec![resigned])).unwrap();
     let record = built.record("resigned").unwrap();
-    assert!(record.seated);
+    assert!(!record.seated);
     assert_eq!(record.status, ValidatorStatus::ResignedTemporary);
 }
 
@@ -264,7 +264,6 @@ fn relay_of(validators: &[IndexerValidator]) -> RelaySnapshot {
                 name: v.name.clone(),
                 address: v.address.clone(),
                 rank: v.rank,
-                seated: v.seated,
                 resignation: v.resignation,
                 vote_weight: v.vote_weight,
                 voters: u32::try_from(v.voters).unwrap(),
@@ -288,15 +287,9 @@ fn a_snapshot_from_an_indexer_and_one_from_a_relay_agree_on_what_both_know() {
     third.rank = None;
     third.vote_weight = 0;
     third.voters = 0;
-    // The top vote getter waits for the second-ranked incumbent to leave.
-    let mut first = validator("exampleval");
-    first.seated = false;
-    second.seated = true;
-    let validators = vec![first, second, third];
+    let validators = vec![validator("exampleval"), second, third];
     let from_indexer = VoteSnapshot::from_indexer(snapshot(validators.clone())).unwrap();
     let from_relay = VoteSnapshot::from_relay(relay_of(&validators));
-    assert!(!from_relay.record("exampleval").unwrap().seated);
-    assert!(from_relay.record("second").unwrap().seated);
     // What the two sources report alike is the same.
     assert_eq!(
         (

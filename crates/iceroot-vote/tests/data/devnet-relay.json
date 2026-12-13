@@ -13,6 +13,7 @@
    "producedBlocks": 2223,
    "missedBlocks": 11,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "1"
   },
   {
@@ -25,6 +26,7 @@
    "producedBlocks": 700,
    "missedBlocks": 2,
    "registeredHeight": "60000",
+   "seated": true,
    "firstForgedHeight": "61000"
   },
   {
@@ -37,6 +39,7 @@
    "producedBlocks": 2211,
    "missedBlocks": 2,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "42"
   },
   {
@@ -49,6 +52,7 @@
    "producedBlocks": 2289,
    "missedBlocks": 8,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "30"
   },
   {
@@ -61,6 +65,7 @@
    "producedBlocks": 2265,
    "missedBlocks": 5,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "6"
   },
   {
@@ -73,6 +78,7 @@
    "producedBlocks": 2276,
    "missedBlocks": 7,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "47"
   },
   {
@@ -85,6 +91,7 @@
    "producedBlocks": 2264,
    "missedBlocks": 13,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "35"
   },
   {
@@ -97,6 +104,7 @@
    "producedBlocks": 2252,
    "missedBlocks": 4,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "23"
   },
   {
@@ -109,6 +117,7 @@
    "producedBlocks": 2240,
    "missedBlocks": 10,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "11"
   },
   {
@@ -121,6 +130,7 @@
    "producedBlocks": 2251,
    "missedBlocks": 12,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "52"
   },
   {
@@ -133,6 +143,7 @@
    "producedBlocks": 2239,
    "missedBlocks": 3,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "40"
   },
   {
@@ -145,6 +156,7 @@
    "producedBlocks": 2227,
    "missedBlocks": 9,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "28"
   },
   {
@@ -157,6 +169,7 @@
    "producedBlocks": 2215,
    "missedBlocks": 0,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "16"
   },
   {
@@ -169,6 +182,7 @@
    "producedBlocks": 2203,
    "missedBlocks": 6,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "4"
   },
   {
@@ -181,6 +195,7 @@
    "producedBlocks": 2214,
    "missedBlocks": 8,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "45"
   },
   {
@@ -193,6 +208,7 @@
    "producedBlocks": 2202,
    "missedBlocks": 14,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "33"
   },
   {
@@ -205,6 +221,7 @@
    "producedBlocks": 2280,
    "missedBlocks": 5,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "21"
   },
   {
@@ -217,6 +234,7 @@
    "producedBlocks": 2268,
    "missedBlocks": 11,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "9"
   },
   {
@@ -229,6 +247,7 @@
    "producedBlocks": 2279,
    "missedBlocks": 13,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "50"
   },
   {
@@ -241,6 +260,7 @@
    "producedBlocks": 2267,
    "missedBlocks": 4,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "38"
   },
   {
@@ -253,6 +273,7 @@
    "producedBlocks": 2255,
    "missedBlocks": 10,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "26"
   },
   {
@@ -265,6 +286,7 @@
    "producedBlocks": 2243,
    "missedBlocks": 1,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "14"
   },
   {
@@ -277,6 +299,7 @@
    "producedBlocks": 2231,
    "missedBlocks": 7,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "2"
   },
   {
@@ -289,6 +312,7 @@
    "producedBlocks": 2230,
    "missedBlocks": 0,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "31"
   },
   {
@@ -301,6 +325,7 @@
    "producedBlocks": 2218,
    "missedBlocks": 6,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "19"
   },
   {
@@ -313,6 +338,7 @@
    "producedBlocks": 2206,
    "missedBlocks": 12,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "7"
   },
   {
@@ -325,6 +351,7 @@
    "producedBlocks": 2217,
    "missedBlocks": 14,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "48"
   },
   {
@@ -337,6 +364,7 @@
    "producedBlocks": 2205,
    "missedBlocks": 5,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "36"
   },
   {
@@ -349,6 +377,7 @@
    "producedBlocks": 2283,
    "missedBlocks": 11,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "24"
   },
   {
@@ -361,6 +390,7 @@
    "producedBlocks": 2271,
    "missedBlocks": 2,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "12"
   },
   {
@@ -373,6 +403,7 @@
    "producedBlocks": 2282,
    "missedBlocks": 4,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "53"
   },
   {
@@ -385,6 +416,7 @@
    "producedBlocks": 2270,
    "missedBlocks": 10,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "41"
   },
   {
@@ -397,6 +429,7 @@
    "producedBlocks": 2258,
    "missedBlocks": 1,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "29"
   },
   {
@@ -409,6 +442,7 @@
    "producedBlocks": 2246,
    "missedBlocks": 7,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "17"
   },
   {
@@ -421,6 +455,7 @@
    "producedBlocks": 2234,
    "missedBlocks": 13,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "5"
   },
   {
@@ -433,6 +468,7 @@
    "producedBlocks": 2245,
    "missedBlocks": 0,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "46"
   },
   {
@@ -445,6 +481,7 @@
    "producedBlocks": 2233,
    "missedBlocks": 6,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "34"
   },
   {
@@ -457,6 +494,7 @@
    "producedBlocks": 2221,
    "missedBlocks": 12,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "22"
   },
   {
@@ -469,6 +507,7 @@
    "producedBlocks": 2209,
    "missedBlocks": 250,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "10"
   },
   {
@@ -481,6 +520,7 @@
    "producedBlocks": 2220,
    "missedBlocks": 5,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "51"
   },
   {
@@ -493,6 +533,7 @@
    "producedBlocks": 2208,
    "missedBlocks": 11,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "39"
   },
   {
@@ -505,6 +546,7 @@
    "producedBlocks": 2286,
    "missedBlocks": 2,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "27"
   },
   {
@@ -517,6 +559,7 @@
    "producedBlocks": 2274,
    "missedBlocks": 8,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "15"
   },
   {
@@ -529,6 +572,7 @@
    "producedBlocks": 2262,
    "missedBlocks": 14,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "3"
   },
   {
@@ -541,6 +585,7 @@
    "producedBlocks": 2273,
    "missedBlocks": 1,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "44"
   },
   {
@@ -553,6 +598,7 @@
    "producedBlocks": 2261,
    "missedBlocks": 7,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "32"
   },
   {
@@ -565,6 +611,7 @@
    "producedBlocks": 2249,
    "missedBlocks": 13,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "20"
   },
   {
@@ -577,6 +624,7 @@
    "producedBlocks": 2237,
    "missedBlocks": 4,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "8"
   },
   {
@@ -589,6 +637,7 @@
    "producedBlocks": 2248,
    "missedBlocks": 6,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "49"
   },
   {
@@ -601,6 +650,7 @@
    "producedBlocks": 2236,
    "missedBlocks": 12,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "37"
   },
   {
@@ -613,6 +663,7 @@
    "producedBlocks": 2224,
    "missedBlocks": 3,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "25"
   },
   {
@@ -625,6 +676,7 @@
    "producedBlocks": 2212,
    "missedBlocks": 9,
    "registeredHeight": "0",
+   "seated": true,
    "firstForgedHeight": "13"
   },
   {
@@ -637,6 +689,7 @@
    "producedBlocks": 0,
    "missedBlocks": 0,
    "registeredHeight": "100000",
+   "seated": true,
    "firstForgedHeight": null
   },
   {
@@ -649,6 +702,7 @@
    "producedBlocks": 0,
    "missedBlocks": null,
    "registeredHeight": "110000",
+   "seated": false,
    "firstForgedHeight": null
   },
   {
@@ -661,6 +715,7 @@
    "producedBlocks": 2277,
    "missedBlocks": 14,
    "registeredHeight": "0",
+   "seated": false,
    "firstForgedHeight": "18"
   },
   {
@@ -673,6 +728,7 @@
    "producedBlocks": 2242,
    "missedBlocks": 9,
    "registeredHeight": "0",
+   "seated": false,
    "firstForgedHeight": "43"
   }
  ]

@@ -184,6 +184,7 @@ fn the_indexers_snapshot_and_a_relay_list_of_the_same_validators_agree_on_what_b
                 name: v.name.clone(),
                 address: v.address.clone(),
                 rank: v.rank,
+                seated: v.seated,
                 resignation: match v.status {
                     iceroot_sdk_api::v2::ValidatorStatus::Active => None,
                     iceroot_sdk_api::v2::ValidatorStatus::ResignedTemporary => {
@@ -234,4 +235,118 @@ fn the_indexers_snapshot_and_a_relay_list_of_the_same_validators_agree_on_what_b
     for address in [EXAMPLEVAL, from_indexer.records[1].address.as_str()] {
         assert_eq!(from_indexer.voter(address), from_relay.voter(address));
     }
+}
+
+#[test]
+fn checked_snapshot_keeps_the_roster_separate_from_rank_and_eligibility() {
+    use iceroot_vote::{Mode, Reason, Shortfall, evaluate};
+
+    for (rank, status) in [
+        (Some(2), "active"),
+        (None, "active"),
+        (None, "resigned_temporary"),
+    ] {
+        let mut wire: serde_json::Value =
+            serde_json::from_slice(&fixture("indexer-validator-snapshot.two.answer.json")).unwrap();
+        let rows = &mut wire["validators"];
+        rows[0]["seated"] = false.into();
+        rows[1]["seated"] = true.into();
+        rows[1]["rank"] = rank.into();
+        rows[1]["status"] = status.into();
+        let api = indexer();
+        let checked = api.validator_snapshot(None, Paging::first());
+        let answer = checked
+            .decode(&Response::new(200, wire.to_string()))
+            .unwrap();
+        let snapshot = vote_snapshot(&[answer]).unwrap();
+        let judged = evaluate(&snapshot, Mode::MaximumRewards).unwrap();
+        let waiter = &judged[0];
+        let incumbent = &judged[1];
+        assert!(waiter.shortfalls.contains(&Shortfall::NotSeated));
+        assert!(!incumbent.shortfalls.contains(&Shortfall::NotSeated));
+        assert!(matches!(
+            waiter.reasons[0],
+            Reason::Status {
+                rank: Some(1),
+                seated: false,
+                ..
+            }
+        ));
+        assert!(
+            matches!(incumbent.reasons[0], Reason::Status { rank: actual, seated: true, .. } if actual == rank)
+        );
+        if status != "active" {
+            assert!(!incumbent.eligible);
+            assert!(
+                incumbent
+                    .shortfalls
+                    .iter()
+                    .any(|s| matches!(s, Shortfall::Resigned { .. }))
+            );
+        }
+
+        for (key, bad) in [
+            ("rank", 0.into()),
+            ("address", "invalid".into()),
+            ("seated_seconds", u64::MAX.into()),
+        ] {
+            let mut invalid = wire.clone();
+            invalid["validators"][1][key] = bad;
+            assert!(
+                api.validator_snapshot(None, Paging::first())
+                    .decode(&Response::new(200, invalid.to_string()))
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_cutoff_flags_are_replaced_only_with_a_complete_matching_roster() {
+    use iceroot_sdk_api::v2::RoundAnswer;
+    use iceroot_sdk_id::vote::vote_snapshot_with_roster;
+    use iceroot_vote::{Mode, Shortfall, evaluate};
+
+    let mut both = page("indexer-validator-snapshot.two.answer.json");
+    let mut roster: RoundAnswer =
+        serde_json::from_slice(&fixture("round-validators.answer.json")).unwrap();
+    let incumbent = &mut both.validators[1];
+    incumbent.status = iceroot_sdk_api::v2::ValidatorStatus::Active;
+    incumbent.rank = Some(2);
+    roster.block_identifier = both.block_identifier;
+    roster.timestamp = both.timestamp;
+    roster.validators[0].address.clone_from(&incumbent.address);
+    roster.validators[0].name.clone_from(&incumbent.name);
+    let snapshot = vote_snapshot_with_roster(vec![both.clone()], &roster).unwrap();
+    let judged = evaluate(&snapshot, Mode::MaximumRewards).unwrap();
+    assert!(judged[0].shortfalls.contains(&Shortfall::NotSeated));
+    assert!(!judged[1].shortfalls.contains(&Shortfall::NotSeated));
+    assert_eq!(snapshot.records[1].rank, Some(2));
+
+    let mut conflicting = roster.clone();
+    conflicting.block_identifier.hash = Hash32::from_hex(&"ee".repeat(32)).unwrap();
+    assert_eq!(
+        vote_snapshot_with_roster(vec![both.clone()], &conflicting),
+        Err(SnapshotProblem::MixedPages)
+    );
+    let mut missing = roster.clone();
+    missing.validators.clear();
+    assert_eq!(
+        vote_snapshot_with_roster(vec![both.clone()], &missing),
+        Err(SnapshotProblem::Roster)
+    );
+    let mut duplicate = roster.clone();
+    duplicate.validators.push(roster.validators[0].clone());
+    assert_eq!(
+        vote_snapshot_with_roster(vec![both.clone()], &duplicate),
+        Err(SnapshotProblem::Roster)
+    );
+    let mut unknown = roster.clone();
+    unknown.validators[0].name = "unknown".into();
+    assert_eq!(
+        vote_snapshot_with_roster(vec![both.clone()], &unknown),
+        Err(SnapshotProblem::Roster)
+    );
+    both.validators[0].seated = false;
+    assert_eq!(vote_snapshot(&[both]), Err(SnapshotProblem::Roster));
 }

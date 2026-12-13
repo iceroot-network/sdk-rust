@@ -19,9 +19,10 @@ Depend on the public `prod` branch until the first tagged release is published:
 ```toml
 [dependencies]
 iceroot-sdk = { git = "https://github.com/iceroot-network/sdk-rust", branch = "prod" }
+iceroot-sdk-id = { git = "https://github.com/iceroot-network/sdk-rust", branch = "prod" }
 ```
 
-To pin an exact revision, replace `branch = "prod"` with `rev = "<commit>"` (`Cargo.lock` records the resolved commit; no `v0.1.0` tag exists yet). Heartwood Core's Apache-2.0 crypto and primitives crates are vendored under `vendor/` (source commit in `vendor/heartwood/SOURCE`), so building requires no separate `heartwood-core` fetch. The Rust toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
+To pin an exact revision, replace `branch = "prod"` with the same `rev = "<commit>"` for both dependencies (`Cargo.lock` records the resolved commit; no `v0.1.0` tag exists yet). Heartwood Core's Apache-2.0 crypto and primitives crates are vendored under `vendor/` (source commit in `vendor/heartwood/SOURCE`), so building requires no separate `heartwood-core` fetch. The Rust toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
 
 **Cargo features:**
 
@@ -46,7 +47,7 @@ use iceroot_sdk::{
 };
 use iceroot_sdk_id::IdAccount;
 
-fn example() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::id_devnet(IdDevnetOptions {
         relays: vec!["https://api-devnet.iceroot.com/api".to_owned()],
         indexer: Some("https://api-devnet.iceroot.com/indexer/api".to_owned()),

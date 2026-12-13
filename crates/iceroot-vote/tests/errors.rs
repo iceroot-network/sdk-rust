@@ -202,10 +202,8 @@ fn snapshot_problems_have_reasons_and_values() {
     );
     s.records[0].self_funded_weight_bp = None;
     s.records[0].status = ValidatorStatus::ResignedTemporary;
-    assert_eq!(
-        check(&selection, &s).unwrap_err().details()["field"],
-        "status"
-    );
+    // A resignation can be recorded before the incumbent leaves the roster.
+    assert!(check(&selection, &s).is_ok());
 }
 
 #[test]

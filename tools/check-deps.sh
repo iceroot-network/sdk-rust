@@ -21,6 +21,10 @@
 # apply to its tree as well, with its default features (its feature `test-seams` is the test
 # build's, which no application enables).
 #
+# It also fails when a lock file selects a webpki-root-certs older than 1.0.10 (RUSTSEC-2026-0383:
+# the earlier root lists trust certificate paths through distrusted emSign intermediates). On
+# Android the node API client trusts that crate's list instead of the platform's.
+#
 # Runs from any directory; needs cargo on PATH.
 set -euo pipefail
 
@@ -113,6 +117,20 @@ if grep -E '^iceroot-sdk-bindings ' <<<"$browser_edges" | cut -d'|' -f2 | tr ','
     echo "FAIL the browser module is built with the bindings' feature 'validator-builders'"
     fail=1
 fi
+
+# 6. The root certificates the Android HTTP build trusts are the vendor's current list (1.0.10 or
+# later), in the workspace's lock file and in the plugin's.
+minimum_roots=1.0.10
+for lock in "$root/Cargo.lock" "$root/crates/tauri-plugin-iceroot/Cargo.lock"; do
+    locked=$(awk '$0 == "name = \"webpki-root-certs\"" { getline; gsub(/version = |"/, ""); print; exit }' "$lock")
+    if [ -z "$locked" ]; then
+        echo "FAIL ${lock#"$root"/} locks no webpki-root-certs"
+        fail=1
+    elif [ "$(printf '%s\n%s\n' "$minimum_roots" "$locked" | sort -V | head -n 1)" != "$minimum_roots" ]; then
+        echo "FAIL ${lock#"$root"/} locks webpki-root-certs $locked, older than $minimum_roots (RUSTSEC-2026-0383)"
+        fail=1
+    fi
+done
 
 if [ "$fail" = 1 ]; then
     echo "check-deps: FAILED"

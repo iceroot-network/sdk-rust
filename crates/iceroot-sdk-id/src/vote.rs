@@ -6,7 +6,9 @@
 //! [`VoteSnapshot::from_indexer`]. Every registered validator is kept, resigned ones included,
 //! with its account, so [`VoteSnapshot::voter`] knows which accounts may not vote.
 
-use iceroot_sdk_api::v2::{SnapshotAnswer, ValidatorStatus};
+use std::collections::BTreeMap;
+
+use iceroot_sdk_api::v2::{RoundAnswer, SnapshotAnswer, ValidatorStatus};
 use iceroot_vote::{
     Declarations, IndexerPayouts, IndexerSnapshot, IndexerValidator, Production, Resignation,
     SnapshotError, VoteSnapshot,
@@ -36,14 +38,57 @@ pub enum SnapshotProblem {
         /// The count the indexer states.
         total: u64,
     },
+    /// The seat count, roster or account identities do not agree.
+    #[error("the snapshot does not account for the complete round roster")]
+    Roster,
     /// The data is not a snapshot the vote library accepts.
     #[error("the vote library refuses the snapshot: {0}")]
     Vote(#[from] SnapshotError),
 }
 
+/// Build from checked snapshot pages and the current `/round/validators` answer on the same
+/// chain. Use this when the indexer may still report the vote cutoff. Read the relay roster
+/// first and request every page at that block, including its hash. Retry the complete read
+/// on a mismatch. The indexer supplies rank and historical measurements independently.
+pub fn vote_snapshot_with_roster(
+    mut pages: Vec<SnapshotAnswer>,
+    roster: &RoundAnswer,
+) -> Result<VoteSnapshot, SnapshotProblem> {
+    let first = pages.first().ok_or(SnapshotProblem::NoPages)?;
+    if first.block_identifier != roster.block_identifier
+        || first.timestamp != roster.timestamp
+        || first.seats != roster.seats
+        || roster.first_height > first.block_identifier.index
+    {
+        return Err(SnapshotProblem::MixedPages);
+    }
+    let mut remaining: BTreeMap<_, _> = roster
+        .validators
+        .iter()
+        .map(|seat| (seat.address.as_str(), seat.name.as_str()))
+        .collect();
+    if usize::try_from(roster.seats) != Ok(remaining.len())
+        || remaining.len() != roster.validators.len()
+    {
+        return Err(SnapshotProblem::Roster);
+    }
+    for validator in pages.iter_mut().flat_map(|page| &mut page.validators) {
+        let name = remaining.remove(validator.address.as_str());
+        if name.is_some_and(|name| validator.name != name) {
+            return Err(SnapshotProblem::Roster);
+        }
+        validator.seated = name.is_some();
+    }
+    if !remaining.is_empty() {
+        return Err(SnapshotProblem::Roster);
+    }
+    vote_snapshot(&pages)
+}
+
 /// The vote snapshot of one read of `/validator/snapshot`, given as all its pages in order (read
 /// every page at the block the first one was read at: `block` of the later requests is the first
-/// answer's `block_identifier`).
+/// answer's `block_identifier`). This uses the indexer's seat flags directly. With an older
+/// indexer use [`vote_snapshot_with_roster`] instead.
 pub fn vote_snapshot(pages: &[SnapshotAnswer]) -> Result<VoteSnapshot, SnapshotProblem> {
     let first = pages.first().ok_or(SnapshotProblem::NoPages)?;
     if pages.iter().any(|page| {
@@ -78,6 +123,17 @@ pub fn vote_snapshot(pages: &[SnapshotAnswer]) -> Result<VoteSnapshot, SnapshotP
             held,
             total: first.total_count,
         });
+    }
+    let seated = pages
+        .iter()
+        .flat_map(|page| &page.validators)
+        .filter(|v| v.seated)
+        .count();
+    if usize::try_from(first.seats) != Ok(seated) {
+        return Err(SnapshotProblem::Roster);
+    }
+    if pages.last().is_some_and(|page| page.next_offset.is_some()) {
+        return Err(SnapshotProblem::PagesOutOfOrder);
     }
     let validators = pages
         .iter()

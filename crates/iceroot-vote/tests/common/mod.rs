@@ -133,6 +133,7 @@ pub fn relay_from_json(value: &Value) -> RelaySnapshot {
             name: v["name"].as_str().expect("name").to_owned(),
             address: v["address"].as_str().expect("address").to_owned(),
             rank: opt_u32(&v["rank"]),
+            seated: v["seated"].as_bool().expect("seated"),
             resignation: match v["resignation"].as_str() {
                 None => None,
                 Some("temporary") => Some(Resignation::Temporary),

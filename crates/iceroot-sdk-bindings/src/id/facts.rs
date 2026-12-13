@@ -187,7 +187,6 @@ pub fn vote_snapshot_from_indexer(pages: &str) -> Result<String> {
             &problem,
             json!({ "held": held.to_string(), "total": total.to_string() }),
         ),
-        SnapshotProblem::Roster => pages_error("roster", &problem, json!({})),
         SnapshotProblem::Vote(error) => BindingError::from(error),
         _ => pages_error("other", &problem, json!({})),
     })?;

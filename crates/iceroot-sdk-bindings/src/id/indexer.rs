@@ -33,12 +33,11 @@
 //!
 //! The routes the indexer shares with the relay are prepared with the arguments of
 //! [`super::api`]: `networkStatus`, `networkOptions`, `networkFees`, `block`, `blockTransaction`,
-//! `accountBalance` and `accountAllBalances`. The configuration is read with
+//! `accountBalance`, `accountAllBalances`, `assetList` and `asset`. The configuration is read with
 //! [`IndexerSession::configuration`] and [`IndexerSession::accept_configuration`], which hold it to
 //! the ceremony the indexer was accepted with. The pool and live-state operations (`mempool`,
 //! `mempoolTransaction`, `accountDetails`, `submit`, `validatorList`, `validator`,
-//! `validatorVoters`, `roundValidators`, `name`), the asset reads (`assetList`, `asset`, which
-//! `indexer.md` section 1 lists among the routes the relay serves) and the finality routes (`finalityStatus`,
+//! `validatorVoters`, `roundValidators`, `name`) and the finality routes (`finalityStatus`,
 //! `finalityStall`, `finalityValidator`, `finalityElection`, `finalityConfiguration`) are the
 //! relay's: the indexer answers them `not_supported`, so a session refuses them at the call.
 //!
@@ -65,7 +64,7 @@ use crate::error::{BindingError, Result};
 use crate::json;
 
 /// The operations the indexer shares with the relay, prepared by the node Session's code.
-const SHARED: [&str; 7] = [
+const SHARED: [&str; 9] = [
     "networkStatus",
     "networkOptions",
     "networkFees",
@@ -73,11 +72,13 @@ const SHARED: [&str; 7] = [
     "blockTransaction",
     "accountBalance",
     "accountAllBalances",
+    "assetList",
+    "asset",
 ];
 
 /// The operations of the relay's pool and live state and of its finality routes, which the indexer
 /// does not serve.
-const RELAY_ONLY: [&str; 19] = [
+const RELAY_ONLY: [&str; 17] = [
     "mempool",
     "mempoolTransaction",
     "accountDetails",
@@ -87,8 +88,6 @@ const RELAY_ONLY: [&str; 19] = [
     "validatorVoters",
     "roundValidators",
     "name",
-    "assetList",
-    "asset",
     "finalityStatus",
     "finalityStall",
     "finalityValidator",

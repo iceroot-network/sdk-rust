@@ -639,6 +639,9 @@ fn the_pool_and_live_state_operations_are_refused_at_the_call_because_the_relay_
         "validatorVoters",
         "roundValidators",
         "name",
+        // The signed indexer routes both asset reads to the relay (not_supported, served_by relay).
+        "assetList",
+        "asset",
     ] {
         let error = fails(session.prepare(operation, "{}"));
         assert_eq!(code(&error), "InvalidArgument", "{operation}");

@@ -2,7 +2,7 @@
 //!
 //! Header version 1 is 249 bytes long (`docs/spec/blocks.md`). Hashes and addresses are plain
 //! 32-byte arrays and amounts are `u128` base units here; the address and amount types of the
-//! primitives crate replace them when the groups of ID-1 are merged.
+//! primitives crate provide the canonical types.
 
 use heartwood_primitives::domain::{DomainTag, tagged_hash};
 use heartwood_primitives::mldsa::SIGNATURE_LEN;

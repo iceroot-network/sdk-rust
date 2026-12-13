@@ -43,7 +43,7 @@ pub const EVIDENCE_PAIR: (u32, u16) = (0, 1);
 /// `VALIDATOR_REGISTER`.
 pub const GENESIS_PAIRS: [(u32, u16); 4] = [(0, 0), (2, 5), (4, 0), (1, 2)];
 
-/// An address: the 32 bytes of a hash of a public key. The type of ID-1's address module replaces
+/// An address: the 32 bytes of a hash of a public key. The primitives address module provides
 /// this alias when it lands.
 pub type Address = [u8; 32];
 

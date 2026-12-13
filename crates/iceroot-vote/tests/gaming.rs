@@ -659,30 +659,26 @@ fn seated_once_relay(sybils: usize) -> VoteSnapshot {
     use iceroot_vote::{RelaySnapshot, RelayValidator};
 
     let height = 90 * 86_400 / 8;
-    let relay = |i: usize, rank: u32, seated: bool, produced: u64, missed: u64, first: u64| {
-        RelayValidator {
-            name: name(i),
-            address: format!("addr-{}", name(i)),
-            rank: Some(rank),
-            resignation: None,
-            seated,
-            vote_weight: if seated { 1_000_000 } else { 0 },
-            voters: 3,
-            produced_blocks: produced,
-            missed_blocks: Some(missed),
-            registered_height: Some(1),
-            first_forged_height: Some(first),
-        }
+    let relay = |i: usize, rank: u32, produced: u64, missed: u64, first: u64| RelayValidator {
+        name: name(i),
+        address: format!("addr-{}", name(i)),
+        rank: Some(rank),
+        resignation: None,
+        vote_weight: if rank <= 53 { 1_000_000 } else { 0 },
+        voters: 3,
+        produced_blocks: produced,
+        missed_blocks: Some(missed),
+        registered_height: Some(1),
+        first_forged_height: Some(first),
     };
     let mut validators: Vec<RelayValidator> = (0..53)
-        .map(|i| relay(i, u32::try_from(i + 1).unwrap(), true, 18_236, 92, 1))
+        .map(|i| relay(i, u32::try_from(i + 1).unwrap(), 18_236, 92, 1))
         .collect();
     validators.extend((0..sybils).map(|k| {
         let i = 53 + k;
         relay(
             i,
             u32::try_from(i + 1).unwrap(),
-            false,
             24,
             0,
             height - 10 * 86_400 / 8,

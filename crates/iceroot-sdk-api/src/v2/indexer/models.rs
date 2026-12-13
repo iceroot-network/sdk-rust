@@ -894,8 +894,7 @@ pub struct SnapshotValidator {
     /// The rank at the latest snapshot; absent when not ranked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u32>,
-    /// Membership in the effective roster, independent of the optional vote rank.
-    /// For older indexers reporting the cutoff, cross-check the current relay roster.
+    /// Whether it holds a seat.
     pub seated: bool,
     /// Seconds seated inside the 30-day window.
     pub seated_seconds: u64,

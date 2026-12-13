@@ -444,27 +444,6 @@ impl Profile {
         })
     }
 
-    /// A local transfer rehearsal with mainnet-format addresses and an independently
-    /// pinned synthetic chain. Use disposable keys. This keeps the test coin type, has
-    /// no endpoints and cannot open a network session.
-    pub fn id_offline(chain_id: &str, genesis_hash: &str, hrp: Hrp) -> Result<Profile, Error> {
-        if hrp != Hrp::Ice {
-            return Err(Error::InvalidProfile {
-                reason: "an offline transfer rehearsal requires the ice prefix",
-            });
-        }
-        let mut profile = Self::id_devnet(IdDevnetOptions {
-            chain_id: Some(chain_id.to_owned()),
-            genesis_hash: Some(genesis_hash.to_owned()),
-            ..IdDevnetOptions::default()
-        })?;
-        profile.id = "id-offline".to_owned();
-        profile.chain.hrp = Some(hrp);
-        profile.capabilities =
-            Capabilities::of(&[Capability::Transfer, Capability::TransactionIdBeforeSigning]);
-        Ok(profile)
-    }
-
     /// The same profile under another id, for custom development profiles. The id is carried in
     /// serialized drafts, so both sides must use the same one.
     pub fn with_id(mut self, id: &str) -> Profile {

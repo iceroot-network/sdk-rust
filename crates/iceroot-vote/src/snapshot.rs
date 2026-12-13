@@ -339,8 +339,8 @@ impl SnapshotError {
     /// The structured details of the error, as a JSON object: `reason` ([`SnapshotError::as_str`])
     /// and the problem's values, `days`, `name`, `address`, `count` and `maximum` for too many
     /// records, or `name` and `field` for an inconsistent record, where `field` is the record's field as the TypeScript SDK names it
-    /// (`production`, `seatedDaysInWindow`, `registeredHeight`, `selfFundedWeightBp` or
-    /// `status`). The keys of each reason are part of the API.
+    /// (`production`, `seatedDaysInWindow`, `registeredHeight` or `selfFundedWeightBp`).
+    /// The keys of each reason are part of the API.
     pub fn details(&self) -> Value {
         let reason = self.as_str();
         match self {
@@ -372,8 +372,8 @@ impl VoteSnapshot {
     /// Check that the snapshot can be used: a 30-day window, seats and a block time, at most
     /// [`MAX_RECORDS`] records, unique valid names and unique addresses, and consistent records
     /// (forged at most assigned, and assigned at most 2^53 - 1; seated days within the window,
-    /// registration not after the snapshot, shares at most 10,000 basis points, resigned
-    /// validators without a seat).
+    /// registration not after the snapshot, shares at most 10,000 basis points). A resignation
+    /// can precede the change that removes a validator from the roster.
     pub fn validate(&self) -> Result<(), SnapshotError> {
         if self.records.len() > MAX_RECORDS {
             return Err(SnapshotError::TooManyRecords {
@@ -426,9 +426,6 @@ impl VoteSnapshot {
             }
             if record.self_funded_weight_bp.is_some_and(|bp| bp > 10_000) {
                 return Err(inconsistent("self-funded share"));
-            }
-            if record.status.is_resigned() && record.seated {
-                return Err(inconsistent("status"));
             }
             names.push(&record.name);
             addresses.push(&record.address);
@@ -487,7 +484,7 @@ impl VoteSnapshot {
     /// Build a snapshot from a node's relay data, marked [`SnapshotSource::RelayApproximate`].
     ///
     /// Production is the lifetime produced blocks against produced plus missed; the status follows
-    /// the resignation and the rank against the seats. Seated days are known only for a validator
+    /// the resignation and current roster. Seated days are approximated only for a validator
     /// seated now, as the days since its first forged block, at most the window, and zero for a
     /// validator that never forged. A validator not seated now that forged at some time has
     /// unknown seated days, since relay data keeps no seat history: one seat held for a single
@@ -520,12 +517,7 @@ impl VoteSnapshot {
             let status = match validator.resignation {
                 Some(Resignation::Temporary) => ValidatorStatus::ResignedTemporary,
                 Some(Resignation::Permanent) => ValidatorStatus::ResignedPermanent,
-                None if validator
-                    .rank
-                    .is_some_and(|rank| rank >= 1 && rank <= seats) =>
-                {
-                    ValidatorStatus::Active
-                }
+                None if validator.seated => ValidatorStatus::Active,
                 None => ValidatorStatus::Standby,
             };
             let production = validator.missed_blocks.and_then(|missed| {
@@ -552,7 +544,7 @@ impl VoteSnapshot {
                 name: validator.name,
                 address: validator.address,
                 rank: validator.rank,
-                seated: status == ValidatorStatus::Active,
+                seated: validator.seated,
                 status,
                 registered_height: validator.registered_height,
                 seated_days_in_window,
@@ -632,7 +624,8 @@ impl VoteSnapshot {
     /// Build a snapshot from an indexer's data, marked [`SnapshotSource::Indexer`]: the window's
     /// production, declarations, measured payouts and self-funded shares, which a relay does not
     /// have. A validator that is not resigned is [`ValidatorStatus::Active`] when it holds a seat
-    /// and [`ValidatorStatus::Standby`] when it does not; a resigned one holds no seat here.
+    /// and [`ValidatorStatus::Standby`] when it does not. A resigned validator can remain seated
+    /// until replaced, but is already ineligible for selection.
     ///
     /// The indexer's units become the library's: seated days are the whole days of the seated
     /// seconds (the part of a day not completed does not count); a measured payout is the
@@ -681,9 +674,7 @@ impl VoteSnapshot {
                 name: validator.name.clone(),
                 address: validator.address.clone(),
                 rank: validator.rank,
-                // A resigned validator holds no seat in the library's terms, whatever the
-                // indexer's snapshot says of the round it resigned in.
-                seated: validator.seated && !status.is_resigned(),
+                seated: validator.seated,
                 status,
                 registered_height: Some(validator.registration_height),
                 seated_days_in_window: Some(seated_days),
@@ -743,8 +734,12 @@ pub struct RelayValidator {
     pub name: String,
     /// The validator's account address.
     pub address: String,
-    /// The rank, or `None` when the node reports none.
+    /// The vote rank, or `None` when the node reports none.
     pub rank: Option<u32>,
+    /// Whether this account belongs to the current round roster at the snapshot block.
+    /// Check the complete roster by address before constructing the snapshot. A missing
+    /// roster leaves membership unknown, so do not build a recommendation from the list alone.
+    pub seated: bool,
     /// The resignation, if any.
     pub resignation: Option<Resignation>,
     /// Vote weight in base units.

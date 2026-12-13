@@ -1299,7 +1299,7 @@ fn validator_snapshot_is_read_for_a_vote_hand_written_from_the_spec() {
         |d: &mut Value| d["validators"][0]["payouts"]["per_weight_ppb"] = json!(169_701),
         |d: &mut Value| d["validators"][0]["production"]["forged"] = json!(6004),
         |d: &mut Value| d["validators"][0]["declarations"]["complete"] = json!(false),
-        |d: &mut Value| d["validators"][0]["rank"] = json!(2),
+        |d: &mut Value| d["validators"][0]["rank"] = json!(0),
         |d: &mut Value| d["window_days"] = json!(90),
         |d: &mut Value| d["source"] = json!("relay"),
         |d: &mut Value| d["validators"][0]["self_funded_bp"] = json!(10_001),

@@ -820,7 +820,7 @@ pub mod testing {
 
     /// A snapshot of relay data in the vote library's relay form, for the library's own devnet-shaped fixture. JSON `{ height, seats,
     /// blockTimeSeconds, validators }`, each
-    /// validator `{ name, address, rank, resignation, voteWeight, voters, producedBlocks,
+    /// validator `{ name, address, rank, seated, resignation, voteWeight, voters, producedBlocks,
     /// missedBlocks, registeredHeight, firstForgedHeight }`), marked `relay-approximate`.
     pub fn vote_snapshot_from_relay(relay: &str) -> Result<String> {
         Ok(snapshot_json(&VoteSnapshot::from_relay(relay_from_json(
@@ -844,6 +844,7 @@ pub mod testing {
                 name: text(validator, "name")?.to_owned(),
                 address: text(validator, "address")?.to_owned(),
                 rank: opt_int(validator, "rank")?,
+                seated: flag(validator, "seated")?,
                 resignation,
                 vote_weight: dec(validator, "voteWeight")?,
                 voters: int(validator, "voters")?,

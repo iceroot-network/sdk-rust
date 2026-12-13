@@ -1262,3 +1262,48 @@ fn the_preview_of_a_draft_is_what_the_signed_bytes_decode_to() {
         "InvalidArgument"
     );
 }
+
+#[test]
+fn offline_transfer_round_trips_without_a_network_session() {
+    use iceroot_sdk_bindings::id::{api::Session, indexer::IndexerSession};
+    use iceroot_sdk_id::relay;
+    let hash = "ab".repeat(32);
+    let file = json!({"name":"offline-payout","chainId":70101,"hrp":"ice",
+        "genesisHash":hash,"epoch":"2026-01-01T00:00:00Z","slip44":1,
+        "token":{"symbol":"ROOT","decimals":18}})
+    .to_string();
+    let p = Profile::id_offline("70101", &hash, Hrp::Ice).unwrap();
+    assert!(p.endpoints().relays.is_empty() && p.endpoints().indexer.is_none());
+    let chain = IdChainHandle::load(&p, &file).unwrap();
+    assert!(Session::new(&p, "offline-payout").is_err());
+    assert!(IndexerSession::new(&p, "offline-payout").is_err());
+    assert!(relay::pin_of_chain(chain.chain()).is_err());
+    assert!(profile::from_json(&chain.profile_json()).is_err());
+    assert!(profile::from_json(&profile::to_json(&p.clone().with_id("custom"))).is_err());
+    assert!(IdChainHandle::load(&the_profile(), &file).is_err());
+    assert!(Profile::id_offline("70101", &hash, Hrp::Tice).is_err());
+    let pool = key("offline pool");
+    let sender = pool.address(Hrp::Ice).unwrap();
+    let outputs = json!([{"address":key("recipient").address(Hrp::Ice).unwrap(), "amount":"118"}]);
+    let draft = Builder::new(
+        &chain,
+        &FeeScheduleHandle::first_milestone(),
+        &sender,
+        "1",
+        r#"{"memo":"payout rehearsal"}"#,
+    )
+    .unwrap()
+    .transfer(&outputs.to_string())
+    .unwrap();
+    let signed = draft.sign(&[(0, &pool)]).unwrap();
+    let decoded = Signed::decode(&signed.bytes()).unwrap();
+    decoded.verify_signers(&chain, &[(0, &pool)]).unwrap();
+    let other = Profile::id_offline("70101", GENESIS, Hrp::Ice).unwrap();
+    let wrong = IdChainHandle::load(&other, &file.replace(&hash, GENESIS)).unwrap();
+    assert!(decoded.verify_signers(&wrong, &[(0, &pool)]).is_err());
+    let view: Value = serde_json::from_str(&decoded.summary("ice").unwrap()).unwrap();
+    assert_eq!(view["id"], draft.id());
+    assert_eq!(view["sender"], sender);
+    assert_eq!(view["memo"], "payout rehearsal");
+    assert_eq!(view["operation"]["outputs"], outputs);
+}

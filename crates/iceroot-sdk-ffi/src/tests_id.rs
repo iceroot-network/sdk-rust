@@ -703,3 +703,45 @@ fn the_asset_capabilities_follow_the_milestone_of_the_relay() {
     );
     assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
 }
+
+#[test]
+fn offline_load_requires_every_pin_and_has_no_endpoint() {
+    let mut session = Session::default();
+    let mut file = network("offline-payout");
+    file["chainId"] = json!(70101);
+    file["hrp"] = json!("ice");
+    file["genesisHash"] = json!("ab".repeat(32));
+    let request = json!({"op":"idChainLoadOffline", "chainId":"70101",
+        "genesisHash": file["genesisHash"], "hrp":"ice", "network":file});
+    let answer = call(&mut session, request.clone());
+    assert_eq!(answer["result"]["summary"]["hrp"], "ice", "{answer}");
+    for key in ["chainId", "genesisHash", "hrp", "network"] {
+        let mut bad = request.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(call(&mut session, bad)["error"].is_object());
+    }
+    for (key, value) in [
+        ("chainId", json!("70102")),
+        ("genesisHash", json!(GENESIS)),
+        ("hrp", json!("tice")),
+        ("relays", json!(["https://relay.example"])),
+        ("indexer", json!("https://indexer.example")),
+        ("profile", profile()),
+    ] {
+        let mut bad = request.clone();
+        bad[key] = value;
+        assert!(call(&mut session, bad)["error"].is_object());
+    }
+    for (key, value) in [
+        ("hrp", json!("tice")),
+        ("genesisHash", Value::Null),
+        ("indexer", json!("https://indexer.example")),
+    ] {
+        let mut bad = request.clone();
+        bad["network"][key] = value;
+        assert!(call(&mut session, bad)["error"].is_object());
+    }
+    let ordinary = json!({"op":"idChainLoad", "profile":profile(), "network":file});
+    assert!(call(&mut session, ordinary)["error"].is_object());
+    chain(&mut session, "devnet");
+}

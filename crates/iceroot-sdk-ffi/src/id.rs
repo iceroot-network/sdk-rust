@@ -111,8 +111,24 @@ impl IdState {
     /// Runs the operation `op` of the request `v`.
     pub(crate) fn call(&mut self, op: &str, v: &Value) -> Result<Value> {
         match op {
-            "idChainLoad" => {
-                let chain = IdChainHandle::load(&profile(v)?, &raw(v, "network")?)?;
+            "idChainLoad" | "idChainLoadOffline" => {
+                let p = if op == "idChainLoadOffline" {
+                    iceroot_sdk_bindings::id::only(
+                        v.as_object().ok_or_else(|| {
+                            BindingError::argument("expected an offline chain request")
+                        })?,
+                        &["op", "chainId", "genesisHash", "hrp", "network"],
+                        "offline chain",
+                    )?;
+                    iceroot_sdk::Profile::id_offline(
+                        text(v, "chainId")?,
+                        text(v, "genesisHash")?,
+                        parse_hrp(text(v, "hrp")?)?,
+                    )?
+                } else {
+                    profile(v)?
+                };
+                let chain = IdChainHandle::load(&p, &raw(v, "network")?)?;
                 let handle = self.handle()?;
                 let result = json!({"handle": handle, "summary": parsed(chain.summary())?});
                 self.chains.insert(handle, chain);

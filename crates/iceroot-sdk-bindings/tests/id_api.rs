@@ -650,3 +650,15 @@ fn the_asset_capabilities_are_read_from_the_milestone_the_relay_states() {
         "InvalidArgument"
     );
 }
+
+#[test]
+fn an_existing_relay_cannot_supply_the_offline_network_file() {
+    let mut configuration = value("network-configuration.answer.json");
+    configuration["hrp"] = json!("ice");
+    let mut relay = Session::new(&pinned(), "iceroot-devnet").unwrap();
+    relay
+        .accept_configuration(200, "", configuration.to_string().as_bytes())
+        .unwrap();
+    let offline = Profile::id_offline("27668", GENESIS, iceroot_sdk::profile::Hrp::Ice).unwrap();
+    assert!(relay.id_chain(&offline).is_err());
+}

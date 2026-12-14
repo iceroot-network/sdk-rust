@@ -17,7 +17,7 @@ use heartwood_crypto::transactions::registry::OperationKind;
 use heartwood_crypto::utils::fee_floor::addon_key;
 use heartwood_primitives::address::Hrp as WireHrp;
 use iceroot_sdk_api::v2::{AccountDetails, ChainPin, Configuration, Fees, Transaction};
-use iceroot_sdk_core::profile::Profile;
+use iceroot_sdk_core::profile::{Capability, Profile};
 use serde_json::{Map, Value, json};
 
 use crate::chain::IdChain;
@@ -29,6 +29,7 @@ const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1
 /// The pin of a profile: its chain id and genesis hash, whichever it has. A profile with neither
 /// pins by the first relay it checks.
 pub fn pin_of_profile(profile: &Profile) -> Result<ChainPin, Error> {
+    profile.require(Capability::Connect)?;
     pin(
         profile.chain().pinned_chain_id()?,
         profile.chain().pinned_genesis_hash()?,
@@ -37,6 +38,7 @@ pub fn pin_of_profile(profile: &Profile) -> Result<ChainPin, Error> {
 
 /// The pin of a loaded chain: its chain id and, if it has a genesis, its genesis hash.
 pub fn pin_of_chain(chain: &IdChain) -> Result<ChainPin, Error> {
+    chain.profile().require(Capability::Connect)?;
     pin(Some(chain.chain_id()), chain.genesis_hash())
 }
 
@@ -54,6 +56,7 @@ fn pin(chain_id: Option<u64>, genesis_hash: Option<[u8; 32]>) -> Result<ChainPin
 /// not compared: it is made from the ceremony's nonce, which a network description does not
 /// carry.
 pub fn check_configuration(chain: &IdChain, configuration: &Configuration) -> Result<(), Error> {
+    chain.profile().require(Capability::Connect)?;
     chain.check_identity(
         configuration.chain_id,
         configuration.genesis_hash.as_bytes(),

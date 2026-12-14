@@ -8,7 +8,9 @@ Provides recovery phrases, ML-DSA-65 account and validator keys, ROOT amounts (1
 
 **Guides:** [SDK overview](https://docs.iceroot.com/developers/sdk/) · [Cryptography](https://docs.iceroot.com/core/cryptography/) · [Network status](https://docs.iceroot.com/network/status/) · [Maintaining](docs/maintaining.md)
 
-> **Status:** Early development; the API may change before 1.0, nothing is published to crates.io, and there are no release tags yet. Public devnet is served over HTTPS at `https://api-devnet.iceroot.com/api` (indexer: `https://api-devnet.iceroot.com/indexer/api`). Public testnet (`chain_id: 17668`, `tice`, `genesis_hash: 355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454`) is live at height 1 at `https://api-testnet.iceroot.com/api` (indexer: `https://api-testnet.iceroot.com/indexer/api`) ahead of block production on Friday, 11 December 2026 at 18:00 UTC and connectable via custom profile parameters (`Profile::id_devnet` with pinned chain ID and genesis hash); mainnet remains inactive until launch. Solar ownership proofs live strictly in the separate [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) crate; all other crates carry no classical devnet formats.
+> **Status:** Early development. The API may change before 1.0, nothing is published to crates.io, and there are no release tags yet. Public devnet is served over HTTPS at `https://api-devnet.iceroot.com/api` (indexer: `https://api-devnet.iceroot.com/indexer/api`).
+>
+> The public testnet is live. See the [current block height](https://scan.iceroot.com/?net=testnet) and the latest [Heartwood Core release, v0.2.0-testnet.1](https://github.com/iceroot-network/heartwood-core/releases/tag/v0.2.0-testnet.1). Connect to testnet (`chain_id: 17668`, `tice`, `genesis_hash: 355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454`) with `Profile::id_devnet`. Pin the chain ID and genesis hash and use `https://api-testnet.iceroot.com/api` for the relay and `https://api-testnet.iceroot.com/indexer/api` for the indexer. Mainnet remains inactive until launch. Solar ownership proofs live strictly in the separate [`iceroot-sdk-legacy`](crates/iceroot-sdk-legacy/README.md) crate. All other crates carry no classical devnet formats.
 
 ---
 
@@ -19,9 +21,10 @@ Depend on the public `prod` branch until the first tagged release is published:
 ```toml
 [dependencies]
 iceroot-sdk = { git = "https://github.com/iceroot-network/sdk-rust", branch = "prod" }
+iceroot-sdk-id = { git = "https://github.com/iceroot-network/sdk-rust", branch = "prod" }
 ```
 
-To pin an exact revision, replace `branch = "prod"` with `rev = "<commit>"` (`Cargo.lock` records the resolved commit; no `v0.1.0` tag exists yet). Heartwood Core's Apache-2.0 crypto and primitives crates are vendored under `vendor/` (source commit in `vendor/heartwood/SOURCE`), so building requires no separate `heartwood-core` fetch. The Rust toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
+To pin an exact revision, replace `branch = "prod"` with the same `rev = "<commit>"` for both dependencies (`Cargo.lock` records the resolved commit; no `v0.1.0` tag exists yet). Heartwood Core's Apache-2.0 crypto and primitives crates are vendored under `vendor/` (source commit in `vendor/heartwood/SOURCE`), so building requires no separate `heartwood-core` fetch. The Rust toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
 
 **Cargo features:**
 
@@ -46,7 +49,7 @@ use iceroot_sdk::{
 };
 use iceroot_sdk_id::IdAccount;
 
-fn example() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::id_devnet(IdDevnetOptions {
         relays: vec!["https://api-devnet.iceroot.com/api".to_owned()],
         indexer: Some("https://api-devnet.iceroot.com/indexer/api".to_owned()),

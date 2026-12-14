@@ -53,6 +53,12 @@ fn read(object: &Map<String, Value>) -> Result<Profile> {
         .collect::<Result<Vec<_>>>()?;
     let indexer = json::optional_string(api, "indexer")?.map(str::to_owned);
     let chain = json::object(json::member(object, "chain")?, "chain")?;
+    // Never reinterpret a serialized offline chain as a connectable devnet.
+    if id == "id-offline" || json::optional_string(chain, "hrp")?.is_some_and(|hrp| hrp != "tice") {
+        return Err(BindingError::profile(
+            "a network profile requires the tice prefix",
+        ));
+    }
     let backend = json::string(object, "backend")?;
     let key_scheme = json::string(object, "keyScheme")?;
     let profile = match (backend, key_scheme) {

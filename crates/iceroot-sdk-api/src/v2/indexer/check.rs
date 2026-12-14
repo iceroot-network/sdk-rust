@@ -1088,7 +1088,6 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
                 && address_ok(context, &validator.address)
                 && validator.registration_height >= 1
                 && validator.rank != Some(0)
-                && (!validator.seated || validator.rank.is_some_and(|rank| rank <= answer.seats))
                 && validator.seated_seconds <= window_seconds
                 && (validator.vote_weight == 0 || validator.voters > 0)
                 && validator.production.forged <= validator.production.assigned

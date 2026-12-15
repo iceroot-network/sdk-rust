@@ -211,7 +211,7 @@ fn blocks_are_read_by_height_hash_or_tip() {
     };
     assert_eq!(
         (details.type_name.as_str(), details.size),
-        ("GENESIS_ISSUE", 197)
+        ("GENESIS_ISSUE", Some(197))
     );
     // A block that is not the one asked for is not believed.
     let both = PartialBlockIdentifier {
@@ -284,7 +284,7 @@ fn transactions_of_a_block_and_of_the_pool() {
         (details.nonce, details.fee, details.position),
         (1, 40_562_500_000_000_000, None)
     );
-    assert_eq!(details.witness[0].signature_length, 3309);
+    assert_eq!(details.witness.unwrap()[0].signature_length, 3309);
     assert_eq!(details.memo, "invoice 1042");
 }
 
@@ -819,4 +819,45 @@ fn hand_written_from_the_spec_answers_are_read_without_loss() {
         full.milestone["dynamicFees.witnessAllowance"],
         json!({ "ml-dsa-65": 3000 })
     );
+}
+
+#[test]
+fn sealed_history_keeps_the_account_view_and_the_block_credit() {
+    let api = api();
+    for name in [
+        "sealed-v1/options.unconfigured.relay.json",
+        "sealed-v1/options.history.relay.json",
+    ] {
+        loses_nothing(name, &api.options().decode(&answer(name)).unwrap());
+    }
+    let at = PartialBlockIdentifier {
+        index: Some(2),
+        hash: None,
+    };
+    let read = |file| {
+        let result = api.block(at, true).decode(&answer(file)).unwrap();
+        loses_nothing(file, &result);
+        result.block
+    };
+    let sealed = read("sealed-v1/block.sealed.json");
+    let full = read("sealed-v1/block.full-negotiated.json");
+    assert_eq!(sealed.transactions[1..], full.transactions[1..]);
+    let transaction = sealed.transactions[0].transaction_identifier.hash;
+    let call = api.block_transaction(sealed.block_identifier, transaction, true);
+    for (name, block) in [
+        ("sealed-v1/block-transaction.sealed.json", &sealed),
+        ("sealed-v1/block-transaction.full-negotiated.json", &full),
+    ] {
+        let result = call.decode(&answer(name)).unwrap();
+        loses_nothing(name, &result);
+        assert_eq!(result.transaction, block.transactions[0]);
+    }
+    let mut expected = full.transactions[0].clone();
+    let TransactionMetadata::Transaction(details) = &mut expected.metadata else {
+        panic!()
+    };
+    assert!(details.witness.take().is_some() && details.raw.take().is_some());
+    assert!(details.carried_key.is_some() && details.size.is_some());
+    details.witness_status = Some(iceroot_sdk_api::v2::WitnessStatus::Sealed);
+    assert_eq!(expected, sealed.transactions[0]);
 }

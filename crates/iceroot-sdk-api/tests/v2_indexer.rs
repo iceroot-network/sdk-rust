@@ -1996,3 +1996,96 @@ fn a_donation_recipients_history_and_a_search_by_block_id_are_read() {
         TransactionMetadata::Block(_)
     ));
 }
+
+#[test]
+fn cleanup_lag_is_distinct_from_an_unavailable_index() {
+    for (file, lag) in [
+        ("sealed-v1/indexer-status.lag.json", 1),
+        ("sealed-v1/indexer-status.sealing.json", 0),
+    ] {
+        let status = status_of_unpinned(file);
+        loses_nothing(file, &status);
+        let progress = status.sealing.unwrap();
+        assert_eq!(progress.lag, lag);
+        assert_eq!(progress.primary_cursor - progress.index_cursor, lag);
+        status.reaches(2).unwrap();
+    }
+    let error = unchecked()
+        .status()
+        .decode(&Response::new(
+            503,
+            bytes("sealed-v1/error-indexer-unavailable.json"),
+        ))
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Node(node) if node.code == ErrorCode::Unavailable && node.retriable)
+    );
+}
+
+#[test]
+fn mixed_history_keeps_full_authority_rows_and_omits_ambiguous_sizes() {
+    let index = indexer();
+    for name in [
+        "sealed-v1/options.unconfigured.indexer.json",
+        "sealed-v1/options.history.indexer.json",
+    ] {
+        loses_nothing(name, &index.api().options().decode(&answer(name)).unwrap());
+    }
+    let search = TransactionSearch {
+        min_block: Some(2),
+        ..Default::default()
+    };
+    let page = index.search_transactions(&search, Paging::first()).unwrap();
+    let block = index.api().block(
+        PartialBlockIdentifier {
+            index: Some(2),
+            hash: None,
+        },
+        true,
+    );
+    let mut results = Vec::new();
+    for (page_name, block_name) in [
+        (
+            "sealed-v1/search.full-negotiated.json",
+            "sealed-v1/block.mixed-full.json",
+        ),
+        ("sealed-v1/search.mixed.json", "sealed-v1/block.mixed.json"),
+    ] {
+        let found = page.decode(&answer(page_name)).unwrap();
+        loses_nothing(page_name, &found);
+        let read = block.decode(&answer(block_name)).unwrap();
+        loses_nothing(block_name, &read);
+        let mut rows = read.block.transactions;
+        for row in &mut rows {
+            let TransactionMetadata::Transaction(details) = &mut row.metadata else {
+                panic!()
+            };
+            assert_eq!(details.raw.take().is_none(), details.is_sealed());
+        }
+        assert_eq!(rows.len(), 4);
+        assert!(
+            found
+                .transactions
+                .iter()
+                .map(|hit| &hit.transaction)
+                .eq(rows.iter().rev())
+        );
+        results.push(rows);
+    }
+    let mut expected = results.remove(0);
+    for (position, row) in expected.iter_mut().enumerate() {
+        let TransactionMetadata::Transaction(details) = &mut row.metadata else {
+            panic!()
+        };
+        if position == 2 {
+            assert_eq!(details.type_name, "SECOND_KEY_REGISTER");
+            continue;
+        }
+        details.witness_status = Some(iceroot_sdk_api::v2::WitnessStatus::Sealed);
+        details.witness = None;
+        if position != 0 {
+            details.size = None;
+        }
+    }
+    assert_eq!(expected, results[0]);
+}

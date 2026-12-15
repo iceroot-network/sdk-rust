@@ -37,11 +37,9 @@ precedence = "override"
 SPDX-FileCopyrightText = "the authors of each crate, as the files in each folder say"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
-# 3. Brand assets: all rights reserved. There are none in this repository today. Logos, wordmarks,
-# app icons, banners and social images go in one of these folders. The code around them keeps its
-# licence.
+# 3. Brand assets: all rights reserved. The code around them keeps its licence.
 [[annotations]]
-path = ["brand/**", "assets/brand/**"]
+path = ["banner.png", "brand/**", "assets/brand/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
 SPDX-License-Identifier = "LicenseRef-MonoLabs-AllRightsReserved"

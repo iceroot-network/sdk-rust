@@ -21,8 +21,7 @@ texts are in [LICENSES/](LICENSES/). In short:
   icons, banners, social images, avatars and roots artwork. See
   `LICENSES/LicenseRef-MonoLabs-AllRightsReserved.txt` and
   [TRADEMARK.md](TRADEMARK.md). The code around these files keeps its own
-  licence. This repository holds no such files today. Any that are added are
-  all rights reserved.
+  licence. The README banner (`banner.png`) is a brand asset.
 - **Third-party material:** it keeps its own licence and copyright notice (the
   crates under `vendor/` other than `vendor/heartwood/` and
   `vendor/heartwood-classical/` are `Apache-2.0 OR MIT`). See [NOTICE](NOTICE) and

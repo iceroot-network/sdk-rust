@@ -238,6 +238,17 @@ impl Indexer {
         search: &TransactionSearch,
         paging: Paging,
     ) -> Result<Call<TransactionSearchAnswer>, Error> {
+        self.search_transactions_with_history(search, paging, self.api.history_version())
+    }
+
+    /// As [search_transactions](Self::search_transactions), requesting a specific version
+    /// only if the indexer advertised it. Pass `None` to omit the version.
+    pub fn search_transactions_with_history(
+        &self,
+        search: &TransactionSearch,
+        paging: Paging,
+        history_version: Option<u32>,
+    ) -> Result<Call<TransactionSearchAnswer>, Error> {
         if search.operation_type.as_ref().is_some_and(|kind| {
             kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
         }) {
@@ -281,6 +292,7 @@ impl Indexer {
         put(&mut body, "sender", sender.as_ref());
         put(&mut body, "recipient", recipient);
         put(&mut body, "memo", search.memo.as_ref());
+        self.api.history_field(&mut body, history_version);
         let mut context = self.context(Asked {
             or: search.operator == Some(Operator::Or),
             min_block: search.min_block,

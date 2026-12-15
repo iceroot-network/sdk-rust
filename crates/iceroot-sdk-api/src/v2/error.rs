@@ -113,6 +113,25 @@ pub struct NodeError {
     pub served_by: Option<String>,
 }
 
+impl NodeError {
+    fn invalid_request(&self, refusal: &str) -> bool {
+        self.status == 400
+            && self.code == ErrorCode::InvalidRequest
+            && self.refusal.as_deref() == Some(refusal)
+    }
+
+    /// The server requires negotiation for this block or search page.
+    pub fn is_history_version_required(&self) -> bool {
+        self.invalid_request("history_version_required")
+            && self.field.as_deref() == Some(super::history::FIELD)
+    }
+
+    /// The server does not accept a field. [field](Self::field) names it.
+    pub fn is_unknown_field(&self) -> bool {
+        self.invalid_request("unknown_field")
+    }
+}
+
 /// What a relay said that does not fit the chain the client is held to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

@@ -1,6 +1,7 @@
 //! The requests of the relay's routes and the readers of their answers.
 
 use std::fmt;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -11,8 +12,8 @@ use super::records::Asked;
 use super::scalar::Hash32;
 use super::types::{
     AccountBalance, AccountDetails, AllBalances, BLOCKCHAIN, BlockAnswer, BlockIdentifier,
-    Configuration, Currency, FeeQuery, Fees, MempoolPage, NetworkList, Options,
-    PartialBlockIdentifier, Status, Transaction, TransactionAnswer, TransactionMetadata,
+    Configuration, Currency, FeeQuery, Fees, MempoolPage, NetworkList, PartialBlockIdentifier,
+    Status, Transaction, TransactionAnswer, TransactionMetadata,
 };
 use crate::call::check_size;
 use crate::error::{ApiError, node_text};
@@ -178,6 +179,7 @@ impl Currency {
 /// What a reader may need besides the response.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Context {
+    pub(super) history: Option<Arc<AtomicBool>>,
     pub(super) pin: ChainPin,
     pub(super) network: String,
     pub(super) hrp: String,
@@ -202,7 +204,7 @@ type Reader<T> = fn(&Response, &Context) -> Result<T, Error>;
 /// connection and no clock, and can be sent again after a rate limit.
 pub struct Call<T> {
     request: Request,
-    context: Context,
+    pub(super) context: Context,
     reader: Reader<T>,
 }
 
@@ -245,7 +247,9 @@ impl<T> Call<T> {
             }
             return Err(Error::bad(status, &detail));
         }
-        (self.reader)(response, &self.context)
+        (self.reader)(response, &self.context).inspect_err(|error| {
+            self.context.forget_unknown_version(&self.request, error);
+        })
     }
 }
 
@@ -365,6 +369,7 @@ impl Unchecked {
             genesis_hash: Some(configuration.genesis_hash),
         };
         Ok(Api {
+            history: Arc::default(),
             pin,
             network: self.network.clone(),
             hrp: configuration.hrp.clone(),
@@ -427,12 +432,22 @@ fn check_configuration(
 }
 
 /// The client of a relay whose configuration was checked against the pinned chain.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Api {
+    pub(super) history: Arc<AtomicBool>,
     pub(super) pin: ChainPin,
     pub(super) network: String,
     pub(super) hrp: String,
 }
+
+// The negotiated capability can change without changing the identity of a checked client.
+impl PartialEq for Api {
+    fn eq(&self, other: &Self) -> bool {
+        self.pin == other.pin && self.network == other.network && self.hrp == other.hrp
+    }
+}
+
+impl Eq for Api {}
 
 impl Api {
     /// The chain the relay was found to serve: both parts are known now. A first contact keeps
@@ -453,6 +468,7 @@ impl Api {
 
     pub(super) fn context(&self) -> Context {
         Context {
+            history: Some(Arc::clone(&self.history)),
             pin: self.pin,
             network: self.network.clone(),
             hrp: self.hrp.clone(),
@@ -513,18 +529,6 @@ impl Api {
         )
     }
 
-    /// `/network/options`: the formats and operations a signer reads online.
-    pub fn options(&self) -> Call<Options> {
-        let body = Value::Object(self.common());
-        Call::new("/network/options", &body, self.context(), |response, _| {
-            let options: Options = read(response)?;
-            if options.version.api_version != "2" {
-                return Err(Error::bad(response.status(), "the API version is not 2"));
-            }
-            Ok(options)
-        })
-    }
-
     /// `/network/fees`: the fee parameters for the next block, with an estimate for each of up
     /// to 20 `estimates`.
     pub fn fees(&self, estimates: &[FeeQuery]) -> Result<Call<Fees>, Error> {
@@ -575,11 +579,23 @@ impl Api {
     }
 
     /// `/block`: the block named by `block` (`PartialBlockIdentifier::default()` is the tip).
-    /// With `include_raw`, each transaction carries its bytes.
+    /// With `include_raw`, full transactions carry their bytes. Sealed rows never do.
     pub fn block(&self, block: PartialBlockIdentifier, include_raw: bool) -> Call<BlockAnswer> {
+        self.block_with_history(block, include_raw, self.history_version())
+    }
+
+    /// As [block](Self::block), requesting a specific version only if advertised.
+    /// Pass `None` to omit the version.
+    pub fn block_with_history(
+        &self,
+        block: PartialBlockIdentifier,
+        include_raw: bool,
+        history_version: Option<u32>,
+    ) -> Call<BlockAnswer> {
         let mut body = self.common();
         body.insert("block_identifier".to_owned(), json!(block));
         raw_flag(&mut body, include_raw);
+        self.history_field(&mut body, history_version);
         let context = Context {
             block,
             ..self.context()
@@ -616,6 +632,18 @@ impl Api {
         transaction: Hash32,
         include_raw: bool,
     ) -> Call<TransactionAnswer> {
+        self.block_transaction_with_history(block, transaction, include_raw, self.history_version())
+    }
+
+    /// As [block_transaction](Self::block_transaction), requesting a specific version only
+    /// if advertised. Pass `None` to omit the version.
+    pub fn block_transaction_with_history(
+        &self,
+        block: BlockIdentifier,
+        transaction: Hash32,
+        include_raw: bool,
+        history_version: Option<u32>,
+    ) -> Call<TransactionAnswer> {
         let mut body = self.common();
         body.insert("block_identifier".to_owned(), json!(block));
         body.insert(
@@ -623,6 +651,7 @@ impl Api {
             json!({ "hash": transaction }),
         );
         raw_flag(&mut body, include_raw);
+        self.history_field(&mut body, history_version);
         self.transaction_call("/block/transaction", body, transaction, false)
     }
 

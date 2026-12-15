@@ -2089,3 +2089,54 @@ fn mixed_history_keeps_full_authority_rows_and_omits_ambiguous_sizes() {
     }
     assert_eq!(expected, results[0]);
 }
+
+#[test]
+fn indexer_history_does_not_inherit_relay_options_and_retries_the_whole_page() {
+    let relay = indexer();
+    let index = indexer();
+    relay
+        .api()
+        .options()
+        .decode(&answer("sealed-v1/options.history.relay.json"))
+        .unwrap();
+    let search = TransactionSearch {
+        min_block: Some(2),
+        ..Default::default()
+    };
+    let make = || index.search_transactions(&search, Paging::first()).unwrap();
+    let call = make();
+    let legacy = r#"{"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"min_block":2,"offset":0,"limit":100}"#;
+    assert_eq!(call.request().body(), Some(legacy));
+    let err = call
+        .decode(&Response::new(
+            400,
+            bytes("sealed-v1/error-search-history-version-required.json"),
+        ))
+        .unwrap_err();
+    let refresh = call.history_retry(&err).unwrap();
+    assert_eq!(refresh.options().path(), "/network/options");
+    let retry = refresh
+        .retry(&answer("sealed-v1/options.history.indexer.json"))
+        .unwrap();
+    assert_eq!(&retry, make().request());
+    assert_eq!(
+        body_of(&make(), "/search/transactions")["history_version"],
+        1
+    );
+    assert_eq!(
+        call.decode(&answer("sealed-v1/search.mixed.json"))
+            .unwrap()
+            .transactions
+            .len(),
+        4
+    );
+    let err = make()
+        .decode(&Response::new(
+            400,
+            bytes("sealed-v1/error-search-unknown-field.json"),
+        ))
+        .unwrap_err();
+    assert!(call.history_retry(&err).is_none());
+    assert_eq!(make().request().body(), Some(legacy));
+    assert_eq!(relay.api().history_version(), Some(1));
+}

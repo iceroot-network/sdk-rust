@@ -509,3 +509,98 @@ fn a_replaced_block_is_noticed_when_the_finalized_height_reaches_it_not_before()
     );
     assert_eq!(wait.progress().block, None);
 }
+
+#[test]
+fn only_the_sealed_rows_own_finality_can_end_a_wait_as_final() {
+    let api = api();
+    api.options()
+        .decode(&ok("sealed-v1/options.history.indexer.json"))
+        .unwrap();
+    let page: TransactionSearchAnswer =
+        serde_json::from_slice(&bytes("sealed-v1/search.mixed.json")).unwrap();
+    let row = &page.transactions[2];
+    let block = row.block_identifier;
+    let tx = row.transaction.transaction_identifier.hash;
+    let mut wait = WaitFinal::new(tx);
+    wait.pool(
+        &api.mempool_transaction(tx, false)
+            .decode(&failing("transaction-not-found", 404)),
+    );
+    assert_eq!(wait.located(&Ok(page)), Next::Ask(Want::InBlock(block)));
+    let call = api.block_transaction(block, tx, true);
+    let body: Value = serde_json::from_str(call.request().body().unwrap()).unwrap();
+    assert_eq!(body["history_version"], 1);
+    assert_eq!(body["include_raw"], true);
+    let file = "sealed-v1/block-transaction.sealed-unknown-size.json";
+    let mut pending: Value = serde_json::from_slice(&bytes(file)).unwrap();
+    pending["transaction"]["metadata"]["finalized"] = json!(false);
+    assert_eq!(
+        wait.in_block(&call.decode(&Response::new(200, pending.to_string()))),
+        Next::Ask(Want::Status)
+    );
+    assert_eq!(
+        wait.finalized_block(&block),
+        Next::Ask(Want::InBlock(block))
+    );
+    assert_eq!(
+        wait.in_block(&call.decode(&ok(file))),
+        Next::Final { block }
+    );
+
+    let sealed = "sealed-v1/block-transaction.sealed.json";
+    let relay_view: TransactionAnswer = serde_json::from_slice(&bytes(sealed)).unwrap();
+    let tx = relay_view.transaction.transaction_identifier.hash;
+    let relay_block = serde_json::from_slice::<iceroot_sdk_api::v2::BlockAnswer>(&bytes(
+        "sealed-v1/block.sealed.json",
+    ))
+    .unwrap()
+    .block
+    .block_identifier;
+    let mut wait = WaitFinal::in_block_of(tx, relay_block);
+    let call = api.block_transaction(relay_block, tx, true);
+    assert_eq!(
+        wait.in_block(&call.decode(&ok(sealed))),
+        Next::Stop(Stop::NotEnforced)
+    );
+}
+
+#[test]
+fn a_malformed_sealed_row_or_a_terminal_refusal_fails_the_wait() {
+    let api = api();
+    let file = "sealed-v1/block-transaction.sealed-unknown-size.json";
+    let row: TransactionAnswer = serde_json::from_slice(&bytes(file)).unwrap();
+    let tx = row.transaction.transaction_identifier.hash;
+    let block =
+        serde_json::from_slice::<TransactionSearchAnswer>(&bytes("sealed-v1/search.mixed.json"))
+            .unwrap()
+            .block_identifier;
+    let call = api.block_transaction(block, tx, true);
+    for key in ["unsigned", "witness_digest", "witness_status"] {
+        let mut malformed: Value = serde_json::from_slice(&bytes(file)).unwrap();
+        malformed["transaction"]["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        let mut wait = WaitFinal::in_block_of(tx, block);
+        let result = call.decode(&Response::new(200, malformed.to_string()));
+        assert!(matches!(
+            wait.in_block(&result),
+            Next::Stop(Stop::Failed(Error::BadResponse { .. }))
+        ));
+    }
+    for name in [
+        "sealed-v1/error-unknown-field.json",
+        "sealed-v1/error-history-version-required.json",
+    ] {
+        let mut wait = WaitFinal::in_block_of(tx, block);
+        let result = call.decode(&Response::new(400, bytes(name)));
+        assert!(matches!(
+            wait.in_block(&result),
+            Next::Stop(Stop::Failed(Error::Node(_)))
+        ));
+        assert!(matches!(
+            wait.in_block(&call.decode(&ok(file))),
+            Next::Stop(Stop::Failed(_))
+        ));
+    }
+}

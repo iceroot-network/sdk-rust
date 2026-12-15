@@ -15,6 +15,11 @@
 //! | `InBlock(block)` | [`Api::block_transaction`](super::Api::block_transaction) with `block` | [`WaitFinal::in_block`] |
 //! | `Status` | [`Api::status`](super::Api::status) | [`WaitFinal::status`] |
 //!
+//! Decode options on the indexer and relay separately. Both history reads use the version
+//! advertised by the corresponding client. A sans-IO host can use
+//! [Call::history_retry](super::Call::history_retry) before handing the result to the machine.
+//! Pass the final result, including any refusal or decoding error, to the step that asked.
+//!
 //! A host that already knows the block starts with [`WaitFinal::in_block_of`]. A host with an
 //! event stream feeds a `block.finalized` notice to [`WaitFinal::finalized_block`] and
 //! `/finality/stall` answers to [`WaitFinal::stall`]; neither is needed.
@@ -183,7 +188,7 @@ impl WaitFinal {
         matches!(
             error,
             Error::Node(node)
-                if matches!(node.code, ErrorCode::TransactionNotFound | ErrorCode::BlockNotFound)
+                if node.status == 404 && matches!(node.code, ErrorCode::TransactionNotFound | ErrorCode::BlockNotFound)
         )
     }
 
@@ -207,7 +212,8 @@ impl WaitFinal {
 
     /// The answer to [`Want::Locate`]. A search that finds the transaction names its block; one
     /// that does not (the index may not have reached it yet, or it was dropped) sends the machine
-    /// back to the pool.
+    /// back to the pool. Even a finalized search row only locates the block. The relay's
+    /// transaction read must confirm finality.
     pub fn located(&mut self, answer: &Result<TransactionSearchAnswer, Error>) -> Next {
         if self.phase == Phase::Locate {
             match answer {
@@ -230,7 +236,8 @@ impl WaitFinal {
 
     /// The answer to [`Want::InBlock`]: the transaction as its block shows it.
     ///
-    /// `finalized: true` ends the wait. `false` waits for the finalized height to reach the
+    /// Only the row's own `finalized: true` ends the wait as final, including for a sealed
+    /// transaction whose original signed bytes are unavailable. `false` waits for the finalized height to reach the
     /// block. No member at all is a network that does not enforce finality
     /// ([`Stop::NotEnforced`]). A block or a transaction that is not found means the block is
     /// gone: the machine looks for the transaction again, from the pool.

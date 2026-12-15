@@ -984,3 +984,33 @@ fn resuming_from_the_cursor_of_the_last_output_handled_has_no_gap_and_no_duplica
     delivered.extend(ids(&more));
     assert_eq!(delivered, (1..=10).collect::<Vec<u64>>());
 }
+
+#[test]
+fn history_cleanup_preserves_the_cursor_until_the_stream_reports_a_new_epoch() {
+    let node = indexer();
+    let status: IndexerStatus =
+        serde_json::from_slice(&bytes("sealed-v1/indexer-status.sealing.json")).unwrap();
+    let range = status.events.unwrap();
+    let cursor = StreamCursor::resuming(range.newest_id, Some(EPOCH)).unwrap();
+    let mut stream = node.event_stream(cursor);
+    let (outputs, error) = feed(
+        &mut stream,
+        &hello(EPOCH, range.oldest_id, range.newest_id),
+        1,
+    );
+    assert_eq!(error, None);
+    assert_eq!(names(&outputs), ["hello"]);
+    assert_eq!(stream.cursor().last_id(), Some(range.newest_id));
+
+    let mut rebuilt = node.event_stream(stream.cursor().clone());
+    let data = format!(
+        "{}{}",
+        hello(OTHER_EPOCH, range.oldest_id, range.newest_id),
+        reset(range.oldest_id, range.newest_id)
+    );
+    let (outputs, error) = feed(&mut rebuilt, &data, 1);
+    assert_eq!(error, None);
+    assert_eq!(names(&outputs), ["hello", "reset"]);
+    assert_eq!(rebuilt.cursor().epoch(), Some(OTHER_EPOCH));
+    assert_eq!(rebuilt.cursor().last_id(), Some(range.newest_id));
+}

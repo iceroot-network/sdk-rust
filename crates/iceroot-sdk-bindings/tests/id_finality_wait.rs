@@ -508,3 +508,140 @@ fn the_handle_refuses_what_it_was_not_asked_for() {
     let mut wait = FinalityWait::new(TX).unwrap();
     assert_eq!(fails(wait.request(&unchecked)).code(), "RelayNotChecked");
 }
+
+#[test]
+fn a_wait_negotiates_the_indexer_and_relay_separately() {
+    let relay = session();
+    let index = indexer();
+    let search = value("sealed-v1/search.sealed.json");
+    let tx = search["transactions"][0]["transaction"]["transaction_identifier"]["hash"]
+        .as_str()
+        .unwrap();
+    let mut wait = FinalityWait::new(tx).unwrap();
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            404,
+            "error-transaction-not-found.answer.json"
+        ),
+        ask("locate")
+    );
+    let request = json_of(&wait.request_locate(&index).unwrap());
+    assert!(
+        json_of(request["body"].as_str().unwrap())
+            .get("history_version")
+            .is_none()
+    );
+    let feed = |wait: &mut FinalityWait, status, name| {
+        json_of(&wait.feed(status, "", fixture(name).as_bytes()).unwrap())
+    };
+    assert_eq!(
+        feed(
+            &mut wait,
+            400,
+            "sealed-v1/error-search-history-version-required.json"
+        ),
+        ask("locate")
+    );
+    assert_eq!(
+        json_of(&wait.request_locate(&index).unwrap())["target"],
+        "/network/options"
+    );
+    assert_eq!(
+        feed(&mut wait, 200, "sealed-v1/options.history.indexer.json"),
+        ask("locate")
+    );
+    let request = json_of(&wait.request_locate(&index).unwrap());
+    assert_eq!(
+        json_of(request["body"].as_str().unwrap())["history_version"],
+        1
+    );
+    let block = search["block_identifier"].clone();
+    let ask_block = in_block(block.clone());
+    assert_eq!(
+        feed(&mut wait, 200, "sealed-v1/search.sealed.json"),
+        ask_block
+    );
+    assert!(
+        body_of(&mut wait, &relay)
+            .1
+            .get("history_version")
+            .is_none()
+    );
+
+    // The individual block read in the same index snapshot covers a different transaction.
+    let row = value("sealed-v1/block-transaction.sealed-unknown-size.json");
+    let tx = row["transaction"]["transaction_identifier"]["hash"]
+        .as_str()
+        .unwrap();
+    let mut wait = FinalityWait::in_block_of(tx, &block.to_string()).unwrap();
+    assert!(
+        body_of(&mut wait, &relay)
+            .1
+            .get("history_version")
+            .is_none()
+    );
+    assert_eq!(
+        feed(
+            &mut wait,
+            400,
+            "sealed-v1/error-history-version-required.json"
+        ),
+        ask_block
+    );
+    assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+    assert_eq!(
+        feed(&mut wait, 200, "sealed-v1/options.history.relay.json"),
+        ask_block
+    );
+    let (path, body) = body_of(&mut wait, &relay);
+    assert_eq!(path, "/block/transaction");
+    assert_eq!(body["history_version"], 1);
+    assert_eq!(
+        feed(
+            &mut wait,
+            200,
+            "sealed-v1/block-transaction.sealed-unknown-size.json"
+        ),
+        json!({"next":"final", "block":block})
+    );
+}
+
+#[test]
+fn a_wait_stops_on_unsupported_options_bad_answers_or_a_second_refusal() {
+    for (options, last) in [
+        ("sealed-v1/options.unconfigured.relay.json", None),
+        ("sealed-v1/block.sealed.json", None),
+        (
+            "sealed-v1/options.history.relay.json",
+            Some("sealed-v1/error-history-version-required.json"),
+        ),
+        (
+            "sealed-v1/options.history.relay.json",
+            Some("sealed-v1/error-unknown-field.json"),
+        ),
+    ] {
+        let relay = session();
+        let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+        answer(
+            &mut wait,
+            &relay,
+            400,
+            "sealed-v1/error-history-version-required.json",
+        );
+        assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+        let mut result = answer(&mut wait, &relay, 200, options);
+        if let Some(file) = last {
+            assert_eq!(body_of(&mut wait, &relay).1["history_version"], 1);
+            result = answer(&mut wait, &relay, 400, file);
+        }
+        assert_eq!(result["reason"], "failed");
+        if result["error"]["code"] == "Node" {
+            assert_eq!(result["error"]["details"]["field"], "history_version");
+        } else {
+            assert_eq!(result["error"]["code"], "BadResponse");
+        }
+        assert!(wait.request(&relay).is_err());
+    }
+}

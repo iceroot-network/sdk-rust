@@ -25,6 +25,9 @@
 //! repeating the request does not mend). A transaction is final only when its own view, read in
 //! its block, says `finalized`; the finalized height only tells the machine when to read it again.
 //!
+//! A missing history version keeps the current step and server. The next request reads that
+//! server's options. Only an advertised version permits one more attempt at the original read.
+//!
 //! The relay has no route from a transaction's id to its block. The step `locate` asks the
 //! indexer's `searchTransactions`; a host with no indexer starts the wait with
 //! [`FinalityWait::in_block_of`] and the block it knows.
@@ -36,8 +39,8 @@
 
 use iceroot_sdk::api::v2::wait::{Next, Stop, WaitFinal, Want, locate_conditions};
 use iceroot_sdk::api::v2::{
-    BlockIdentifier, Call, Error, FinalityStall, FinalizedNotice, Paging, StallState, Status,
-    TransactionAnswer, TransactionSearchAnswer,
+    BlockIdentifier, Call, Error, FinalityStall, FinalizedNotice, Options, Paging, StallState,
+    Status, TransactionAnswer, TransactionSearchAnswer,
 };
 use serde_json::{Map, Value, json};
 
@@ -54,12 +57,35 @@ enum Pending {
     Locate(Call<TransactionSearchAnswer>),
     InBlock(Call<TransactionAnswer>),
     Status(Call<Status>),
+    Options(Call<Options>),
+}
+
+// Keep the host on the same server and the same logical step throughout negotiation.
+enum HistoryStep {
+    First,
+    Refresh(Error),
+    Retry,
+}
+
+impl HistoryStep {
+    fn needs_options<T>(&mut self, answer: &std::result::Result<T, Error>) -> bool {
+        if matches!(self, Self::First)
+            && let Err(Error::Node(node)) = answer
+            && node.is_history_version_required()
+        {
+            *self = Self::Refresh(Error::Node(node.clone()));
+            return true;
+        }
+        *self = Self::First;
+        false
+    }
 }
 
 /// The wait for one transaction to be final. See the module for how it is driven.
 pub struct FinalityWait {
     machine: WaitFinal,
     pending: Option<Pending>,
+    history: HistoryStep,
 }
 
 impl std::fmt::Debug for FinalityWait {
@@ -78,6 +104,7 @@ impl FinalityWait {
         Ok(FinalityWait {
             machine: WaitFinal::new(hash(transaction)?),
             pending: None,
+            history: HistoryStep::First,
         })
     }
 
@@ -86,6 +113,7 @@ impl FinalityWait {
         Ok(FinalityWait {
             machine: WaitFinal::in_block_of(hash(transaction)?, block_of(block)?),
             pending: None,
+            history: HistoryStep::First,
         })
     }
 
@@ -130,6 +158,9 @@ impl FinalityWait {
                 let request = request_json(call.request());
                 (Pending::Pool(call), request)
             }
+            Next::Ask(Want::InBlock(_)) if matches!(self.history, HistoryStep::Refresh(_)) => {
+                return Ok(self.request_options(api.options()));
+            }
             Next::Ask(Want::InBlock(block)) => {
                 let call = api.block_transaction(block, transaction, false);
                 let request = request_json(call.request());
@@ -163,12 +194,21 @@ impl FinalityWait {
                 ));
             }
         }
+        if matches!(self.history, HistoryStep::Refresh(_)) {
+            return Ok(self.request_options(indexer.api().options()));
+        }
         let paging = Paging::new(0, 1)?;
         let call =
             indexer.search_transactions(&locate_conditions(self.machine.transaction()), paging)?;
         let request = request_json(call.request());
         self.pending = Some(Pending::Locate(call));
         Ok(request.to_string())
+    }
+
+    fn request_options(&mut self, call: Call<Options>) -> String {
+        let request = request_json(call.request());
+        self.pending = Some(Pending::Options(call));
+        request.to_string()
     }
 
     /// Hands the machine the answer to the request that is outstanding: the HTTP status, the
@@ -190,12 +230,39 @@ impl FinalityWait {
                 let answer = call.decode(&response);
                 (self.machine.pool(&answer), waited(&answer))
             }
+            Pending::Options(call) => {
+                let HistoryStep::Refresh(refusal) =
+                    std::mem::replace(&mut self.history, HistoryStep::First)
+                else {
+                    return Err(over());
+                };
+                let error = match call.decode(&response) {
+                    Ok(options) if options.history_version().is_some() => {
+                        self.history = HistoryStep::Retry;
+                        return Ok(self.next());
+                    }
+                    Ok(_) => refusal,
+                    Err(error) => error,
+                };
+                let next = match self.machine.next() {
+                    Next::Ask(Want::Locate) => self.machine.located(&Err(error)),
+                    Next::Ask(Want::InBlock(_)) => self.machine.in_block(&Err(error)),
+                    _ => return Err(over()),
+                };
+                (next, None)
+            }
             Pending::Locate(call) => {
                 let answer = call.decode(&response);
+                if self.history.needs_options(&answer) {
+                    return Ok(self.next());
+                }
                 (self.machine.located(&answer), waited(&answer))
             }
             Pending::InBlock(call) => {
                 let answer = call.decode(&response);
+                if self.history.needs_options(&answer) {
+                    return Ok(self.next());
+                }
                 (self.machine.in_block(&answer), waited(&answer))
             }
             Pending::Status(call) => {

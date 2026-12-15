@@ -113,6 +113,25 @@ pub struct NodeError {
     pub served_by: Option<String>,
 }
 
+impl NodeError {
+    fn invalid_request(&self, refusal: &str) -> bool {
+        self.status == 400
+            && self.code == ErrorCode::InvalidRequest
+            && self.refusal.as_deref() == Some(refusal)
+    }
+
+    /// The server requires negotiation for this block or search page.
+    pub fn is_history_version_required(&self) -> bool {
+        self.invalid_request("history_version_required")
+            && self.field.as_deref() == Some(super::history::FIELD)
+    }
+
+    /// The server does not accept a field. [field](Self::field) names it.
+    pub fn is_unknown_field(&self) -> bool {
+        self.invalid_request("unknown_field")
+    }
+}
+
 /// What a relay said that does not fit the chain the client is held to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -279,7 +298,8 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
         .as_ref()
         .and_then(|error| error.details.get("retry_after_seconds"))
         .and_then(Value::as_u64);
-    let limited = status == 429 || parsed.as_ref().is_some_and(|error| error.code == 5000);
+    let limited =
+        status == 429 || (status != 400 && parsed.as_ref().is_some_and(|error| error.code == 5000));
     if limited {
         let seconds = seconds_in_body.or_else(|| header_wait.and_then(|v| v.trim().parse().ok()));
         return Error::RateLimited {
@@ -306,7 +326,9 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
         status,
         code,
         // For a code of the table, the table says whether to try again, not the body.
-        retriable: if code.message().is_some() {
+        retriable: if status == 400 {
+            false
+        } else if code.message().is_some() {
             code.retriable()
         } else {
             error.retriable

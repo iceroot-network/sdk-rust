@@ -1002,3 +1002,24 @@ fn a_configuration_of_another_ceremony_is_refused_whether_it_comes_before_or_aft
         .unwrap();
     assert!(session.is_checked());
 }
+
+#[test]
+fn search_uses_only_the_indexers_own_advertised_version() {
+    let session = checked();
+    let options = session.prepare("networkOptions", "{}").unwrap();
+    for (file, expected) in [
+        ("sealed-v1/options.history.indexer.json", Some(json!(1))),
+        ("sealed-v1/options.unconfigured.indexer.json", None),
+    ] {
+        options.decode(200, "", fixture(file).as_bytes()).unwrap();
+        for args in ["{}", r#"{"historyVersion":1}"#, r#"{"history_version":1}"#] {
+            let call = session.prepare("searchTransactions", args).unwrap();
+            assert_eq!(body(&call).get("history_version"), expected.as_ref());
+        }
+    }
+    assert!(
+        session
+            .prepare("searchTransactions", r#"{"historyVersion":2}"#)
+            .is_err()
+    );
+}

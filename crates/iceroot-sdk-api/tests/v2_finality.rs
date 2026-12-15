@@ -697,5 +697,5 @@ fn an_evidence_transaction_reads_with_its_operation_type_and_no_amount() {
         (details.type_name.as_str(), details.fee, details.nonce),
         ("EVIDENCE", 0, 0)
     );
-    assert!(details.witness.is_empty());
+    assert!(details.witness.as_ref().unwrap().is_empty());
 }

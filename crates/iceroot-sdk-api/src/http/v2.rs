@@ -13,14 +13,17 @@
 //! waited for once (the wait the node named, else [`Backoff::initial`](crate::Backoff)), and the
 //! call is sent again; a second 429, a wait over a minute or a client whose backoff allows no
 //! retry gives [`Error::RateLimited`] with the wait the node asked for. The sans-IO decoders
-//! never sleep; only this transport does.
+//! never sleep; only this transport does. A missing history version can instead consume the
+//! one retry, after a separate options read on the same server. Each request uses the budget.
 
 use std::fmt;
 
 use crate::error::ApiError;
 use crate::limits::Backoff;
 use crate::request::{Relay, Request, Response};
-use crate::v2::{Api, Call, Configuration, Error, NetworkList, Unchecked, network_list};
+use crate::v2::{
+    Api, Call, Configuration, Error, HistoryRetry, NetworkList, Unchecked, network_list,
+};
 
 use super::HttpClient;
 
@@ -92,8 +95,7 @@ impl HttpClient {
     /// answer with the call's reader.
     ///
     /// The request is a `POST` of the call's JSON body to its route under the relay's base path.
-    /// A rate limit is waited for once as the module documentation says; nothing else is retried,
-    /// and no other relay is tried.
+    /// A rate limit or a required history version permits one retry on the same relay.
     ///
     /// # Errors
     ///
@@ -125,7 +127,8 @@ impl HttpClient {
         request: &Request,
         decode: impl Fn(&Response) -> Result<T, Error>,
     ) -> Result<T, V2SendError> {
-        self.exchange_to(&checked.relay, request, decode).await
+        self.exchange_to(&checked.relay, Some(&checked.api), request, decode)
+            .await
     }
 
     /// Like [`HttpClient::exchange_v2`] for a relay that was not checked: only the requests for
@@ -148,7 +151,7 @@ impl HttpClient {
             }
             .into());
         }
-        self.exchange_to(relay, request, decode).await
+        self.exchange_to(relay, None, request, decode).await
     }
 
     /// Asks `relay`, which was not checked, for its configuration: the request of `unchecked`,
@@ -198,9 +201,17 @@ impl HttpClient {
         })
     }
 
+    async fn send_once(&self, relay: &Relay, request: &Request) -> Result<Response, V2SendError> {
+        self.spend().await;
+        self.fetch(relay, request)
+            .await
+            .map_err(V2SendError::Transport)
+    }
+
     async fn exchange_to<T>(
         &self,
         relay: &Relay,
+        api: Option<&Api>,
         request: &Request,
         decode: impl Fn(&Response) -> Result<T, Error>,
     ) -> Result<T, V2SendError> {
@@ -210,26 +221,32 @@ impl HttpClient {
             }
             .into());
         }
-        let retries = self.backoff.max_retries.min(1);
-        let mut waited = 0;
-        loop {
-            self.spend().await;
-            let response = self
-                .fetch(relay, request)
-                .await
-                .map_err(V2SendError::Transport)?;
-            match decode(&response) {
-                Err(Error::RateLimited { retry_after }) => {
-                    let wait = retry_after.unwrap_or(self.backoff.initial);
-                    if waited >= retries || wait > Backoff::MAX_RETRY_AFTER {
-                        return Err(Error::RateLimited { retry_after }.into());
-                    }
-                    // Nothing leaves for this client until the wait is over: `spend` sleeps.
-                    self.block(wait);
-                    waited += 1;
+        let response = self.send_once(relay, request).await?;
+        let error = match decode(&response) {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
+        };
+        let retry;
+        let request = match &error {
+            Error::RateLimited { retry_after } if response.status() != 400 => {
+                let wait = retry_after.unwrap_or(self.backoff.initial);
+                if self.backoff.max_retries == 0 || wait > Backoff::MAX_RETRY_AFTER {
+                    return Err(error.into());
                 }
-                other => return other.map_err(V2SendError::Answer),
+                self.block(wait);
+                request
             }
-        }
+            _ => {
+                let Some(refresh) =
+                    api.and_then(|api| HistoryRetry::new(request, &error, || api.options()))
+                else {
+                    return Err(error.into());
+                };
+                let options = self.send_once(relay, refresh.options()).await?;
+                retry = refresh.retry(&options)?;
+                &retry
+            }
+        };
+        decode(&self.send_once(relay, request).await?).map_err(V2SendError::Answer)
     }
 }

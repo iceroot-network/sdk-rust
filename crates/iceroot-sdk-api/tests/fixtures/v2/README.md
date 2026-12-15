@@ -106,3 +106,10 @@ hand written from the error table of the API specification: the answers the stre
 instead of a stream (a refusal of `epoch` with the refusal `bad_hex`, and a node that is starting
 or overloaded). The tests read them, with `error-rate-limited-no-wait.answer.json` and
 `rate-limited.answer.json`, through the head of the response.
+
+## Transaction history v1
+
+[`sealed-v1/`](sealed-v1/) mirrors [Heartwood Core's test vectors](https://github.com/iceroot-network/heartwood-core/tree/f41393038ce1aaa5bf06aeed356a1814aa1f1cc0/vectors/sealed-v1)
+byte for byte, including the original captures with sealing off. The relative specification
+links and refresh commands in that directory refer to the Core checkout. Run
+`sha256sum -c SHA256SUMS` inside the directory to verify the copy.

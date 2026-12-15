@@ -31,7 +31,8 @@
 //! [`Indexer::events_blocks`](super::Indexer) or a search and carries on from the stream.
 //!
 //! The request always carries `epoch` (empty on the first connection), so the indexer's `hello`
-//! lets the client keep the file's epoch and detect a file that was built again.
+//! lets the client keep the file's epoch and detect a file that was built again. In-place
+//! history conversion keeps the epoch. A rebuilt index uses the same reset path as any new file.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

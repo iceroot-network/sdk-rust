@@ -159,7 +159,8 @@ pub(super) fn status_ok(status: &Status) -> Result<(), Error> {
 /// The finality members of a block answer: `finalized` is a boolean or it is not there, and every
 /// transaction of an account in the block says what the block says (the member is "whether the
 /// block is at or below the finalized height", the same for all of them), or says nothing when
-/// the block says nothing.
+/// the block says nothing. Sealed rows obey the same rule. Never fill in a missing
+/// transaction flag from its block.
 pub(super) fn block_ok(block: &Block) -> Result<(), Error> {
     let member = block.metadata.other.get(FINALIZED);
     if member.is_some_and(|value| !value.is_boolean()) {
@@ -180,6 +181,10 @@ pub(super) fn block_ok(block: &Block) -> Result<(), Error> {
 
 /// A transaction of the pool has no finality member: it is not in a block.
 pub(super) fn pool_transaction_ok(transaction: &Transaction) -> Result<(), Error> {
+    if matches!(&transaction.metadata, TransactionMetadata::Transaction(details) if details.is_sealed())
+    {
+        return Err(disagree("a transaction of the pool cannot be sealed"));
+    }
     if transaction.finalized().is_some() {
         return Err(disagree("a transaction of the pool is not finalized"));
     }

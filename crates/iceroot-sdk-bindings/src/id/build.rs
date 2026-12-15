@@ -746,7 +746,17 @@ pub struct Signed {
 }
 
 impl Signed {
-    /// Reads `bytes` with Heartwood's decoder under the transaction rules of the fresh genesis. A
+    /// Reads one node transaction (JSON) under the fresh genesis rules. A sealed row returns
+    /// `SealedTransaction` even when the call requested raw bytes.
+    pub fn decode_history(transaction: &str) -> Result<Signed> {
+        let row = serde_json::from_str(transaction)
+            .map_err(|error| BindingError::argument(error.to_string()))?;
+        Ok(Signed {
+            inner: IdTransaction::decode_history(&row, &TxRules::default())?,
+        })
+    }
+
+    /// Reads signed `bytes` with Heartwood's decoder under the transaction rules of the fresh genesis. A
     /// refusal is `DecodeRefused` with the decoder's reason.
     pub fn decode(bytes: &[u8]) -> Result<Signed> {
         Ok(Signed {

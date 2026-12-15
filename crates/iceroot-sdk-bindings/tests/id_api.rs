@@ -662,3 +662,83 @@ fn an_existing_relay_cannot_supply_the_offline_network_file() {
     let offline = Profile::id_offline("27668", GENESIS, iceroot_sdk::profile::Hrp::Ice).unwrap();
     assert!(relay.id_chain(&offline).is_err());
 }
+
+#[test]
+fn history_arguments_cannot_override_the_server_or_change_pool_requests() {
+    let relay = session();
+    let other = session();
+    let row = value("sealed-v1/block-transaction.sealed.json");
+    let block = value("sealed-v1/block.sealed.json")["block"]["block_identifier"].clone();
+    let tx = &row["transaction"]["transaction_identifier"]["hash"];
+    let body = |session: &Session, operation, args: Value| -> Value {
+        let call = session.prepare(operation, &args.to_string()).unwrap();
+        serde_json::from_str(call.raw_request().body().unwrap()).unwrap()
+    };
+    let options = relay.prepare("networkOptions", "{}").unwrap();
+    read(&options, 200, "sealed-v1/options.history.relay.json");
+    for name in ["historyVersion", "history_version"] {
+        let args = json!({name:1, "includeRaw":true});
+        assert_eq!(body(&relay, "block", args.clone())["history_version"], 1);
+        assert!(body(&other, "block", args).get("history_version").is_none());
+        let args = json!({name:1, "transaction":tx, "block":block});
+        assert_eq!(body(&relay, "blockTransaction", args)["history_version"], 1);
+        let args = json!({"transaction":tx, name:1});
+        assert_eq!(
+            body(&relay, "mempoolTransaction", args),
+            body(&other, "mempoolTransaction", json!({"transaction": tx}))
+        );
+    }
+    for invalid in [
+        r#"{"historyVersion":2}"#,
+        r#"{"history_version":"1"}"#,
+        r#"{"historyVersion":1,"history_version":1}"#,
+    ] {
+        assert!(relay.prepare("block", invalid).is_err());
+    }
+    assert!(
+        relay
+            .prepare("networkStatus", r#"{"historyVersion":1}"#)
+            .is_err()
+    );
+    let call = relay.prepare("block", "{}").unwrap();
+    let error = call
+        .decode(
+            400,
+            "",
+            fixture("sealed-v1/error-unknown-field.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(error.details()["field"], "history_version");
+    assert_eq!(error.details()["refusal"], "unknown_field");
+    assert!(
+        body(&relay, "block", json!({}))
+            .get("history_version")
+            .is_none()
+    );
+}
+
+#[test]
+fn only_the_matching_full_row_has_signed_bytes() {
+    use iceroot_sdk_bindings::id::build::Signed;
+    let full = value("sealed-v1/block-transaction.full-negotiated.json");
+    let row = &full["transaction"];
+    let transaction = Signed::decode_history(&row.to_string()).unwrap();
+    assert_eq!(transaction.id(), row["transaction_identifier"]["hash"]);
+    assert_eq!(transaction.to_hex(), row["metadata"]["raw"]);
+    for name in [
+        "sealed-v1/block-transaction.sealed.json",
+        "sealed-v1/block-transaction.sealed-unknown-size.json",
+    ] {
+        let row = &value(name)["transaction"];
+        assert_eq!(
+            Signed::decode_history(&row.to_string()).unwrap_err().code(),
+            "SealedTransaction"
+        );
+    }
+    let search = value("sealed-v1/search.full-negotiated.json");
+    let row = &search["transactions"][0]["transaction"];
+    assert_eq!(
+        Signed::decode_history(&row.to_string()).unwrap_err().code(),
+        "InvalidHistoryBytes"
+    );
+}

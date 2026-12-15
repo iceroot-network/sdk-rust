@@ -20,6 +20,14 @@
 //! Keep one [`Unchecked`] (and the [`Api`] it makes) per relay: the check is a fact about one
 //! relay, and a relay that cannot be checked now is simply not used.
 //!
+//! # Reading transaction history
+//!
+//! Keep a separate checked client for each base URL, including the indexer. Decode
+//! [options](Api::options) on that client to enable advertised history versions. Block reads
+//! and transaction searches then include the negotiated version. If a server starts requiring
+//! a version, [Call::history_retry] provides a single refresh and retry. An unknown history
+//! field clears the version for future calls and returns the error to the caller.
+//!
 //! # Submitting and reading the verdict
 //!
 //! [`Api::submit`] sends 1 to 40 transactions (bytes or the typed form). The answer is a
@@ -36,6 +44,7 @@ mod bodies;
 mod error;
 mod finality;
 mod finality_routes;
+mod history;
 mod indexer;
 mod locks;
 mod name_facts;
@@ -54,6 +63,7 @@ pub use finality::{
     FinalityValidator, FinalityValues, Jail, PendingChange, PendingRole, StallLevel, StallState,
     ValidatorFinality,
 };
+pub use history::HistoryRetry;
 pub use indexer::*;
 pub use locks::{
     AccountLock, AccountLockSummary, AccountLocks, AssetExit, AssetExits, AtHeight, ExitMemo, Lock,

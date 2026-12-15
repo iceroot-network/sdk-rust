@@ -14,6 +14,44 @@ The module `v2` is the client for the IceRoot chain's own node API: every route 
 
 Every request is a `Call<T>`: `call.request()` is the `POST` to send under the relay's base path, `call.decode(&response)` reads the answer. A rate limit is `Error::RateLimited { retry_after }` (the transport waits and sends the same call again); an error of the node's table is `Error::Node` with an `ErrorCode`. `AccountDetails::next_nonce` gives the next nonce (the node's pool count plus one); `iceroot_sdk_id::relay::fee_schedule` reads the fee floor from the configuration.
 
+## Transaction history v1
+
+Sealing is not active on any network. Keep a separate checked client per base URL. Decode
+`api.options()` for a relay and `indexer.api().options()` for an indexer. Each client remembers
+its own advertised version in memory. Until that server advertises version 1, block reads
+and transaction searches omit `history_version`. Pool requests always omit it.
+
+The native HTTP client handles a `history_version_required` refusal by reading options again.
+It retries the read once if the server advertises version 1. This shares the single retry
+with rate limiting. Every request spends budget. An `unknown_field` refusal for
+`history_version` clears the cached version and returns the error immediately.
+
+A sans-IO host can perform the same exchange with `Call::history_retry`. Send each request
+to the original server and pass the final result to the caller, including during a wait.
+
+```rust,no_run
+use iceroot_sdk_api::{Request, Response, v2::{Call, Error}};
+
+fn read<T>(call: &Call<T>, mut send: impl FnMut(&Request) -> Response) -> Result<T, Error> {
+    let result = call.decode(&send(call.request()));
+    if let Err(error) = &result
+        && let Some(refresh) = call.history_retry(error)
+    {
+        let options = send(refresh.options());
+        let retry = refresh.retry(&options)?;
+        return call.decode(&send(&retry));
+    }
+    result
+}
+```
+
+Inspect each transaction independently, even within one block. A sealed transaction keeps
+its operations, body, `unsigned` bytes, `witness_digest` and any `carried_key`. Its `size`
+can be unknown. Both `witness` and `raw` are absent even with `include_raw`. Use
+`IdTransaction::decode_history` in `iceroot-sdk-id` for a signed row. It returns
+`SealedTransaction` when the original signatures are unavailable. Only the transaction's
+own `finalized: true` in the block read can finish a wait as final.
+
 ## Finality (`v2`)
 
 A network either enforces finality or it does not. On one that does not, no answer carries a finality member, and the client never invents one: a missing member is `None`, never `false` or 0.
@@ -51,7 +89,8 @@ loop {
         }
         Next::Ask(Want::InBlock(block)) => {
             let call = api.block_transaction(block, id, false);
-            wait.in_block(&call.decode(&send(call.request())));
+            // Use the history-aware read helper above.
+            wait.in_block(&read(&call, send));
         }
         Next::Ask(Want::Status) => {
             let call = api.status();

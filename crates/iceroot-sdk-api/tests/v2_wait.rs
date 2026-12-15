@@ -591,6 +591,10 @@ fn a_malformed_sealed_row_or_a_terminal_refusal_fails_the_wait() {
     for name in [
         "sealed-v1/error-unknown-field.json",
         "sealed-v1/error-history-version-required.json",
+        // A conflicting body cannot turn HTTP 400 into a transient error or a missing block.
+        "error-block-not-found.answer.json",
+        "error-rate-limited-no-wait.answer.json",
+        "error-unavailable.answer.json",
     ] {
         let mut wait = WaitFinal::in_block_of(tx, block);
         let result = call.decode(&Response::new(400, bytes(name)));

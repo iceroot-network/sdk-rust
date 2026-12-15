@@ -298,7 +298,8 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
         .as_ref()
         .and_then(|error| error.details.get("retry_after_seconds"))
         .and_then(Value::as_u64);
-    let limited = status == 429 || parsed.as_ref().is_some_and(|error| error.code == 5000);
+    let limited =
+        status == 429 || (status != 400 && parsed.as_ref().is_some_and(|error| error.code == 5000));
     if limited {
         let seconds = seconds_in_body.or_else(|| header_wait.and_then(|v| v.trim().parse().ok()));
         return Error::RateLimited {
@@ -325,7 +326,9 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
         status,
         code,
         // For a code of the table, the table says whether to try again, not the body.
-        retriable: if code.message().is_some() {
+        retriable: if status == 400 {
+            false
+        } else if code.message().is_some() {
             code.retriable()
         } else {
             error.retriable

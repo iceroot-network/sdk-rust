@@ -188,7 +188,8 @@ impl WaitFinal {
         matches!(
             error,
             Error::Node(node)
-                if node.status == 404 && matches!(node.code, ErrorCode::TransactionNotFound | ErrorCode::BlockNotFound)
+                if node.status == 404
+                    && matches!(node.code, ErrorCode::TransactionNotFound | ErrorCode::BlockNotFound)
         )
     }
 
@@ -237,8 +238,8 @@ impl WaitFinal {
     /// The answer to [`Want::InBlock`]: the transaction as its block shows it.
     ///
     /// Only the row's own `finalized: true` ends the wait as final, including for a sealed
-    /// transaction whose original signed bytes are unavailable. `false` waits for the finalized height to reach the
-    /// block. No member at all is a network that does not enforce finality
+    /// transaction whose original signed bytes are unavailable. `false` waits for the finalized
+    /// height to reach the block. No member at all is a network that does not enforce finality
     /// ([`Stop::NotEnforced`]). A block or a transaction that is not found means the block is
     /// gone: the machine looks for the transaction again, from the pool.
     pub fn in_block(&mut self, answer: &Result<TransactionAnswer, Error>) -> Next {

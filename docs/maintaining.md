@@ -62,6 +62,21 @@ Vector regeneration uses maintainers' tooling that is not public: the generators
 - `vectors/heartwood/ac/assets.jsonl` and `vectors/heartwood/ac-signed/assets.jsonl`: the records of Heartwood Core's asset-layer vectors (`vectors/ac` and its twin `vectors/ac-signed` with real ML-DSA-65 keys, `heartwood-vectors/2`) that the SDK can rebuild: every body and every accepted `apply` record of the thirteen operations of the asset group, of `VALIDATOR_RESIGN`, of a `BURN` of a native asset and of the swap offers, each copied byte for byte after a meta line naming the source files' SHA-256 (the hashes `transfers.jsonl` records; the extractor refuses a checkout whose files differ). `node tools/oracle/extract-ac-assets.mjs PATH-TO-CHECKOUT` rewrites both files from a checkout of Heartwood Core (`--check` compares instead; its header says what it selects); update their lines in `vectors/heartwood/MANIFEST.sha256` with it. `crates/iceroot-sdk-id/tests/ac_vectors.rs` rebuilds every replayable record with the builders from its fields alone (the signers' keys derived as the core's `vectors/ac/README.md` defines) and holds it to the core's unsigned bytes, id and fee floor, and the decoder's refusals; for the signed twin it attaches the stored witnesses and verifies every signature, the swaps' offer signatures included. The records it skips are named in the test (genesis-only types, late key carry, unordered distributions, role other than 0, hex names and memos); the refusals of the state rules (`reserved_type` per record) are covered by the switch tests in `tests/ac_assets_misc.rs`, with the fee tables (`fees.md`), the offer file and the guards of `asset_exit`, the time-lock minimum and the hash-lock expiry.
 - `crates/iceroot-vote/tests/data/`: the vote library's vectors: selections reproduced exactly from fixture, account, mode, count, draw and vote rules (`select-v1.jsonl`), and each mode's pools, weights and rank bands on a synthetic snapshot of 80 validators against an independently computed expected file; see [its README](../crates/iceroot-vote/README.md).
 
+## Consumers
+
+Each row records a tested `prod` commit and its date in UTC. The Rust SDK commit comes from `vendor/iceroot-sdk/SOURCE` in each wallet and `internal/wasm/SOURCE` in the Go SDK.
+
+| Consumer | Consumer commit | sdk-rust commit | Date (UTC) | Test evidence |
+| --- | --- | --- | --- | --- |
+| Browser wallet | `4c3c781aefeb097010aa534e54e395d70471368a` | `773fa2f376d82ae8c8c7007d03f67802c72cde8c` | 2026-12-15 | Build and verification (run 49467248681) |
+| Mobile wallet | `3fc8e208229ec2ef814ddef330a34d838e683f29` | `773fa2f376d82ae8c8c7007d03f67802c72cde8c` | 2026-12-15 | Rust, unit and browser tests (run 49467937456) |
+| Desktop wallet | `90a8a4b3d9f6010f7188212220f31c529518c4a8` | `6b7d6db20fb293431bf6e33f800bd6c3795036d4` | 2026-12-14 | [Production builds (run 49226862424)](https://github.com/iceroot-network/desktop-wallet/actions/runs/49226862424) |
+| Go SDK | `12645e483c463614617cab810a94243939a1f654` | `0bbb7d918da61df0cffdf76c55bd6519b15a562b` | 2026-12-15 | [SDK checks (run 49466817223)](https://github.com/iceroot-network/sdk-go/actions/runs/49466817223) |
+
+Before the next wallet release, align the browser, mobile and desktop wallets on the same sdk-rust commit and test all three against it.
+
+For every wallet or Go SDK release or tag, update the table and include `built against sdk-rust <40-character commit hash>` in the release notes with a link to the passing test run. Use the full commit hash from the shipped source.
+
 ## The node mirror
 
 `vendor/heartwood/` holds Heartwood Core's Apache-2.0 crypto and primitives crates. The verifier crates under `vendor/<crate>/` are copied as committed upstream. Use `tools/mirror-node.sh PATH-TO-CHECKOUT` with a clean checkout from the public Heartwood Core repository on `origin/prod`. The script records the repository and commit in `vendor/heartwood/SOURCE` and writes the SHA-256 of every mirrored file to `vendor/heartwood/MANIFEST.sha256`. The Rust tests check those hashes.

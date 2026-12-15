@@ -18,7 +18,7 @@
 //!
 //! | Operation | Arguments | Answer |
 //! |---|---|---|
-//! | `searchTransactions` | `operator?` (`and`, `or`), `minBlock?`, `maxBlock?`, `transaction?`, `account?`, `address?`, `currency?`, `status?` (`SUCCESS`), `type?`, `success?`, `sender?`, `recipient?`, `memo?`, `page?` | `TransactionSearchAnswer` |
+//! | `searchTransactions` | `operator?` (`and`, `or`), `minBlock?`, `maxBlock?`, `transaction?`, `account?`, `address?`, `currency?`, `status?` (`SUCCESS`), `type?`, `success?`, `sender?`, `recipient?`, `memo?`, `page?`, `historyVersion?` | `TransactionSearchAnswer` |
 //! | `eventsBlocks` | `offset?`, `limit?` | `BlockEventLog` |
 //! | `searchBlocks`, `searchMissedSlots` | `validator?`, `minBlock?`, `maxBlock?`, `minTimeMs?`, `maxTimeMs?`, `page?` | `BlockSearchAnswer`, `MissedSlotAnswer` |
 //! | `searchVotes` | `voter?`, `validator?`, `minBlock?`, `maxBlock?`, `page?` | `VoteSearchAnswer` |
@@ -55,8 +55,8 @@ use iceroot_sdk_id::relay;
 use serde_json::{Map, Value};
 
 use super::api::{
-    PreparedCall, currency_of, erase, flag, hash, height, optional_block, paging, pin_json,
-    prepare_relay,
+    PreparedCall, currency_of, erase, flag, hash, height, history_version, optional_block, paging,
+    pin_json, prepare_relay,
 };
 use super::stream::IndexerStream;
 use super::{decimal_u64, only};
@@ -360,6 +360,8 @@ fn unchecked() -> BindingError {
 fn arguments(operation: &str) -> Result<&'static [&'static str]> {
     Ok(match operation {
         "searchTransactions" => &[
+            "historyVersion",
+            "history_version",
             "operator",
             "minBlock",
             "maxBlock",
@@ -412,9 +414,11 @@ fn prepare_own(
     let block = || optional_block(args);
     let validator = || required_validator(args);
     Ok(match operation {
-        "searchTransactions" => {
-            erase(indexer.search_transactions(&transaction_search(args)?, page()?)?)
-        }
+        "searchTransactions" => erase(indexer.search_transactions_with_history(
+            &transaction_search(args)?,
+            page()?,
+            history_version(indexer.api(), args)?,
+        )?),
         "eventsBlocks" => {
             erase(indexer.events_blocks(optional_u64(args, "offset")?, small(args, "limit")?)?)
         }

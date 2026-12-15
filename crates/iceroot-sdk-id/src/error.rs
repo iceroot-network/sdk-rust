@@ -323,6 +323,12 @@ pub enum Error {
     /// [`heartwood_crypto::transactions::builders::BuildError::code`].
     #[error("the transaction was refused: {0}")]
     Build(#[from] BuildError),
+    /// A sealed history record has no signed bytes to decode or verify.
+    #[error("the transaction is sealed and its original signatures cannot be verified")]
+    SealedTransaction,
+    /// The row has no usable signed bytes for its transaction id.
+    #[error("the history row lacks matching raw transaction bytes")]
+    InvalidHistoryBytes,
     /// Heartwood Core's decoder refused transaction bytes; the code of the refusal is
     /// [`DecodeError::code`].
     #[error("the transaction bytes were refused: {0}")]

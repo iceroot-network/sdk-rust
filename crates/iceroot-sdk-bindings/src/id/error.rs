@@ -16,6 +16,8 @@
 //! | `BuildRefused` | a transaction that cannot be put together | `problem`, and its fields |
 //! | `InvalidName` | a name that breaks a rule | `reason`: `bad_name`, `name_forbidden_substring`, `name_reserved`, `name_banned` |
 //! | `NameListUnavailable` | a name list version this release lacks | |
+//! | `SealedTransaction` | a history row whose signatures can no longer be verified | |
+//! | `InvalidHistoryBytes` | a row without matching signed transaction bytes | |
 //! | `DecodeRefused` | transaction bytes the decoder refuses | `reason` |
 //! | `InvalidPublicKey`, `InvalidSignature` | key or signature text | |
 //! | `Indexer` | an indexer that cannot be used | `problem`: `relay-of-other-chain`, `halted` or `behind` (with `needed` and `indexed`, decimal strings), or `other` for a problem of a later release |
@@ -112,6 +114,8 @@ impl From<Error> for BindingError {
                 "BuildRefused",
                 json!({ "problem": "builder", "reason": reason.code() }),
             ),
+            Error::SealedTransaction => with("SealedTransaction", json!({})),
+            Error::InvalidHistoryBytes => with("InvalidHistoryBytes", json!({})),
             Error::Decode(reason) => with("DecodeRefused", json!({ "reason": reason.code() })),
             _ => with("BuildRefused", json!({ "problem": "other" })),
         }

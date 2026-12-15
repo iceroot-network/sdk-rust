@@ -22,10 +22,10 @@
 //! |---|---|---|
 //! | `networkStatus`, `networkOptions`, `networkConfiguration` | | `Status`, `Options`, `Configuration` |
 //! | `networkFees` | `estimates?`: `[{ operation, size, signatures, units? }]` (`units`: the entries of a `TIME_LOCK_TRANSFER`, only where the asset release is in force) | `Fees` |
-//! | `block` | `block?`: `{ index?, hash? }`, `includeRaw?` | `BlockAnswer` |
-//! | `blockTransaction` | `block`: `{ index, hash }`, `transaction` (hash), `includeRaw?` | `TransactionAnswer` |
+//! | `block` | `block?`: `{ index?, hash? }`, `includeRaw?`, `historyVersion?` | `BlockAnswer` |
+//! | `blockTransaction` | `block`: `{ index, hash }`, `transaction` (hash), `includeRaw?`, `historyVersion?` | `TransactionAnswer` |
 //! | `mempool` | `page?`: `{ offset, limit }` | `MempoolPage` |
-//! | `mempoolTransaction` | `transaction`, `includeRaw?` | `TransactionAnswer` |
+//! | `mempoolTransaction` | `transaction`, `includeRaw?`, `historyVersion?` | `TransactionAnswer` |
 //! | `accountBalance`, `accountAllBalances` | `address`, `block?`, `currencies?`: `["ROOT"]` | `AccountBalance`, `AllBalances` |
 //! | `accountDetails` | `address`, `includeKeys?` | `AccountDetails` |
 //! | `submit` | `transactions`: `[hex]` of 1 to 40 signed transactions | `SubmitAnswer` |
@@ -40,6 +40,13 @@
 //! | `finalityStatus`, `finalityStall`, `finalityConfiguration` | | `FinalityStatus`, `FinalityStall`, `FinalityConfiguration` |
 //! | `finalityValidator` | `name` or `address` | `FinalityValidator` |
 //! | `finalityElection` | `page?` | `FinalityElection` |
+//!
+//! Decode `networkOptions` on each session separately. Block reads and transaction searches
+//! then use version 1 when advertised. The optional `historyVersion` (or `history_version`) must
+//! be 1 and cannot enable an unadvertised version. Pool reads accept the argument for callers
+//! sharing transaction options but never send it. On `history_version_required` for
+//! `history_version`, refresh options and prepare the read again once if advertised.
+//! An `unknown_field` for this version clears it and ends the call.
 //!
 //! The finality routes are the relay's (the indexer answers them `not_supported`). Their answers,
 //! and the `finalized` member of a block and of a transaction and the `finalized_height` member of
@@ -434,6 +441,7 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
     only(&args, arguments(operation)?, "the arguments")?;
     let page = || paging(&args);
     let include_raw = flag(&args, "includeRaw")?;
+    let version = history_version(api, &args)?;
     let include_keys = flag(&args, "includeKeys")?;
     let text = |key: &str| json::string(&args, key);
     Ok(match operation {
@@ -441,7 +449,7 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
         "networkOptions" => erase(api.options()),
         "networkConfiguration" => erase(api.configuration()),
         "networkFees" => erase(api.fees(&estimates(&args)?)?),
-        "block" => erase(api.block(partial_block(&args)?, include_raw)),
+        "block" => erase(api.block_with_history(partial_block(&args)?, include_raw, version)),
         "blockTransaction" => {
             let block = json::object(json::member(&args, "block")?, "block")?;
             only(block, &["index", "hash"], "block")?;
@@ -449,7 +457,12 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
                 index: height(json::member(block, "index")?)?,
                 hash: hash(json::string(block, "hash")?)?,
             };
-            erase(api.block_transaction(identifier, hash(text("transaction")?)?, include_raw))
+            erase(api.block_transaction_with_history(
+                identifier,
+                hash(text("transaction")?)?,
+                include_raw,
+                version,
+            ))
         }
         "mempool" => erase(api.mempool(page()?)),
         "mempoolTransaction" => {
@@ -516,14 +529,25 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
     Ok(match operation {
         "networkStatus" | "networkOptions" | "networkConfiguration" => &[],
         "networkFees" => &["estimates"],
-        "block" => &["block", "includeRaw"],
-        "blockTransaction" => &["block", "transaction", "includeRaw"],
+        "block" => &["block", "includeRaw", "historyVersion", "history_version"],
+        "blockTransaction" => &[
+            "block",
+            "transaction",
+            "includeRaw",
+            "historyVersion",
+            "history_version",
+        ],
         "mempool" => &["page"],
         "assetList" => &["page", "creator", "symbol"],
         "assetExits" => &["assetId", "page"],
         "lock" => &["lockId"],
         "accountLocks" => &["address", "role", "kind", "page"],
-        "mempoolTransaction" => &["transaction", "includeRaw"],
+        "mempoolTransaction" => &[
+            "transaction",
+            "includeRaw",
+            "historyVersion",
+            "history_version",
+        ],
         "accountBalance" | "accountAllBalances" => &["address", "block", "currencies"],
         "accountDetails" => &["address", "includeKeys"],
         "submit" => &["transactions"],
@@ -590,6 +614,16 @@ pub fn signing_facts(
         "feeFloor": facts.fee_floor.to_string(),
     })
     .to_string())
+}
+
+pub(super) fn history_version(api: &Api, args: &Map<String, Value>) -> Result<Option<u32>> {
+    match (args.get("historyVersion"), args.get("history_version")) {
+        (None, None) => Ok(api.history_version()),
+        (Some(version), None) | (None, Some(version)) if version.as_u64() == Some(1) => Ok(Some(1)),
+        _ => Err(BindingError::argument(
+            "specify historyVersion once as the number 1",
+        )),
+    }
 }
 
 pub(super) fn flag(args: &Map<String, Value>, key: &str) -> Result<bool> {

@@ -861,3 +861,129 @@ fn sealed_history_keeps_the_account_view_and_the_block_credit() {
     details.witness_status = Some(iceroot_sdk_api::v2::WitnessStatus::Sealed);
     assert_eq!(expected, sealed.transactions[0]);
 }
+
+#[test]
+fn every_original_unconfigured_capture_still_decodes() {
+    fn capture(n: usize) -> Response {
+        let raw = bytes(&format!("sealed-v1/unchanged-off/api-{n}"));
+        let (head, body) = raw.split_at(raw.iter().position(|&b| b == b'\n').unwrap() + 1);
+        let status = std::str::from_utf8(head)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        Response::new(status.parse().unwrap(), body)
+    }
+    fn check<T: DeserializeOwned + Serialize>(call: iceroot_sdk_api::v2::Call<T>, n: usize) -> T {
+        assert!(!call.request().body().unwrap().contains("history_version"));
+        let response = capture(n);
+        let read = call.decode(&response).unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::from_slice::<Value>(response.body()).unwrap(),
+            "capture {n}"
+        );
+        read
+    }
+    let list = check(network_list(), 0);
+    let relay = Unchecked::new(ChainPin::unpinned(), &list.network_identifiers[0].network).unwrap();
+    // This recording has its own genesis. Use the identity in its status for the checked client.
+    let status: Status = serde_json::from_slice(capture(2).body()).unwrap();
+    let mut configuration: Configuration =
+        serde_json::from_slice(&bytes("network-configuration.answer.json")).unwrap();
+    configuration.genesis_hash = status.genesis_block_identifier.hash;
+    let api = relay.accept(&configuration).unwrap();
+    assert_eq!(check(api.options(), 1).history_version(), None);
+    check(api.status(), 2);
+    check(api.mempool(Paging::first()), 3);
+    for height in 1..=4 {
+        let n = 1 + height * 3;
+        let at = PartialBlockIdentifier {
+            index: Some(height as u64),
+            hash: None,
+        };
+        let block = check(api.block(at, true), n).block;
+        assert_eq!(block.transactions.len(), 2);
+        for (i, row) in block.transactions.iter().enumerate() {
+            let call = api.block_transaction(
+                block.block_identifier,
+                row.transaction_identifier.hash,
+                true,
+            );
+            assert_eq!(check(call, n + i + 1).transaction, *row);
+        }
+    }
+    let err = api
+        .block(Default::default(), false)
+        .decode(&capture(16))
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Node(node) if node.is_unknown_field() && node.field.as_deref() == Some("history_version"))
+    );
+}
+
+#[test]
+fn only_an_advertised_version_enables_history_and_only_its_own_refusal_clears_it() {
+    let api = api();
+    let other = self::api();
+    let mut options = value("sealed-v1/options.history.relay.json");
+    for (versions, expected) in [
+        (json!([2]), None),
+        (json!([]), None),
+        (json!([1, 2]), Some(1)),
+    ] {
+        options["history_versions"] = versions;
+        api.options()
+            .decode(&Response::new(200, options.to_string()))
+            .unwrap();
+        assert_eq!(api.history_version(), expected);
+    }
+    let call = api.clone().block(Default::default(), false);
+    assert_eq!(other.history_version(), None);
+    let err = call
+        .decode(&Response::new(
+            400,
+            bytes("error-invalid-request.answer.json"),
+        ))
+        .unwrap_err();
+    assert!(call.history_retry(&err).is_none());
+    assert_eq!(api.history_version(), Some(1));
+    let mut refusal = value("sealed-v1/error-history-version-required.json");
+    refusal["details"]["field"] = json!("height");
+    let err = call
+        .decode(&Response::new(400, refusal.to_string()))
+        .unwrap_err();
+    assert!(call.history_retry(&err).is_none());
+    assert_eq!(api.history_version(), Some(1));
+    api.options()
+        .decode(&answer("sealed-v1/options.unconfigured.relay.json"))
+        .unwrap();
+    assert_eq!(api.history_version(), None);
+}
+
+#[test]
+fn history_does_not_relax_witness_requirements_or_allow_sealed_signed_bytes() {
+    let api = api();
+    let call = api.block(Default::default(), true);
+    let full = value("sealed-v1/block.full-negotiated.json");
+    for field in ["raw", "witness"] {
+        let mut sealed = value("sealed-v1/block.sealed.json");
+        sealed["block"]["transactions"][0]["metadata"][field] =
+            full["block"]["transactions"][0]["metadata"][field].clone();
+        assert!(matches!(
+            call.decode(&Response::new(200, sealed.to_string())),
+            Err(Error::BadResponse { .. })
+        ));
+    }
+    for field in ["witness", "size"] {
+        let mut incomplete = full.clone();
+        incomplete["block"]["transactions"][0]["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(matches!(
+            call.decode(&Response::new(200, incomplete.to_string())),
+            Err(Error::BadResponse { .. })
+        ));
+    }
+}

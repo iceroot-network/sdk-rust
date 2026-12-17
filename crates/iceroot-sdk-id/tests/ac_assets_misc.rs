@@ -830,7 +830,6 @@ fn a_draft_floor_is_the_floor_of_the_facts_of_its_operation() {
     // The floor a wallet asks for before it builds (`floor_detailed`, `signing_facts_for`) is the
     // one the draft carries, and the kind-only floor is below it for the two operations.
     let schedule = FeeSchedule::first_milestone().with_asset_release().unwrap();
-    let builder = builder_with(&facts_all(), 6);
     let who = key_of("vec/b").address();
     let gold = AssetId::from_bytes([7; 32]);
     let entry = TimeLockOutput {
@@ -838,7 +837,11 @@ fn a_draft_floor_is_the_floor_of_the_facts_of_its_operation() {
         amount: Amount::from_base_units(5),
         unlock_slot: 9,
     };
-    let lock = builder.time_lock_transfer(gold, &[entry; 4]).unwrap();
+    let entries = [entry; 4];
+    // The account's nonce is not part of the floor; any one does.
+    let nonce = u64::try_from(entries.len()).unwrap();
+    let builder = builder_with(&facts_all(), nonce);
+    let lock = builder.time_lock_transfer(gold, &entries).unwrap();
     let burn = builder
         .burn_asset(gold, Amount::from_base_units(1))
         .unwrap();

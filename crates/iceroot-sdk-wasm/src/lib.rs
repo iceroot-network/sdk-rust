@@ -353,7 +353,9 @@ pub fn fees_new(fees: &str) -> Result<u32, JsValue> {
     Ok(ops::fees_new(fees)?)
 }
 
-/// The nonce, key carriage and fee floor of an account's next transaction: JSON.
+/// The nonce, key carriage and fee floor of an account's next transaction: JSON. `detail` is the
+/// JSON object `{ burnsRoot?, entries? }` for a `burn` (is the asset ROOT) and a
+/// `time-lock-transfer` (its entries), whose floor the kind alone does not decide.
 #[wasm_bindgen(js_name = signingFacts)]
 pub fn signing_facts(
     details: &str,
@@ -362,11 +364,18 @@ pub fn signing_facts(
     kind: &str,
     length: JsValue,
     signatures: JsValue,
+    detail: Option<String>,
 ) -> Result<String, JsValue> {
     let length = whole_number(&length, "length", u32::MAX)?;
     let signatures = whole_number(&signatures, "signatures", u32::MAX)?;
     Ok(ops::signing_facts(
-        details, pending, fees, kind, length, signatures,
+        details,
+        pending,
+        fees,
+        kind,
+        length,
+        signatures,
+        detail.as_deref(),
     )?)
 }
 

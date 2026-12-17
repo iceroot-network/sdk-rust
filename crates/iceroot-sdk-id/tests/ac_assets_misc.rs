@@ -22,8 +22,8 @@ use iceroot_sdk_core::amount::{Amount, AssetId};
 use iceroot_sdk_id::relay::MilestoneFacts;
 use iceroot_sdk_id::wire::{Authentication, CrossCheckPolicy, EscrowId, Sampling, mldsa};
 use iceroot_sdk_id::{
-    BuildProblem, Error, Fee, FeeSchedule, IdAddress, IdBuilder, IdOffer, IdSignedOffer, NewAsset,
-    TimeLockOutput,
+    BuildProblem, Error, Fee, FeeSchedule, FloorDetail, IdAddress, IdBuilder, IdOffer,
+    IdSignedOffer, MlDsaKey, NewAsset, TimeLockOutput,
 };
 use serde_json::{Value, json};
 
@@ -96,13 +96,19 @@ fn the_fee_floor_of_every_operation_is_the_cores() {
         let input = &record["input"];
         let kind = input["kind"].as_str().unwrap();
         // A burn is a ROOT burn (floor 0) or an asset burn (the size term alone): the apply
-        // vectors replay both; a time lock's surcharge counts its entries, as the draft does.
-        if kind == "burn" || input["units_of_surcharge"] != 1 {
+        // vectors replay both, and the tests below hold them to the facts that decide them.
+        if kind == "burn" {
             continue;
         }
+        // A time lock's surcharge counts its entries (`units_of_surcharge`).
+        let detail = FloorDetail {
+            entries: u32::try_from(input["units_of_surcharge"].as_u64().unwrap()).unwrap(),
+            ..FloorDetail::default()
+        };
         let floor = schedule
-            .floor(
+            .floor_detailed(
                 kind_named(kind),
+                &detail,
                 usize::try_from(input["length"].as_u64().unwrap()).unwrap(),
                 usize::try_from(input["signatures"].as_u64().unwrap()).unwrap(),
             )
@@ -687,4 +693,190 @@ fn a_validator_resignation_has_three_kinds_and_costs_nothing() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 3);
+}
+
+fn a_swap_offer(maker: IdAddress) -> IdOffer {
+    IdOffer::new(
+        maker,
+        AssetId::from_bytes([0xaa; 32]),
+        Amount::from_base_units(500),
+        AssetId::ROOT,
+        Amount::from_base_units(7_000),
+        100,
+        1,
+    )
+    .unwrap()
+}
+
+/// The body of a `SWAP` that names `victim` as the maker and carries the attacker's key, signed
+/// by it: what `sign` and `with_witness` refuse to build, assembled from raw parts.
+fn forged_swap_body(
+    chain: &iceroot_sdk_id::IdChain,
+    victim: &MlDsaKey,
+    attacker: &MlDsaKey,
+) -> Vec<u8> {
+    use heartwood_crypto::assets::swap::Swap;
+    let offer = a_swap_offer(victim.address());
+    // Any body of the right shape gives the wire offer; the witness is the attacker's own.
+    let own = a_swap_offer(attacker.address())
+        .sign(chain, &[(0, attacker)], true, 5)
+        .unwrap();
+    let mut shell = offer.unsigned_bytes();
+    shell.extend_from_slice(&own.to_bytes()[141..]);
+    let shell = Swap::from_bytes(&shell, 5).unwrap();
+    let witness = offer.witness(chain, 0, attacker, true).unwrap();
+    Swap::new(*shell.offer(), vec![witness], 5)
+        .unwrap()
+        .to_bytes()
+}
+
+#[test]
+fn an_offer_that_carries_a_key_other_than_the_makers_is_refused_when_read() {
+    let chain = id_chain(27668, GENESIS);
+    let victim = key_of("vec/maker");
+    let attacker = key_of("vec/taker");
+    // The reporter's case (sdk-rust #31): the maker is the victim, the carried key and the
+    // signature are the attacker's. The node refuses it (`offer_key_mismatch`); the reader does too.
+    let forged = forged_swap_body(&chain, &victim, &attacker);
+    let refused = IdSignedOffer::from_bytes(&forged, 5).unwrap_err();
+    assert!(
+        matches!(refused, Error::Problem(BuildProblem::OfferMaker)),
+        "{refused:?}"
+    );
+    // The control: the same terms signed and carried by the maker itself are read and verified.
+    let signed = a_swap_offer(victim.address())
+        .sign(&chain, &[(0, &victim)], true, 5)
+        .unwrap();
+    let read = IdSignedOffer::from_bytes(&signed.to_bytes(), 5).unwrap();
+    assert_eq!(read, signed);
+    let record = Authentication::Key(read.carried_key().unwrap().clone());
+    read.verify(&chain, &record, &POLICY).unwrap();
+    // Another control: an offer that carries no key (the maker's account has one on chain) is
+    // read, and verified against that record.
+    let keyless = a_swap_offer(victim.address())
+        .sign(&chain, &[(0, &victim)], false, 5)
+        .unwrap();
+    let read = IdSignedOffer::from_bytes(&keyless.to_bytes(), 5).unwrap();
+    assert!(read.carried_key().is_none());
+    let record = Authentication::Key(victim.public_key().clone());
+    read.verify(&chain, &record, &POLICY).unwrap();
+}
+
+#[test]
+fn the_kind_only_floor_is_not_the_floor_of_a_non_root_burn_or_a_multi_entry_time_lock() {
+    // sdk-rust #32, at the first milestone's values with the asset release.
+    let schedule = FeeSchedule::first_milestone().with_asset_release().unwrap();
+    let burn = OperationKind::Burn;
+    let lock = OperationKind::TimeLockTransfer;
+    let asset_burn = FloorDetail {
+        burns_root: false,
+        ..FloorDetail::default()
+    };
+    // An asset burn of 5,426 bytes with one signature: the size term alone,
+    // ceil((5,426 - 3,000) / 2) x minFee = 1,213 x 3.125 x 10^13; the kind-only floor is 0.
+    assert_eq!(schedule.floor(burn, 5_426, 1).unwrap(), 0);
+    assert_eq!(
+        schedule
+            .floor_detailed(burn, &asset_burn, 5_426, 1)
+            .unwrap(),
+        37_906_250_000_000_000
+    );
+    // A ROOT burn is free either way.
+    assert_eq!(
+        schedule
+            .floor_detailed(burn, &FloorDetail::default(), 5_426, 1)
+            .unwrap(),
+        0
+    );
+    // A time lock with four entries pays the surcharge four times: 96,000 addonBytes more than
+    // the kind-only floor, 3 ROOT at the base rate.
+    let entries = |entries| FloorDetail {
+        entries,
+        ..FloorDetail::default()
+    };
+    let one = schedule.floor(lock, 400, 1).unwrap();
+    assert_eq!(
+        schedule.floor_detailed(lock, &entries(1), 400, 1).unwrap(),
+        one
+    );
+    assert_eq!(
+        schedule.floor_detailed(lock, &entries(0), 400, 1).unwrap(),
+        one
+    );
+    let four = schedule.floor_detailed(lock, &entries(4), 400, 1).unwrap();
+    assert_eq!(four - one, 96_000 * schedule.min_fee());
+    assert_eq!(four - one, 3_000_000_000_000_000_000);
+    // The other kinds ignore the facts.
+    for kind in [OperationKind::Transfer, OperationKind::AssetCreate] {
+        assert_eq!(
+            schedule
+                .floor_detailed(
+                    kind,
+                    &FloorDetail {
+                        burns_root: false,
+                        entries: 9
+                    },
+                    400,
+                    1
+                )
+                .unwrap(),
+            schedule.floor(kind, 400, 1).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_draft_floor_is_the_floor_of_the_facts_of_its_operation() {
+    // The floor a wallet asks for before it builds (`floor_detailed`, `signing_facts_for`) is the
+    // one the draft carries, and the kind-only floor is below it for the two operations.
+    let schedule = FeeSchedule::first_milestone().with_asset_release().unwrap();
+    let builder = builder_with(&facts_all(), 6);
+    let who = key_of("vec/b").address();
+    let gold = AssetId::from_bytes([7; 32]);
+    let entry = TimeLockOutput {
+        recipient: who,
+        amount: Amount::from_base_units(5),
+        unlock_slot: 9,
+    };
+    let lock = builder.time_lock_transfer(gold, &[entry; 4]).unwrap();
+    let burn = builder
+        .burn_asset(gold, Amount::from_base_units(1))
+        .unwrap();
+    let root = builder
+        .burn(Amount::from_base_units(20_000_000_000_000_000))
+        .unwrap();
+    for (draft, detail, understated) in [
+        (
+            &lock,
+            FloorDetail {
+                entries: 4,
+                ..FloorDetail::default()
+            },
+            true,
+        ),
+        (
+            &burn,
+            FloorDetail {
+                burns_root: false,
+                ..FloorDetail::default()
+            },
+            true,
+        ),
+        (&root, FloorDetail::default(), false),
+    ] {
+        let floor = schedule
+            .floor_detailed(
+                draft.kind(),
+                &detail,
+                draft.length(),
+                draft.signature_count(),
+            )
+            .unwrap();
+        assert_eq!(floor, draft.fee_floor().base_units(), "{:?}", draft.kind());
+        let kind_only = schedule
+            .floor(draft.kind(), draft.length(), draft.signature_count())
+            .unwrap();
+        assert_eq!(kind_only < floor, understated, "{:?}", draft.kind());
+        assert_eq!(FloorDetail::of(&draft.unsigned().operation), detail);
+    }
 }

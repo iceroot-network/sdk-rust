@@ -18,7 +18,7 @@ use heartwood_crypto::transactions::verifier::{Authentication, verify_offer_witn
 use heartwood_primitives::amount::Amount as WireAmount;
 use heartwood_primitives::mldsa::CrossCheckPolicy;
 use heartwood_primitives::signing::{SigningScope, SigningTag};
-use heartwood_primitives::{AnyPublicKey, AssetId as WireAsset, SchemeId};
+use heartwood_primitives::{Address, AnyPublicKey, AssetId as WireAsset, SchemeId};
 use iceroot_sdk_core::amount::{Amount, AssetId};
 use serde_json::{Map, Value, json};
 
@@ -201,6 +201,17 @@ impl IdOffer {
     }
 }
 
+/// The node's check of a carried key (`offer_key_mismatch`, `handlers/swap.rs`): the key's address
+/// is the offer's maker.
+fn ensure_carried_key_is_maker(swap: &Swap) -> Result<(), Error> {
+    match swap.carried_key() {
+        Some(key) if Address::from_public_key(key) != *swap.offer().maker() => {
+            Err(BuildProblem::OfferMaker.into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// An offer with the maker's witness: what a `SWAP` carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdSignedOffer {
@@ -235,24 +246,33 @@ impl IdSignedOffer {
         self.swap.to_bytes()
     }
 
-    /// Reads the body of a `SWAP` strictly.
+    /// Reads the body of a `SWAP` strictly, and judges the carried key as the node does
+    /// (`offer_key_mismatch`): a key the offer carries must hash to the maker, or the body is
+    /// refused with [`BuildProblem::OfferMaker`]. Whether the maker's account has a key on chain,
+    /// which makes any carried key a mismatch, only the node's account details tell; the
+    /// signatures are checked by [`IdSignedOffer::verify`].
     pub fn from_bytes(bytes: &[u8], max_witness_entries: u8) -> Result<IdSignedOffer, Error> {
-        Ok(IdSignedOffer {
-            swap: Swap::from_bytes(bytes, max_witness_entries).map_err(refusal)?,
-        })
+        let swap = Swap::from_bytes(bytes, max_witness_entries).map_err(refusal)?;
+        ensure_carried_key_is_maker(&swap)?;
+        Ok(IdSignedOffer { swap })
     }
 
     /// Checks the offer's signatures against the maker's authentication record `record` (the
     /// account key; the account key and the second key; or a multisig account's members, from
     /// the node's account details), over the offer message of `chain`. For a maker whose account
     /// has no keys on chain, the record is the key the offer carries
-    /// ([`IdSignedOffer::carried_key`]) and the key's address must be the maker.
+    /// ([`IdSignedOffer::carried_key`]). Whatever the record, a carried key whose address is not
+    /// the maker is refused first with [`BuildProblem::OfferMaker`] (the node's
+    /// `offer_key_mismatch`), so an offer that names one account and carries another's key is
+    /// never verified.
     pub fn verify(
         &self,
         chain: &IdChain,
         record: &Authentication,
         policy: &CrossCheckPolicy,
     ) -> Result<(), Error> {
+        // The key the offer carries is the maker's, as the node requires, whatever the record is.
+        ensure_carried_key_is_maker(&self.swap)?;
         crate::key::ensure_self_test()?;
         verify_offer_witness(&self.swap, record, &chain.signing_scope()?, policy)
             .map_err(|error| BuildProblem::OfferSignature(error).into())

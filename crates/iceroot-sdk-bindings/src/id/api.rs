@@ -74,7 +74,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::build::kind_from_text;
-use super::chain::{FeeScheduleHandle, IdChainHandle};
+use super::chain::{FeeScheduleHandle, IdChainHandle, floor_detail};
 use super::{decimal_u64, hex_decode, only};
 use crate::api::{request_json, response};
 use crate::error::{BindingError, Result};
@@ -593,17 +593,35 @@ pub fn signing_facts(
     length: u32,
     signatures: u32,
 ) -> Result<String> {
+    signing_facts_for(details, pending, fees, kind, length, signatures, None)
+}
+
+/// [`signing_facts`] with the two facts that decide the floor beyond the kind, as the JSON
+/// object `{ burnsRoot?, entries? }` ([`FeeScheduleHandle::floor_detailed`]): without it the
+/// floor of a `burn` is a ROOT burn's (0) and that of a `time-lock-transfer` counts one entry,
+/// which a burn of another asset and a transfer of several entries understate. With it `feeFloor`
+/// is the floor the node judges by.
+pub fn signing_facts_for(
+    details: &str,
+    pending: &str,
+    fees: &FeeScheduleHandle,
+    kind: &str,
+    length: u32,
+    signatures: u32,
+    detail: Option<&str>,
+) -> Result<String> {
     let details: AccountDetails = serde_json::from_str(details).map_err(|error| {
         BindingError::argument(format!("the details are not an answer: {error}"))
     })?;
     let pending: Vec<Transaction> = serde_json::from_str(pending).map_err(|error| {
         BindingError::argument(format!("the pending transactions are not answers: {error}"))
     })?;
-    let facts = relay::signing_facts(
+    let facts = relay::signing_facts_for(
         &details,
         &pending,
         fees.schedule(),
         kind_from_text(kind)?,
+        &floor_detail(detail)?,
         usize::try_from(length).unwrap_or(usize::MAX),
         usize::try_from(signatures).unwrap_or(usize::MAX),
     )?;

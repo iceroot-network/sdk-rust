@@ -6,7 +6,9 @@ use iceroot_sdk::amount::FormatOptions;
 use iceroot_sdk::api::v2::{Configuration, Fees};
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_id::wire::{OperationKind, addon_key};
-use iceroot_sdk_id::{FeeSchedule, IdAddress, IdCeremony, IdChain, NameRules, amount, relay};
+use iceroot_sdk_id::{
+    FeeSchedule, FloorDetail, IdAddress, IdCeremony, IdChain, NameRules, amount, relay,
+};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -333,13 +335,33 @@ impl FeeScheduleHandle {
 
     /// The least fee, in base units as a decimal string, of a transaction of `kind` (see
     /// [`super::build::kind_from_text`]) that is `length` bytes long with `signatures`
-    /// signatures.
+    /// signatures, by the kind alone.
+    ///
+    /// For `burn` this is a ROOT burn's floor (0) and for `time-lock-transfer` it counts one entry:
+    /// a burn of another asset and a transfer of several entries have a higher floor, which
+    /// [`FeeScheduleHandle::floor_detailed`] gives.
     pub fn floor(&self, kind: &str, length: u32, signatures: u32) -> Result<String> {
+        self.floor_detailed(kind, length, signatures, None)
+    }
+
+    /// [`FeeScheduleHandle::floor`] with the two facts that decide the floor beyond the kind, as
+    /// the JSON object `{ burnsRoot?, entries? }`: `burnsRoot` (true or false; true when left out)
+    /// is whether a `burn` burns ROOT, and `entries` (1 when left out) the number of entries of a
+    /// `time-lock-transfer`. A member that does not apply to `kind` is ignored. With no object this
+    /// is the kind-only floor. The answer is the floor the node judges by.
+    pub fn floor_detailed(
+        &self,
+        kind: &str,
+        length: u32,
+        signatures: u32,
+        detail: Option<&str>,
+    ) -> Result<String> {
         let kind = super::build::kind_from_text(kind)?;
         let floor = self
             .schedule
-            .floor(
+            .floor_detailed(
                 kind,
+                &floor_detail(detail)?,
                 usize::try_from(length).unwrap_or(usize::MAX),
                 usize::try_from(signatures).unwrap_or(usize::MAX),
             )
@@ -351,6 +373,26 @@ impl FeeScheduleHandle {
     pub fn schedule(&self) -> &FeeSchedule {
         &self.schedule
     }
+}
+
+/// The facts that decide a fee floor beyond the kind, from the JSON object `{ burnsRoot?,
+/// entries? }`; none is the kind-only default.
+pub(super) fn floor_detail(detail: Option<&str>) -> Result<FloorDetail> {
+    let mut facts = FloorDetail::default();
+    let Some(text) = detail else {
+        return Ok(facts);
+    };
+    let object = json::parse_object(text, "the fee floor facts")?;
+    if let Some(value) = json::optional(&object, "burnsRoot") {
+        facts.burns_root = value
+            .as_bool()
+            .ok_or_else(|| BindingError::argument("burnsRoot is not true or false"))?;
+    }
+    if json::optional(&object, "entries").is_some() {
+        facts.entries = u32::try_from(json::unsigned(&object, "entries", u64::from(u32::MAX))?)
+            .unwrap_or(u32::MAX);
+    }
+    Ok(facts)
 }
 
 /// Whether `name` meets the syntax and the lists of the name list `version` (1 is the fresh

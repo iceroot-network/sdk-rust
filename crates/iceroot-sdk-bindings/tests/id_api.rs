@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 
 use iceroot_sdk::Profile;
-use iceroot_sdk_bindings::id::api::{PreparedCall, Session, signing_facts};
+use iceroot_sdk_bindings::id::api::{PreparedCall, Session, signing_facts, signing_facts_for};
 use iceroot_sdk_bindings::id::chain::FeeScheduleHandle;
 use iceroot_sdk_bindings::profile;
 use serde_json::{Value, json};
@@ -741,4 +741,68 @@ fn only_the_matching_full_row_has_signed_bytes() {
         Signed::decode_history(&row.to_string()).unwrap_err().code(),
         "InvalidHistoryBytes"
     );
+}
+
+#[test]
+fn the_floor_of_a_burn_and_a_time_lock_is_asked_with_the_facts_that_decide_it() {
+    // sdk-rust #32: at the first milestone's values with the asset release, the kind alone gives 0
+    // for any burn and one entry's surcharge for any time lock.
+    let schedule = FeeScheduleHandle::first_milestone_with_asset_release().unwrap();
+    let details = fixture("account-details.answer.json");
+    let floor_of = |kind: &str, length: u32, detail: Option<&str>| -> u128 {
+        let facts: Value = serde_json::from_str(
+            &signing_facts_for(&details, "[]", &schedule, kind, length, 1, detail).unwrap(),
+        )
+        .unwrap();
+        let direct = schedule.floor_detailed(kind, length, 1, detail).unwrap();
+        assert_eq!(facts["feeFloor"], direct, "{kind}");
+        direct.parse().unwrap()
+    };
+    // The old calls are the kind-only floor, and the new one without facts agrees with them.
+    let kind_only: Value =
+        serde_json::from_str(&signing_facts(&details, "[]", &schedule, "burn", 5426, 1).unwrap())
+            .unwrap();
+    assert_eq!(kind_only["feeFloor"], "0");
+    assert_eq!(schedule.floor("burn", 5426, 1).unwrap(), "0");
+    assert_eq!(floor_of("burn", 5426, None), 0);
+    assert_eq!(floor_of("burn", 5426, Some("{\"burnsRoot\":true}")), 0);
+    // An asset burn of 5,426 bytes pays the size term alone: 1,213 x 3.125 x 10^13.
+    assert_eq!(
+        floor_of("burn", 5426, Some("{\"burnsRoot\":false}")),
+        37_906_250_000_000_000
+    );
+    // A time lock of four entries pays 96,000 addonBytes (3 ROOT) more than the kind-only floor.
+    let one = floor_of("time-lock-transfer", 400, None);
+    assert_eq!(
+        floor_of("time-lock-transfer", 400, Some("{\"entries\":1}")),
+        one
+    );
+    assert_eq!(
+        floor_of("time-lock-transfer", 400, Some("{\"entries\":4}")) - one,
+        3_000_000_000_000_000_000
+    );
+    // The facts of another kind are ignored; wrong facts are refused.
+    assert_eq!(
+        floor_of(
+            "transfer",
+            5426,
+            Some("{\"burnsRoot\":false,\"entries\":9}")
+        ),
+        floor_of("transfer", 5426, None)
+    );
+    for bad in [
+        "[]",
+        "{\"burnsRoot\":\"no\"}",
+        "{\"entries\":-1}",
+        "{\"entries\":4294967296}",
+    ] {
+        assert_eq!(
+            schedule
+                .floor_detailed("burn", 1, 1, Some(bad))
+                .unwrap_err()
+                .code(),
+            "InvalidArgument",
+            "{bad}"
+        );
+    }
 }

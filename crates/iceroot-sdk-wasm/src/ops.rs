@@ -677,7 +677,10 @@ pub fn fees_new(fees: &str) -> Result<u32> {
 /// The nonce, whether the transaction carries the account key, and the fee floor of an account's
 /// next transaction (JSON `{ nonce, confirmedNonce, carriesKey, feeFloor }`; `confirmedNonce` is
 /// the one an offer names), from the decoded `accountDetails`
-/// answer and the account's pending transactions.
+/// answer and the account's pending transactions. `detail` is the JSON object
+/// `{ burnsRoot?, entries? }` that states what decides the floor of a `burn` (is the asset ROOT)
+/// and of a `time-lock-transfer` (its entries); without it the floor is the kind's alone (a ROOT
+/// burn, one entry).
 pub fn signing_facts(
     details: &str,
     pending: &str,
@@ -685,11 +688,12 @@ pub fn signing_facts(
     kind: &str,
     length: u32,
     signatures: u32,
+    detail: Option<&str>,
 ) -> Result<String> {
     with(|state| {
         let schedule = state.fees.items.get(&fees).ok_or_else(released)?;
-        iceroot_sdk_bindings::id::api::signing_facts(
-            details, pending, schedule, kind, length, signatures,
+        iceroot_sdk_bindings::id::api::signing_facts_for(
+            details, pending, schedule, kind, length, signatures, detail,
         )
     })
 }

@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::chain::IdChain;
 use crate::error::{BuildProblem, ChainProblem, Error, FeeProblem};
-use crate::fee::FeeSchedule;
+use crate::fee::{FeeSchedule, FloorDetail};
 
 const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1";
 
@@ -296,11 +296,38 @@ pub struct SigningFacts {
 /// (`mempool_nonce`) and the nonces of `pending`, its transactions read from `/mempool/transaction`;
 /// the node's pool nonce is local to the node that answered, so with several relays a signer
 /// asks each one. The floor is `schedule`'s ([`fee_schedule`] or [`fee_schedule_for_next_block`]).
+///
+/// The floor is the kind-only one ([`FeeSchedule::floor`]): for a `BURN` it is a ROOT burn's (0)
+/// and for a `TIME_LOCK_TRANSFER` it counts one entry, which a burn of another asset and a
+/// transfer of several entries understate. For those two kinds use [`signing_facts_for`].
 pub fn signing_facts(
     details: &AccountDetails,
     pending: &[Transaction],
     schedule: &FeeSchedule,
     kind: OperationKind,
+    length: usize,
+    signatures: usize,
+) -> Result<SigningFacts, Error> {
+    signing_facts_for(
+        details,
+        pending,
+        schedule,
+        kind,
+        &FloorDetail::default(),
+        length,
+        signatures,
+    )
+}
+
+/// [`signing_facts`] with the two facts that decide the floor beyond the kind (see
+/// [`FloorDetail`]): whether a `BURN` burns ROOT, and how many entries a `TIME_LOCK_TRANSFER`
+/// has. The floor is the one the node judges by ([`FeeSchedule::floor_detailed`]).
+pub fn signing_facts_for(
+    details: &AccountDetails,
+    pending: &[Transaction],
+    schedule: &FeeSchedule,
+    kind: OperationKind,
+    detail: &FloorDetail,
     length: usize,
     signatures: usize,
 ) -> Result<SigningFacts, Error> {
@@ -311,6 +338,6 @@ pub fn signing_facts(
         nonce,
         confirmed_nonce: details.nonce,
         carries_key: nonce == 1,
-        fee_floor: schedule.floor(kind, length, signatures)?,
+        fee_floor: schedule.floor_detailed(kind, detail, length, signatures)?,
     })
 }

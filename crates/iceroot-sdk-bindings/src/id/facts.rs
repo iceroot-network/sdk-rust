@@ -114,8 +114,8 @@ pub fn declaration_build(declaration: &str) -> Result<String> {
     .map_err(declaration_error)
 }
 
-/// `text` safe to show: every character of the categories a declaration refuses (control, format,
-/// line and paragraph separators, space separators other than U+0020) is written as `\u{XXXX}`,
+/// `text` safe to show: every character that a reader could not see (the categories a declaration
+/// refuses, every default-ignorable code point and the braille blank) is written as `\u{XXXX}`,
 /// and a backslash as `\\`. A display shows any text a validator chose through this.
 pub fn declaration_escape(text: &str) -> String {
     escape_for_display(text)

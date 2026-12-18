@@ -382,3 +382,71 @@ fn a_text_a_validator_chose_is_shown_escaped() {
     assert_eq!(escape_for_display("no\u{a0}break"), "no\\u{00A0}break");
     assert_eq!(escape_for_display("Zürich 🙂"), "Zürich 🙂");
 }
+
+#[test]
+fn a_text_that_is_drawn_as_nothing_or_as_a_blank_is_shown_escaped() {
+    // The characters that a reader sees as blank or not at all, though they are not control, format or separator characters.
+    for (character, written) in [
+        ('\u{3164}', "\\u{3164}"),
+        ('\u{ffa0}', "\\u{FFA0}"),
+        ('\u{2800}', "\\u{2800}"),
+        ('\u{115f}', "\\u{115F}"),
+        ('\u{1160}', "\\u{1160}"),
+        ('\u{180b}', "\\u{180B}"),
+        ('\u{180c}', "\\u{180C}"),
+        ('\u{180d}', "\\u{180D}"),
+        ('\u{fe0f}', "\\u{FE0F}"),
+        ('\u{34f}', "\\u{034F}"),
+        ('\u{e0100}', "\\u{E0100}"),
+    ] {
+        assert_eq!(
+            escape_for_display(&format!("42{character}")),
+            format!("42{written}")
+        );
+    }
+    // Ordinary text, accents and an emoji without a selector are shown as they are.
+    assert_eq!(escape_for_display("Zu\u{308}rich"), "Zu\u{308}rich");
+    assert_eq!(
+        escape_for_display("Hello, world 123 \u{f1} \u{e9} \u{65e5}\u{672c}\u{8a9e}"),
+        "Hello, world 123 \u{f1} \u{e9} \u{65e5}\u{672c}\u{8a9e}"
+    );
+}
+
+/// The table of the asset specification (`assets.md`, section 3): no code point of it is ever shown as it is.
+#[test]
+fn every_code_point_of_the_specification_table_is_escaped() {
+    const TABLE: [(u32, u32); 22] = [
+        (0x0000, 0x001f),
+        (0x007f, 0x009f),
+        (0x00ad, 0x00ad),
+        (0x034f, 0x034f),
+        (0x061c, 0x061c),
+        (0x115f, 0x1160),
+        (0x17b4, 0x17b5),
+        (0x180b, 0x180f),
+        (0x200b, 0x200f),
+        (0x2028, 0x2029),
+        (0x202a, 0x202e),
+        (0x2060, 0x206f),
+        (0x2800, 0x2800),
+        (0x3164, 0x3164),
+        (0xfe00, 0xfe0f),
+        (0xfeff, 0xfeff),
+        (0xffa0, 0xffa0),
+        (0xfff0, 0xfff8),
+        (0xfff9, 0xfffb),
+        (0x1bca0, 0x1bca3),
+        (0x1d173, 0x1d17a),
+        (0xe0000, 0xe0fff),
+    ];
+    let mut checked = 0;
+    for (first, last) in TABLE {
+        for code in first..=last {
+            let character = char::from_u32(code).expect("a scalar value");
+            let shown = escape_for_display(&format!("42{character}"));
+            assert_eq!(shown, format!("42\\u{{{code:04X}}}"), "{code:04X}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 4245);
+}

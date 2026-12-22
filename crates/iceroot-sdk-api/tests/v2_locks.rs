@@ -324,6 +324,124 @@ fn the_asset_list_can_be_filtered_by_creator_and_symbol() {
 }
 
 #[test]
+fn a_filtered_asset_list_must_match_its_creator_and_symbol_filters() {
+    let native_asset = |id: &str, symbol: &str, creator: &str| {
+        json!({
+            "currency": {
+                "symbol": symbol,
+                "decimals": 6,
+                "metadata": { "asset_id": id }
+            },
+            "counters": {
+                "issued": "1000",
+                "burned": "0",
+                "migrated_out": "0",
+                "hosted": "1000"
+            },
+            "supply": "1000",
+            "name": "Gold",
+            "supply_policy": "fixed",
+            "metadata": null,
+            "authorities": { "asset": { "holder": creator, "pending": null } },
+            "locked": "0",
+            "created": {
+                "transaction_identifier": { "hash": TX },
+                "height": 2,
+                "creator": creator
+            }
+        })
+    };
+    let root_asset = || {
+        json!({
+            "currency": {
+                "symbol": "ROOT",
+                "decimals": 18,
+                "metadata": { "asset_id": "00".repeat(32) }
+            },
+            "counters": {
+                "issued": "100000001800000000000000000",
+                "burned": "0",
+                "migrated_out": "0",
+                "hosted": "100000001800000000000000000"
+            },
+            "supply": "100000001800000000000000000",
+            "root": {
+                "block_rewards": "1800000000000000000",
+                "burned_fees": "0",
+                "donations": "90000000000000000"
+            }
+        })
+    };
+    let page = |assets: Vec<Value>| {
+        let total = assets.len();
+        json!({
+            "block_identifier": stamp(),
+            "timestamp": 1_767_225_608_000_u64,
+            "assets": assets,
+            "total_count": total
+        })
+    };
+    let gold_by_alice = page(vec![native_asset(ASSET, "GOLD", ALICE)]);
+    let gold_by_bob = page(vec![native_asset(ASSET, "GOLD", BOB)]);
+    let silver_by_alice = page(vec![native_asset(ASSET, "SILVER", ALICE)]);
+    let root_only = page(vec![root_asset()]);
+    let empty = page(vec![]);
+
+    // Matching creator (including uppercase input) and matching symbol pass.
+    let by_both = api()
+        .asset_list_filtered(
+            Paging::first(),
+            Some(&ALICE.to_ascii_uppercase()),
+            Some("GOLD"),
+        )
+        .unwrap();
+    assert_eq!(by_both.decode(&ok(&gold_by_alice)).unwrap().assets.len(), 1);
+    assert!(by_both.decode(&ok(&empty)).unwrap().assets.is_empty());
+    // Filtering by symbol ROOT alone accepts ROOT.
+    let root_symbol = api()
+        .asset_list_filtered(Paging::first(), None, Some("ROOT"))
+        .unwrap();
+    assert_eq!(root_symbol.decode(&ok(&root_only)).unwrap().assets.len(), 1);
+
+    // Wrong creator, ROOT (no creator), or wrong symbol is refused.
+    let by_creator = api()
+        .asset_list_filtered(Paging::first(), Some(ALICE), None)
+        .unwrap();
+    let wrong_creator = by_creator.decode(&ok(&gold_by_bob));
+    assert!(
+        matches!(wrong_creator, Err(Error::BadResponse { .. })),
+        "expected BadResponse for wrong creator, got {wrong_creator:?}"
+    );
+    assert!(matches!(
+        by_creator.decode(&ok(&root_only)),
+        Err(Error::BadResponse { .. })
+    ));
+    let by_symbol = api()
+        .asset_list_filtered(Paging::first(), None, Some("GOLD"))
+        .unwrap();
+    assert!(matches!(
+        by_symbol.decode(&ok(&silver_by_alice)),
+        Err(Error::BadResponse { .. })
+    ));
+    assert!(matches!(
+        by_symbol.decode(&ok(&root_only)),
+        Err(Error::BadResponse { .. })
+    ));
+    assert!(matches!(
+        by_both.decode(&ok(&gold_by_bob)),
+        Err(Error::BadResponse { .. })
+    ));
+    assert!(matches!(
+        by_both.decode(&ok(&silver_by_alice)),
+        Err(Error::BadResponse { .. })
+    ));
+    assert!(matches!(
+        by_both.decode(&ok(&root_only)),
+        Err(Error::BadResponse { .. })
+    ));
+}
+
+#[test]
 fn a_fee_estimate_can_ask_for_units() {
     let query = FeeQuery {
         operation: "TIME_LOCK_TRANSFER".to_owned(),

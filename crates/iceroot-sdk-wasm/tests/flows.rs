@@ -336,6 +336,105 @@ fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
 }
 
 #[test]
+fn a_transaction_the_relay_already_has_counts_as_sent_only_when_the_answer_names_it() {
+    let (link, fees, key, _) = linked(&profile());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let other_hash = "ab".repeat(32);
+
+    let sign_tx = |nonce: &str| {
+        let drafted = parse(&ops::draft_transfer(link, fees, key, nonce, &outputs, None).unwrap());
+        let signed = parse(
+            &ops::sign(
+                drafted["draft"].as_u64().unwrap() as u32,
+                drafted["digest"].as_str().unwrap(),
+            )
+            .unwrap(),
+        );
+        let handle = signed["signed"].as_u64().unwrap() as u32;
+        let id = signed["id"].as_str().unwrap().to_owned();
+        let req = parse(&ops::submit_request(link, handle).unwrap());
+        let call = req["call"].as_u64().unwrap() as u32;
+        (handle, id, call)
+    };
+
+    let refusal_body = |refusal: &str, hash: Option<&str>| {
+        let mut entry = json!({
+            "index": 0,
+            "error": {
+                "code": 3000,
+                "message": "transaction_refused",
+                "retriable": false,
+                "details": { "refusal": refusal }
+            }
+        });
+        if let Some(hash) = hash {
+            entry["transaction_identifier"] = json!({ "hash": hash });
+        }
+        json!({
+            "accepted": [],
+            "broadcast": [],
+            "excess": [],
+            "invalid": [entry]
+        })
+        .to_string()
+    };
+
+    // `already_in_pool` and `already_confirmed` with this transaction's own id return
+    // `{ id, broadcast: false }` and spend the signed handle.
+    for (nonce, refusal) in [("1", "already_in_pool"), ("2", "already_confirmed")] {
+        let (handle, id, call) = sign_tx(nonce);
+        let body = refusal_body(refusal, Some(&id));
+        let outcome = parse(
+            &ops::submit_outcome(handle, call, 422, "[]", body.as_bytes())
+                .unwrap_or_else(|error| panic!("{refusal} with matching id failed: {error:?}")),
+        );
+        assert_eq!(outcome["id"], id, "{refusal}");
+        assert_eq!(outcome["broadcast"], false, "{refusal}");
+        assert_eq!(
+            code(&ops::submit_request(link, handle).unwrap_err()),
+            "KeyReleased",
+            "{refusal} must spend the signed handle"
+        );
+        ops::call_release(call).unwrap();
+    }
+
+    // Without an id, or with another transaction's id, `already_in_pool` and `already_confirmed`
+    // return `NoVerdict` (never `NotSent`) and leave the signed handle alive.
+    let (handle, id, call) = sign_tx("3");
+    for refusal in ["already_in_pool", "already_confirmed"] {
+        for given in [None, Some(other_hash.as_str())] {
+            let body = refusal_body(refusal, given);
+            let error = ops::submit_outcome(handle, call, 422, "[]", body.as_bytes()).unwrap_err();
+            assert_eq!(
+                code(&error),
+                "NoVerdict",
+                "{refusal} with id {given:?} must be NoVerdict, got {error:?}"
+            );
+        }
+    }
+
+    // Control: another refusal (`fee_below_floor`) still returns `NotSent` and keeps the handle.
+    for given in [Some(id.as_str()), None] {
+        let body = refusal_body("fee_below_floor", given);
+        let error = ops::submit_outcome(handle, call, 422, "[]", body.as_bytes()).unwrap_err();
+        assert_eq!(code(&error), "NotSent");
+        assert_eq!(error.details()["refusal"], "fee_below_floor");
+    }
+    // The handle is still alive after all non-accepting outcomes.
+    let accepted = json!({
+        "accepted": [{ "hash": id }],
+        "broadcast": [{ "hash": id }],
+        "excess": [],
+        "invalid": []
+    })
+    .to_string();
+    let sent = parse(&ops::submit_outcome(handle, call, 200, "[]", accepted.as_bytes()).unwrap());
+    assert_eq!(sent["id"], id);
+    assert_eq!(sent["broadcast"], true);
+    ops::lock().unwrap();
+}
+
+#[test]
 fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
     let (link, fees, key, _) = linked(&profile());
     let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();

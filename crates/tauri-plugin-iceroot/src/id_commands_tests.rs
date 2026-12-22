@@ -51,6 +51,8 @@ struct Relay {
     account_nonces: Arc<Mutex<std::collections::HashMap<String, (u64, u64)>>>,
     /// The refusal code `/transaction/submit` names for the transaction while `accept` is none.
     refusal: Arc<Mutex<Option<String>>>,
+    /// The `transaction_identifier` hash included on that refusal, when set.
+    refusal_id: Arc<Mutex<Option<String>>>,
     /// What `/network/configuration` answers.
     configuration: Arc<Mutex<String>>,
     /// A route that waits this many milliseconds before it answers.
@@ -70,10 +72,12 @@ impl Relay {
         let nonces = Arc::new(Mutex::new((4, 6)));
         let account_nonces = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let refusal = Arc::new(Mutex::new(None));
+        let refusal_id = Arc::new(Mutex::new(None));
         let configuration = Arc::new(Mutex::new(CONFIGURATION.to_owned()));
         let slow = Arc::new(Mutex::new(None));
         let fees = Arc::new(Mutex::new(FEES.to_owned()));
         let f = fees.clone();
+        let rid = refusal_id.clone();
         let (s, v, a, n, r, c, w) = (
             stop.clone(),
             seen.clone(),
@@ -182,15 +186,21 @@ impl Relay {
                         ),
                         None => {
                             let invalid = match r.lock().unwrap().clone() {
-                                Some(code) => json!([{
-                                    "index": 0,
-                                    "error": {
-                                        "code": 3000,
-                                        "message": "transaction_refused",
-                                        "retriable": false,
-                                        "details": { "refusal": code }
+                                Some(code) => {
+                                    let mut entry = json!({
+                                        "index": 0,
+                                        "error": {
+                                            "code": 3000,
+                                            "message": "transaction_refused",
+                                            "retriable": false,
+                                            "details": { "refusal": code }
+                                        }
+                                    });
+                                    if let Some(hash) = rid.lock().unwrap().clone() {
+                                        entry["transaction_identifier"] = json!({ "hash": hash });
                                     }
-                                }]),
+                                    json!([entry])
+                                }
                                 None => json!([]),
                             };
                             (
@@ -227,6 +237,7 @@ impl Relay {
             nonces,
             account_nonces,
             refusal,
+            refusal_id,
             configuration,
             slow,
             fees,
@@ -1762,6 +1773,65 @@ fn a_refusal_of_the_transaction_reaches_the_page_as_the_nodes_stable_code_only()
     assert_eq!(error.details()["reason"], "fee_below_floor");
     // Kept for another send, as after any failure.
     *relay.refusal.lock().unwrap() = None;
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed)).unwrap().id,
+        signed.id
+    );
+}
+
+#[test]
+fn a_transaction_the_relay_already_has_counts_as_sent_only_when_the_answer_names_it() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let other_hash = "ab".repeat(32);
+
+    // `already_in_pool` and `already_confirmed` with this transaction's own id succeed with
+    // `broadcast: false` and spend the signed handle.
+    for code in ["already_in_pool", "already_confirmed"] {
+        let draft = transfer(&state, &page, link, key, Some(code));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        *relay.refusal.lock().unwrap() = Some(code.to_owned());
+        *relay.refusal_id.lock().unwrap() = Some(signed.id.clone());
+        let sent = run(id::submit(&state, &page, signed.signed))
+            .unwrap_or_else(|error| panic!("{code} with matching id failed: {error:?}"));
+        assert_eq!(sent.id, signed.id, "{code}");
+        assert!(!sent.broadcast, "{code}");
+        assert_eq!(
+            run(id::submit(&state, &page, signed.signed))
+                .unwrap_err()
+                .code(),
+            "KeyReleased",
+            "{code} must spend the signed handle"
+        );
+    }
+
+    // Without an id, or with another transaction's id, `already_in_pool` and `already_confirmed`
+    // are never reported as "not sent" and do not spend the handle: the outcome stays unknown.
+    let draft = transfer(&state, &page, link, key, Some("unknown-id"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    for code in ["already_in_pool", "already_confirmed"] {
+        for given in [None, Some(other_hash.clone())] {
+            *relay.refusal.lock().unwrap() = Some(code.to_owned());
+            *relay.refusal_id.lock().unwrap() = given.clone();
+            let error = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+            assert_eq!(
+                error.code(),
+                "BadResponse",
+                "{code} with id {given:?} must be BadResponse, not {:?}",
+                error.code()
+            );
+        }
+    }
+
+    // Control: another refusal (`fee_below_floor`) still reports `NotSent` and keeps the handle.
+    *relay.refusal.lock().unwrap() = Some("fee_below_floor".to_owned());
+    *relay.refusal_id.lock().unwrap() = Some(signed.id.clone());
+    let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(refused.code(), "NotSent");
+    assert_eq!(refused.details()["refusal"], "fee_below_floor");
+    *relay.refusal.lock().unwrap() = None;
+    *relay.refusal_id.lock().unwrap() = None;
     *relay.accept.lock().unwrap() = Some(signed.id.clone());
     assert_eq!(
         run(id::submit(&state, &page, signed.signed)).unwrap().id,

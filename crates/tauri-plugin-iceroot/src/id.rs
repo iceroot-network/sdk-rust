@@ -74,7 +74,8 @@ pub(crate) struct SignedInfo {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SubmitInfo {
     pub(crate) id: String,
-    /// Whether the relay also passed the transaction on to its peers.
+    /// Whether this call also passed the transaction on to peers (`false` when the relay did not
+    /// forward it or already had it in its pool or in the chain).
     pub(crate) broadcast: bool,
 }
 
@@ -1411,9 +1412,11 @@ pub(crate) fn sign_name_authorization(
     state.deliver(page, AuthorizationInfo { authorization })
 }
 
-/// Sends the signed transaction to its link's relay. On success the signed transaction is spent;
-/// on any failure it is kept, so the holder can send the same bytes again (a transaction the node
-/// already has is refused, never applied twice).
+/// Sends the signed transaction to its link's relay. On admission, or when the relay answers
+/// `already_in_pool` or `already_confirmed` naming this transaction, the call succeeds
+/// (`broadcast` is `false` when already known) and the signed transaction is spent; on any failure
+/// it is kept, so the holder can send the same bytes again (a transaction the node already has is
+/// never applied twice).
 pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<SubmitInfo> {
     let (bytes, id, link) = state.with(&page.label, |handles| {
         handles

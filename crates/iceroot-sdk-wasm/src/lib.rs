@@ -1053,7 +1053,10 @@ pub fn submit_request(link: u32, signed: u32) -> Result<String, JsValue> {
     Ok(ops::submit_request(link, signed)?)
 }
 
-/// Reads the relay's answer to a submission: JSON `{ id, broadcast }`, or `NotSent`.
+/// Reads the relay's answer to a submission: JSON `{ id, broadcast }` (including `broadcast: false`
+/// when the relay answers `already_in_pool` or `already_confirmed` naming this transaction, which
+/// spends the handle), `NoVerdict` when the answer holds no verdict for this transaction, or
+/// `NotSent` for another refusal.
 #[wasm_bindgen(js_name = submitOutcome)]
 pub fn submit_outcome(
     signed: u32,

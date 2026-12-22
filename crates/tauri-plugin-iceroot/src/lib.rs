@@ -51,7 +51,8 @@ mod state;
 mod wallet;
 
 /// Where an application keeps the profiles its wallets are saved under. Registered with
-/// [`init_with_source`], it makes every command that takes a profile take a profile id instead:
+/// [`init_with_source`], it makes every command that takes a profile take a profile id instead
+/// (`profile_capabilities`, which only inspects a profile, accepts either a saved id or JSON):
 /// the relay, the indexer and the chain pin are what the application saved, never what the page
 /// says. `data_dir` is the application's data directory.
 pub trait ProfileSource: Send + Sync + 'static {
@@ -180,7 +181,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 }
 
 /// The plugin with a [`ProfileSource`]: commands that take a profile take a profile id the source
-/// resolves.
+/// resolves (`profile_capabilities`, which only inspects a profile, accepts either a saved id or
+/// JSON).
 pub fn init_with_source<R: Runtime>(source: impl ProfileSource) -> TauriPlugin<R> {
     plugin(Some(Box::new(source)))
 }

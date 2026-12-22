@@ -2087,6 +2087,107 @@ fn with_a_profile_source_a_command_names_a_saved_profile_and_never_sends_a_relay
 }
 
 #[test]
+fn profile_capabilities_accepts_a_saved_profile_id_as_well_as_json() {
+    use tauri::Manager;
+
+    let relay = Relay::start();
+    let saved = iceroot_sdk_bindings::profile::to_json(&relay.profile());
+    let state = Iceroot::new(Some(Box::new(Saved(vec![("saved", saved.clone())]))));
+
+    // `described` resolves saved ids and still accepts JSON, while refusing unknown ids as
+    // `InvalidProfile`.
+    let by_id = state.described(None, "saved").unwrap();
+    assert_eq!(by_id.endpoints().relays, vec![relay.url.clone()]);
+    let by_json = state.described(None, &saved).unwrap();
+    assert_eq!(by_json.endpoints().relays, vec![relay.url.clone()]);
+    assert!(state.described(None, &format!("  {saved}")).is_ok());
+    for unknown in ["other", ""] {
+        assert_eq!(
+            state.described(None, unknown).unwrap_err().code(),
+            "InvalidProfile"
+        );
+    }
+    assert_eq!(
+        state.described(None, "{}").unwrap_err().code(),
+        "InvalidArgument"
+    );
+    assert!(Iceroot::default().described(None, &saved).is_ok());
+    assert_eq!(
+        Iceroot::default()
+            .described(None, "other")
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+
+    // End-to-end through the `profile_capabilities` command with a registered `ProfileSource`.
+    let app = tauri::test::mock_builder()
+        .plugin(crate::init_with_source(Saved(vec![(
+            "saved",
+            saved.clone(),
+        )])))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let webview: tauri::Webview<_> = window.as_ref().clone();
+    let from_id = run(crate::commands::profile_capabilities(
+        webview.clone(),
+        app.state::<Iceroot>(),
+        "saved".to_owned(),
+    ))
+    .unwrap();
+    let from_json = run(crate::commands::profile_capabilities(
+        webview.clone(),
+        app.state::<Iceroot>(),
+        saved.clone(),
+    ))
+    .unwrap();
+    assert_eq!(from_id, from_json);
+    assert!(!from_id.is_empty());
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            webview,
+            app.state::<Iceroot>(),
+            "other".to_owned(),
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidProfile"
+    );
+
+    // Without a `ProfileSource`, JSON works and a bare name is refused as invalid JSON.
+    let plain = tauri::test::mock_builder()
+        .plugin(crate::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let plain_window = tauri::WebviewWindowBuilder::new(&plain, "main", Default::default())
+        .build()
+        .unwrap();
+    let plain_webview: tauri::Webview<_> = plain_window.as_ref().clone();
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            plain_webview.clone(),
+            plain.state::<Iceroot>(),
+            saved,
+        ))
+        .unwrap(),
+        from_json
+    );
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            plain_webview,
+            plain.state::<Iceroot>(),
+            "saved".to_owned(),
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidArgument"
+    );
+}
+
+#[test]
 fn a_relay_that_answers_as_another_chain_after_the_signing_is_not_handed_the_transaction() {
     let relay = Relay::start();
     let (state, page, key, link) = setup(&relay);

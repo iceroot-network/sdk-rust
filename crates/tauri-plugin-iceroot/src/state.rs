@@ -248,6 +248,29 @@ impl Iceroot {
         Ok(iceroot_sdk_bindings::profile::from_json(&json)?)
     }
 
+    /// The profile described by `named`, for commands that only inspect it: a saved profile id
+    /// when a source knows it, or the profile's JSON otherwise. Without a registered source `named`
+    /// is always JSON; with one, text that is neither a saved id nor a JSON object is refused with
+    /// `InvalidProfile`.
+    pub(crate) fn described(
+        &self,
+        data_dir: Option<&std::path::Path>,
+        named: &str,
+    ) -> Result<iceroot_sdk::Profile> {
+        if let Some(source) = &self.source {
+            if let Some(json) = source.profile(data_dir, named) {
+                return Ok(iceroot_sdk_bindings::profile::from_json(&json)?);
+            }
+            if !named.trim_start().starts_with('{') {
+                return Err(Error::coded(
+                    "InvalidProfile",
+                    "the profile is not one this wallet saved",
+                ));
+            }
+        }
+        Ok(iceroot_sdk_bindings::profile::from_json(named)?)
+    }
+
     /// A new number for a handle, never used before in this process.
     pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed).saturating_add(1)

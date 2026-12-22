@@ -1,5 +1,6 @@
 //! The requests of the relay's routes and the readers of their answers.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -11,7 +12,7 @@ use super::finality_routes::{block_ok, pool_transaction_ok, status_ok};
 use super::records::Asked;
 use super::scalar::Hash32;
 use super::types::{
-    AccountBalance, AccountDetails, AllBalances, BLOCKCHAIN, BlockAnswer, BlockIdentifier,
+    AccountBalance, AccountDetails, AllBalances, Amount, BLOCKCHAIN, BlockAnswer, BlockIdentifier,
     Configuration, Currency, FeeQuery, Fees, MempoolPage, NetworkList, PartialBlockIdentifier,
     Status, Transaction, TransactionAnswer, TransactionMetadata,
 };
@@ -746,7 +747,7 @@ impl Api {
 
     /// `/account/balance`: the balances of an account, at the tip or at `block` (the relay keeps
     /// no history and refuses another block than the tip). With `currencies`, exactly those, in
-    /// order; without, ROOT and every other asset the account holds.
+    /// order; without, ROOT first and every other asset the account holds, each once.
     pub fn account_balance(
         &self,
         address: &str,
@@ -761,14 +762,7 @@ impl Api {
             |response, context| {
                 let answer: AccountBalance = read(response)?;
                 check_stamp(context, &answer.block_identifier)?;
-                let held = answer.balances.iter().map(|b| b.currency.metadata.asset_id);
-                let listed = if context.currencies.is_empty() {
-                    answer.balances.first().is_some_and(|first| {
-                        first.currency.metadata.asset_id == Hash32::from_bytes([0; 32])
-                    })
-                } else {
-                    held.eq(context.currencies.iter().copied())
-                };
+                let listed = spendable_listed(&answer.balances, &context.currencies);
                 let credit = answer
                     .balances
                     .iter()
@@ -781,7 +775,10 @@ impl Api {
         ))
     }
 
-    /// `/account/all-balances`: the balances of an account by kind.
+    /// `/account/all-balances`: the balances of an account by kind (`spendable` first, followed by
+    /// `locked_as_sender` and `locked_as_recipient` where locks are in force). With `currencies`,
+    /// `spendable` holds exactly those in order; without, ROOT first and every other asset held,
+    /// each once. Lock groups hold one entry per locked asset and are not filtered by `currencies`.
     pub fn account_all_balances(
         &self,
         address: &str,
@@ -801,11 +798,28 @@ impl Api {
                     .iter()
                     .flat_map(|group| &group.balances)
                     .all(|b| b.value.non_negative().is_some());
-                if credit {
-                    Ok(answer)
-                } else {
-                    Err(Error::bad(200, "a balance is negative"))
+                if !credit {
+                    return Err(Error::bad(200, "a balance is negative"));
                 }
+                let mut kinds = BTreeSet::new();
+                let groups_ok = answer
+                    .account_balances
+                    .first()
+                    .is_some_and(|first| first.balance_type == "spendable")
+                    && answer.account_balances.iter().all(|group| {
+                        if !kinds.insert(group.balance_type.as_str()) {
+                            return false;
+                        }
+                        if group.balance_type == "spendable" {
+                            spendable_listed(&group.balances, &context.currencies)
+                        } else {
+                            unique_assets(&group.balances)
+                        }
+                    });
+                if !groups_ok {
+                    return Err(Error::bad(200, "the balances are not the ones asked for"));
+                }
+                Ok(answer)
             },
         ))
     }
@@ -838,6 +852,27 @@ impl Api {
                 }
             },
         ))
+    }
+}
+
+fn unique_assets(balances: &[Amount]) -> bool {
+    let mut seen = BTreeSet::new();
+    balances
+        .iter()
+        .all(|b| seen.insert(b.currency.metadata.asset_id))
+}
+
+fn spendable_listed(balances: &[Amount], asked: &[Hash32]) -> bool {
+    if asked.is_empty() {
+        balances
+            .first()
+            .is_some_and(|first| first.currency.metadata.asset_id == Hash32::from_bytes([0; 32]))
+            && unique_assets(balances)
+    } else {
+        balances
+            .iter()
+            .map(|b| b.currency.metadata.asset_id)
+            .eq(asked.iter().copied())
     }
 }
 

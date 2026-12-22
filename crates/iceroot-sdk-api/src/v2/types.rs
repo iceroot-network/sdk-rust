@@ -931,7 +931,7 @@ pub struct AccountBalance {
 pub struct BalanceGroup {
     /// The balances of this kind.
     pub balances: Vec<Amount>,
-    /// `spendable` today.
+    /// `spendable`, and where locks are in force `locked_as_sender` or `locked_as_recipient`.
     pub balance_type: String,
     /// Fields per kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]

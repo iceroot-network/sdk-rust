@@ -95,6 +95,47 @@ fn a_lock_is_read_by_its_id() {
 }
 
 #[test]
+fn a_missing_lock_is_decoded_as_lock_not_found() {
+    let body = json!({
+        "code": 2006,
+        "message": "lock_not_found",
+        "retriable": false,
+    });
+    let err = api()
+        .lock(hash(LOCK))
+        .decode(&Response::new(404, body.to_string()))
+        .unwrap_err();
+    let iceroot_sdk_api::v2::Error::Node(node) = err else {
+        panic!("expected Node error, got {err:?}");
+    };
+    assert_eq!(node.status, 404);
+    assert_eq!(node.code, iceroot_sdk_api::v2::ErrorCode::LockNotFound);
+    assert_eq!(node.code.code(), 2006);
+    assert_eq!(node.code.message(), Some("lock_not_found"));
+    assert_eq!(node.code.http_status(), Some(404));
+    assert!(!node.retriable);
+
+    // Mismatched status or message for 2006 is rejected as BadResponse.
+    assert!(matches!(
+        api()
+            .lock(hash(LOCK))
+            .decode(&Response::new(500, body.to_string())),
+        Err(iceroot_sdk_api::v2::Error::BadResponse { status: 500, .. })
+    ));
+    let wrong_msg = json!({
+        "code": 2006,
+        "message": "wrong_name",
+        "retriable": false,
+    });
+    assert!(matches!(
+        api()
+            .lock(hash(LOCK))
+            .decode(&Response::new(404, wrong_msg.to_string())),
+        Err(iceroot_sdk_api::v2::Error::BadResponse { status: 404, .. })
+    ));
+}
+
+#[test]
 fn a_lock_that_is_not_the_one_asked_or_disagrees_with_itself_is_refused() {
     let call = api().lock(hash(TX));
     assert!(call.decode(&ok(&time_lock())).is_err());

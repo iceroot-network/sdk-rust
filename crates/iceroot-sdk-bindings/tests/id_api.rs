@@ -410,6 +410,26 @@ fn the_rate_limit_is_a_typed_value_and_the_nodes_errors_keep_their_table() {
 }
 
 #[test]
+fn a_missing_lock_carries_the_lock_not_found_message() {
+    let lock_id = "22".repeat(32);
+    let call = session()
+        .prepare("lock", &json!({ "lockId": lock_id }).to_string())
+        .unwrap();
+    let body = json!({
+        "code": 2006,
+        "message": "lock_not_found",
+        "retriable": false,
+    })
+    .to_string();
+    let error = call.decode(404, "", body.as_bytes()).unwrap_err();
+    assert_eq!(error.code(), "Node");
+    assert_eq!(error.details()["status"], 404);
+    assert_eq!(error.details()["code"], 2006);
+    assert_eq!(error.details()["message"], "lock_not_found");
+    assert_eq!(error.details()["retriable"], false);
+}
+
+#[test]
 fn a_verdict_of_a_submission_keeps_its_typed_refusals() {
     let call = session()
         .prepare("submit", r#"{"transactions":["0102030405","06070809"]}"#)

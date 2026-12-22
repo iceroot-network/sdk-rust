@@ -645,3 +645,91 @@ fn a_wait_stops_on_unsupported_options_bad_answers_or_a_second_refusal() {
         assert!(wait.request(&relay).is_err());
     }
 }
+
+#[test]
+fn a_rate_limit_during_options_refresh_keeps_retry_after_seconds() {
+    let relay = session();
+    let index = indexer();
+
+    // Relay path (`InBlock` -> options refresh -> 429 with body wait).
+    let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            400,
+            "sealed-v1/error-history-version-required.json"
+        ),
+        in_block(tip())
+    );
+    assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+    let limited = json_of(
+        &wait
+            .feed(429, "", fixture("rate-limited.answer.json").as_bytes())
+            .unwrap(),
+    );
+    assert_eq!(limited["next"], "ask");
+    assert_eq!(limited["want"], "inBlock");
+    assert_eq!(limited["retryAfterSeconds"], 60);
+
+    // Relay path again, with Retry-After header when the body names no wait.
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            400,
+            "sealed-v1/error-history-version-required.json"
+        ),
+        in_block(tip())
+    );
+    assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+    let by_header = json_of(
+        &wait
+            .feed(
+                429,
+                r#"[["Retry-After","7"]]"#,
+                fixture("error-rate-limited-no-wait.answer.json").as_bytes(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(by_header["next"], "ask");
+    assert_eq!(by_header["want"], "inBlock");
+    assert_eq!(by_header["retryAfterSeconds"], 7);
+
+    // Indexer path (`Locate` -> options refresh -> 429 with body wait).
+    let mut wait = FinalityWait::new(TX).unwrap();
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            404,
+            "error-transaction-not-found.answer.json"
+        ),
+        ask("locate")
+    );
+    let _ = wait.request_locate(&index).unwrap();
+    assert_eq!(
+        json_of(
+            &wait
+                .feed(
+                    400,
+                    "",
+                    fixture("sealed-v1/error-search-history-version-required.json").as_bytes(),
+                )
+                .unwrap()
+        ),
+        ask("locate")
+    );
+    assert_eq!(
+        json_of(&wait.request_locate(&index).unwrap())["target"],
+        "/network/options"
+    );
+    let locate_limited = json_of(
+        &wait
+            .feed(429, "", fixture("rate-limited.answer.json").as_bytes())
+            .unwrap(),
+    );
+    assert_eq!(locate_limited["next"], "ask");
+    assert_eq!(locate_limited["want"], "locate");
+    assert_eq!(locate_limited["retryAfterSeconds"], 60);
+}

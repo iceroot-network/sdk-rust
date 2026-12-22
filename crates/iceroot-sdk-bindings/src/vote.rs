@@ -134,7 +134,8 @@ pub fn vote_split(validators: &str) -> Result<String> {
 }
 
 /// Whether the account `address` may vote as `snapshot` (JSON) shows it: `validator` when it
-/// belongs to a validator that has not resigned for good, else `ordinary`.
+/// belongs to a validator that has not resigned for good, else `ordinary`. Addresses are compared
+/// without regard to ASCII letter case.
 pub fn vote_voter(snapshot: &str, address: &str) -> Result<String> {
     let snapshot = snapshot_from_json(snapshot)?;
     Ok(voter_id(snapshot.voter(address)).to_owned())

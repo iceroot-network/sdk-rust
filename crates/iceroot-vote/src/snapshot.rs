@@ -263,7 +263,7 @@ pub enum SnapshotError {
         /// The name.
         name: String,
     },
-    /// Two records have the same address.
+    /// Two records have the same address (ignoring ASCII letter case).
     DuplicateAddress {
         /// The address.
         address: String,
@@ -370,10 +370,11 @@ impl SnapshotError {
 
 impl VoteSnapshot {
     /// Check that the snapshot can be used: a 30-day window, seats and a block time, at most
-    /// [`MAX_RECORDS`] records, unique valid names and unique addresses, and consistent records
-    /// (forged at most assigned, and assigned at most 2^53 - 1; seated days within the window,
-    /// registration not after the snapshot, shares at most 10,000 basis points). A resignation
-    /// can precede the change that removes a validator from the roster.
+    /// [`MAX_RECORDS`] records, unique valid names and unique addresses (ignoring ASCII letter
+    /// case), and consistent records (forged at most assigned, and assigned at most 2^53 - 1;
+    /// seated days within the window, registration not after the snapshot, shares at most 10,000
+    /// basis points). A resignation can precede the change that removes a validator from the
+    /// roster.
     pub fn validate(&self) -> Result<(), SnapshotError> {
         if self.records.len() > MAX_RECORDS {
             return Err(SnapshotError::TooManyRecords {
@@ -436,8 +437,11 @@ impl VoteSnapshot {
                 name: name.to_owned(),
             });
         }
-        addresses.sort_unstable();
-        if let Some(address) = first_repeat(&addresses) {
+        addresses.sort_by(|a, b| cmp_ascii_case(a, b));
+        if let Some(address) = addresses.windows(2).find_map(|pair| match pair {
+            [a, b] if a.eq_ignore_ascii_case(b) => Some(*a),
+            _ => None,
+        }) {
             return Err(SnapshotError::DuplicateAddress {
                 address: address.to_owned(),
             });
@@ -451,10 +455,12 @@ impl VoteSnapshot {
     }
 
     /// Whether an account may vote: [`Voter::Validator`] when the address belongs to a validator
-    /// that has not resigned for good, else [`Voter::Ordinary`].
+    /// that has not resigned for good, else [`Voter::Ordinary`]. Addresses are compared without
+    /// regard to ASCII letter case.
     pub fn voter(&self, address: &str) -> Voter {
         let is_validator = self.records.iter().any(|record| {
-            record.address == address && record.status != ValidatorStatus::ResignedPermanent
+            record.address.eq_ignore_ascii_case(address)
+                && record.status != ValidatorStatus::ResignedPermanent
         });
         if is_validator {
             Voter::Validator
@@ -706,6 +712,13 @@ fn first_repeat<'a>(sorted: &[&'a str]) -> Option<&'a str> {
         [a, b] if a == b => Some(*a),
         _ => None,
     })
+}
+
+/// Compare two strings without regard to ASCII letter case.
+fn cmp_ascii_case(a: &str, b: &str) -> core::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 /// Whether an account may cast a vote under the rules that forbid validator accounts to vote.

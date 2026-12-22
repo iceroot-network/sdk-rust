@@ -44,7 +44,7 @@ So a candidate weighs at most twice as much as a candidate in the same rank band
 - **Explained.** Every pick carries its reasons (criteria met, values, groups, and its chance at the step it was drawn), each with a plain English sentence for the review screen. Declared operator and hosting names appear in quotes, as the validator's own statements, written as Rust writes a string literal: control, invisible and direction characters, every space but the ASCII space, quotes and backslashes are escaped (`\u{202e}`, `\n`, `\"`), and so is every space of a run of two or more ASCII spaces (`\u{20}`), so no value can rearrange its sentence or set text apart with blank space. Show each sentence on one line, or wrap it with the continuation indented.
 - **Never recast.** `check` only reports picks that no longer meet their criteria. Any new selection is the holder's to review and sign.
 
-Validator accounts cannot vote: `select` refuses an account that belongs to a validator, unless it resigned for good.
+Validator accounts cannot vote: `select` refuses an account that belongs to a validator, unless it resigned for good (addresses are compared without regard to ASCII letter case).
 
 ## Data
 

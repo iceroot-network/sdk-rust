@@ -1110,3 +1110,69 @@ fn status_accepts_upgrade_required_and_future_sync_stages() {
     );
     assert_eq!(serde_json::to_value(&future).unwrap(), future_doc);
 }
+
+#[test]
+fn transaction_details_keep_asset_totals() {
+    let api = api();
+    let genesis = BlockIdentifier {
+        index: 1,
+        hash: hash(GENESIS),
+    };
+    let tx_id = hash("11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c");
+    let call = api.block_transaction(genesis, tx_id, false);
+
+    // Non-empty `asset_totals` ordered by ascending asset id (`packages/api/src/facts.rs`).
+    let root_total = json!({
+        "currency": {
+            "symbol": "ROOT",
+            "decimals": 18,
+            "metadata": { "asset_id": "00".repeat(32) }
+        },
+        "issued": "0",
+        "burned": "0",
+        "exited": "0",
+        "outflow": "25",
+        "inflow": "25"
+    });
+    let gold_total = json!({
+        "currency": {
+            "symbol": "GLD",
+            "decimals": 6,
+            "metadata": { "asset_id": "22".repeat(32) }
+        },
+        "issued": "1000",
+        "burned": "0",
+        "exited": "0",
+        "outflow": "100",
+        "inflow": "1000"
+    });
+    let mut with_totals = value("block-transaction.answer.json");
+    with_totals["transaction"]["metadata"]["asset_totals"] = json!([root_total, gold_total]);
+    let decoded = call
+        .decode(&Response::new(200, with_totals.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), with_totals);
+    let TransactionMetadata::Transaction(details) = &decoded.transaction.metadata else {
+        panic!("not a transaction");
+    };
+    let totals = details.asset_totals.as_ref().unwrap();
+    assert_eq!(totals.len(), 2);
+    assert_eq!((totals[0].outflow, totals[0].inflow), (25, 25));
+    assert_eq!((totals[1].issued, totals[1].inflow), (1000, 1000));
+
+    // Empty `asset_totals: []` (emitted on post-activation transfers) is distinct from absent.
+    let mut empty_totals = value("block-transaction.answer.json");
+    empty_totals["transaction"]["metadata"]["asset_totals"] = json!([]);
+    let decoded_empty = call
+        .decode(&Response::new(200, empty_totals.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded_empty).unwrap(), empty_totals);
+
+    // Out-of-order `asset_totals` (higher asset id first) is refused.
+    let mut reversed = value("block-transaction.answer.json");
+    reversed["transaction"]["metadata"]["asset_totals"] = json!([gold_total, root_total]);
+    assert!(matches!(
+        call.decode(&Response::new(200, reversed.to_string())),
+        Err(Error::BadResponse { .. })
+    ));
+}

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::v2::scalar::{Hash32, dec};
 use crate::v2::types::{Amount, Authentication, BlockIdentifier, Currency, Transaction, VoteEntry};
-use crate::v2::{TransactionIdentifier, ValidatorStatus};
+use crate::v2::{TransactionIdentifier, ValidatorResignation, ValidatorStatus};
 
 /// The state of an indexer (`/indexer/status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +76,9 @@ pub struct IndexerStatus {
     pub events: Option<EventRange>,
     /// The indexer's software version.
     pub software_version: String,
+    /// The indexer's exact build stamp, when stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
     /// Cleanup progress when the indexer reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealing: Option<Sealing>,
@@ -576,7 +579,7 @@ pub struct AccountKeys {
     pub events: Vec<KeyEvent>,
 }
 
-/// A validator's seat in one round.
+/// A validator's snapshot entry in one round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidatorRound {
     /// The round.
@@ -589,13 +592,26 @@ pub struct ValidatorRound {
     pub snapshot_time_seconds: u64,
     /// The rank among the active validators at the snapshot.
     pub rank: u32,
-    /// Whether the rank was within the seats.
+    /// Whether the active rank was within the seat cutoff. Older indexers may omit this field;
+    /// when present it must agree with [`seated`](Self::seated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_cutoff: Option<bool>,
+    /// Deprecated alias for [`within_cutoff`](Self::within_cutoff): whether the rank was within
+    /// the seat cutoff.
     pub seated: bool,
     /// The weight at the snapshot.
     #[serde(with = "dec")]
     pub vote_weight: u128,
     /// The accounts that carried weight for the validator.
     pub voters: u64,
+    /// On a chain that counts its rounds by slot: a copy of [`rank`](Self::rank). Absent on a
+    /// chain that counts its rounds by height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranking_rank: Option<u32>,
+    /// On a chain that counts its rounds by slot, and only when the validator held a seat: the id
+    /// of the consensus key of its seat for the round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consensus_key_id: Option<Hash32>,
 }
 
 /// `/validator/rounds`.
@@ -946,6 +962,9 @@ pub struct SnapshotValidator {
     pub address: String,
     /// Its status.
     pub status: ValidatorStatus,
+    /// Details of an automatic temporary resignation, while it stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resignation: Option<ValidatorResignation>,
     /// The height of its registration.
     pub registration_height: u64,
     /// The rank at the latest snapshot; absent when not ranked.

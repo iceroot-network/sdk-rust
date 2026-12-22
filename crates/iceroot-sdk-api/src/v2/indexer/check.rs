@@ -11,7 +11,7 @@ use super::models::{
 };
 use crate::request::Response;
 use crate::v2::error::{ChainMismatch, Error};
-use crate::v2::records::{ValidatorId, lower_hex, name_ok};
+use crate::v2::records::{ValidatorId, lower_hex, name_ok, resignation_ok};
 use crate::v2::routes::{Context, Paging, address_shape, check_page, check_stamp, read};
 use crate::v2::scalar::Hash32;
 use crate::v2::types::{BlockIdentifier, Operation, TransactionMetadata};
@@ -625,6 +625,13 @@ pub(super) fn rounds(response: &Response, context: &Context) -> Result<RoundHist
         ensure(
             round.round >= 1
                 && round.rank >= 1
+                && round
+                    .within_cutoff
+                    .is_none_or(|within| within == round.seated)
+                && round
+                    .ranking_rank
+                    .is_none_or(|ranking_rank| ranking_rank == round.rank)
+                && (round.consensus_key_id.is_none() || round.ranking_rank.is_some())
                 && (round.vote_weight == 0 || round.voters > 0)
                 && (round.round != 1 || round.snapshot_block_identifier.index == 1)
                 && ms_of(asked.epoch_unix, round.snapshot_time_seconds)
@@ -1092,6 +1099,7 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
             name_ok(&validator.name)
                 && address_ok(context, &validator.address)
                 && validator.registration_height >= 1
+                && resignation_ok(validator.status, validator.resignation.as_ref())
                 && validator.rank != Some(0)
                 && validator.seated_seconds <= window_seconds
                 && (validator.vote_weight == 0 || validator.voters > 0)

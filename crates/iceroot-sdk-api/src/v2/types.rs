@@ -266,6 +266,28 @@ pub enum WitnessStatus {
     Sealed,
 }
 
+/// Per-asset totals of a block or transaction when the asset layer is in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetTotal {
+    /// The asset's currency.
+    pub currency: Currency,
+    /// Units issued by an `ASSET_CREATE` (the new asset's total supply).
+    #[serde(with = "dec")]
+    pub issued: u128,
+    /// Units burned by a `BURN`.
+    #[serde(with = "dec")]
+    pub burned: u128,
+    /// Units exited by an `ASSET_EXIT`.
+    #[serde(with = "dec")]
+    pub exited: u128,
+    /// Units that left an account's balance for escrow or a swap.
+    #[serde(with = "dec")]
+    pub outflow: u128,
+    /// Units credited to an account by creation, claim, refund, or swap.
+    #[serde(with = "dec")]
+    pub inflow: u128,
+}
+
 /// The description of a transaction submitted by an account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransactionDetails {
@@ -321,6 +343,10 @@ pub struct TransactionDetails {
     /// The whole transaction in hexadecimal, only when requested and still available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// Per-asset totals of this transaction, ordered by asset id, when the asset layer is in
+    /// force; absent before activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_totals: Option<Vec<AssetTotal>>,
 }
 
 impl TransactionDetails {
@@ -353,6 +379,13 @@ fn transaction_details<'de, D: serde::Deserializer<'de>>(
             || details.carried_key.as_deref().is_some_and(|key| !hex(key)))
     {
         return Err(D::Error::custom("invalid transaction history fields"));
+    }
+    if let Some(totals) = &details.asset_totals
+        && !totals.windows(2).all(|pair| {
+            matches!(pair, [a, b] if a.currency.metadata.asset_id < b.currency.metadata.asset_id)
+        })
+    {
+        return Err(D::Error::custom("asset_totals are not ordered by asset id"));
     }
     Ok(details)
 }

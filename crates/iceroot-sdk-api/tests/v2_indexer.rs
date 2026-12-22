@@ -2165,6 +2165,7 @@ fn a_donation_recipients_history_and_a_search_by_block_id_are_read() {
         .unwrap();
     let fixture = "indexer-search-transactions.live-devnet-donation-recipient.answer.json";
     let found: TransactionSearchAnswer = call.decode(&answer(fixture)).unwrap();
+    loses_nothing(fixture, &found);
     assert_eq!(found.transactions.len(), 5);
     assert_eq!(found.next_paging(page(0, 5)).unwrap(), Some(page(5, 5)));
     // A block-level transaction is searched by the id of its block.
@@ -2327,4 +2328,119 @@ fn indexer_history_does_not_inherit_relay_options_and_retries_the_whole_page() {
     assert!(call.history_retry(&err).is_none());
     assert_eq!(make().request().body(), Some(legacy));
     assert_eq!(relay.api().history_version(), Some(1));
+}
+
+#[test]
+fn validator_rounds_keep_within_cutoff_ranking_rank_and_consensus_key_id() {
+    let indexer = indexer();
+    let id = ValidatorId::Name("exampleval".into());
+    let key_id = "3c1f6a0e9b7d4852a1c0e6f3d97b2845e0a6c1d7f39b8e24056ad1c7f3e9b802";
+    let call = indexer
+        .validator_rounds(&id, None, None, Paging::first())
+        .unwrap();
+
+    // By-slot rounds: seated entry with key id, unseated entry without key id, and an incumbent
+    // outside the cutoff (`within_cutoff: false`) that still holds a seat key id (`indexer.md` 2.9).
+    let mut doc = value("indexer-validator-rounds.answer.json");
+    let first = doc["rounds"][0].clone();
+    let mut round3 = first.clone();
+    round3["round"] = json!(3);
+    round3["rank"] = json!(1);
+    round3["within_cutoff"] = json!(true);
+    round3["seated"] = json!(true);
+    round3["ranking_rank"] = json!(1);
+    round3["consensus_key_id"] = json!(key_id);
+
+    let mut round2 = first.clone();
+    round2["round"] = json!(2);
+    round2["rank"] = json!(4);
+    round2["within_cutoff"] = json!(false);
+    round2["seated"] = json!(false);
+    round2["ranking_rank"] = json!(4);
+    round2["consensus_key_id"] = json!(key_id);
+
+    let mut round1 = first;
+    round1["round"] = json!(1);
+    round1["rank"] = json!(5);
+    round1["within_cutoff"] = json!(false);
+    round1["seated"] = json!(false);
+    round1["ranking_rank"] = json!(5);
+
+    doc["rounds"] = json!([round3, round2, round1]);
+    doc["total_count"] = json!(3);
+
+    let decoded = call.decode(&Response::new(200, doc.to_string())).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), doc);
+    assert_eq!(decoded.rounds[0].within_cutoff, Some(true));
+    assert_eq!(decoded.rounds[0].ranking_rank, Some(1));
+    assert_eq!(decoded.rounds[0].consensus_key_id, Hash32::from_hex(key_id));
+    assert_eq!(decoded.rounds[1].within_cutoff, Some(false));
+    assert_eq!(decoded.rounds[1].consensus_key_id, Hash32::from_hex(key_id));
+    assert_eq!(decoded.rounds[2].ranking_rank, Some(5));
+    assert_eq!(decoded.rounds[2].consensus_key_id, None);
+
+    // `within_cutoff` must agree with `seated`, `ranking_rank` must match `rank`, and
+    // `consensus_key_id` only appears on by-slot rounds alongside `ranking_rank`.
+    let mismatch_cutoff = plain_value_edit("indexer-validator-rounds.answer.json", |d| {
+        d["rounds"][0]["within_cutoff"] = json!(false);
+    });
+    bad(call.decode(&mismatch_cutoff));
+
+    let mismatch_rank = plain_value_edit("indexer-validator-rounds.answer.json", |d| {
+        d["rounds"][0]["ranking_rank"] = json!(2);
+    });
+    bad(call.decode(&mismatch_rank));
+
+    let key_without_ranking_rank = plain_value_edit("indexer-validator-rounds.answer.json", |d| {
+        d["rounds"][0]["consensus_key_id"] = json!(key_id);
+    });
+    bad(call.decode(&key_without_ranking_rank));
+}
+
+#[test]
+fn validator_snapshot_keeps_resignation_and_checks_its_rules() {
+    let indexer = indexer();
+    let call = indexer.validator_snapshot(None, Paging::first());
+
+    let mut with_height = value("indexer-validator-snapshot.answer.json");
+    with_height["validators"][0]["status"] = json!("resigned_temporary");
+    with_height["validators"][0]["resignation"] = json!({
+        "reason": "inactivity",
+        "height": 100,
+        "last_inactive_round": 25,
+        "earliest_revoke_height": 201
+    });
+    let decoded = call
+        .decode(&Response::new(200, with_height.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), with_height);
+
+    let mut with_null = with_height.clone();
+    with_null["validators"][0]["resignation"]["earliest_revoke_height"] = Value::Null;
+    let decoded_null = call
+        .decode(&Response::new(200, with_null.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded_null).unwrap(), with_null);
+
+    // `resignation` on an active validator or with invalid heights/rounds is refused.
+    let active_resign = plain_value_edit("indexer-validator-snapshot.answer.json", |d| {
+        d["validators"][0]["resignation"] = with_height["validators"][0]["resignation"].clone();
+    });
+    bad(call.decode(&active_resign));
+
+    let mut bad_earliest = with_height;
+    bad_earliest["validators"][0]["resignation"]["earliest_revoke_height"] = json!(100);
+    bad(call.decode(&Response::new(200, bad_earliest.to_string())));
+}
+
+#[test]
+fn indexer_status_keeps_release() {
+    let mut doc = value("indexer-status.answer.json");
+    doc["release"] = json!("v0.2.0-testnet.1");
+    let status = unchecked()
+        .status()
+        .decode(&Response::new(200, doc.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&status).unwrap(), doc);
+    assert_eq!(status.release.as_deref(), Some("v0.2.0-testnet.1"));
 }

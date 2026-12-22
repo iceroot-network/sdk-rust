@@ -26,6 +26,6 @@ The keystore does not yet write or read the payload kind `ml-dsa-65-seed` (the k
 
 ## Reading the current validator roster
 
-Read the current round from a checked relay and fetch every validator snapshot page from the same network at that block, pinned by height and hash. Pass the pages and round answer to `vote::vote_snapshot_with_roster`. Retry the whole read if the block changes. An incumbent can remain seated while another validator has a higher vote rank.
+Read the current round from a checked relay and fetch every validator snapshot page from the same network at that block, pinned by height and hash. Pass the pages and round answer to `vote::vote_snapshot_with_roster`. Retry the whole read if the block changes. On networks that count rounds by height, a tip that ends a round already carries the next round's roster (`first_height == tip + 1` with zero blocks produced on every seat), which `vote_snapshot_with_roster` accepts. An incumbent can remain seated while another validator has a higher vote rank.
 
 Use `vote::vote_snapshot` alone only when the indexer reports the actual round membership. For relay-only snapshots, supply `RelayValidator.seated` from the round roster. Keep vote rank and resignation status separate.

@@ -21,7 +21,8 @@ const SECONDS_PER_DAY: u64 = 86_400;
 /// Where a snapshot's data comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SnapshotSource {
-    /// An indexer that keeps windowed production, penalties, declarations and measured payouts.
+    /// An indexer that supplies windowed production, declarations and measured payouts, and
+    /// penalty records where provided.
     Indexer,
     /// A node's relay API, which has only lifetime counters: production comes from the lifetime
     /// produced and missed block counts and, for a validator seated now, seated days from the
@@ -196,7 +197,7 @@ pub struct ValidatorRecord {
     pub voters: u32,
     /// Production over the window, or `None` when unknown.
     pub production: Option<Production>,
-    /// Penalties, or `None` when the source keeps no penalty record.
+    /// Penalties, or `None` when the snapshot carries no penalty record.
     pub penalties: Option<Penalties>,
     /// Declarations, or `None` when the validator declared nothing or the source has none.
     pub declarations: Option<Declarations>,
@@ -660,7 +661,8 @@ impl VoteSnapshot {
     /// seconds (the part of a day not completed does not count); a measured payout is the
     /// payout per weight in parts per billion, and a validator whose payout per weight the
     /// indexer leaves out (no weight-days, or a value above 2^53 - 1) has no measured payouts
-    /// here. The indexer keeps no penalty record before finality, so there are no penalties.
+    /// here. The indexer's `/validator/snapshot` route does not include penalty records, so
+    /// `penalties` is left `None` here.
     ///
     /// The snapshot is checked ([`VoteSnapshot::validate`]) before it is returned; a count too
     /// large for its field is [`SnapshotError::Inconsistent`].

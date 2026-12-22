@@ -97,8 +97,8 @@ pub struct Candidate {
 ///   top-ups included.
 ///
 /// Ranks are taken as the snapshot gives them; a validator without a rank is outside the
-/// Diversity and Support Newcomers pools. A snapshot without penalty records (a node's relay
-/// data) counts no penalties.
+/// Diversity and Support Newcomers pools. A snapshot without penalty records (for example a
+/// node's relay data, or an indexer snapshot built without penalty records) counts no penalties.
 pub fn evaluate(snapshot: &VoteSnapshot, mode: Mode) -> Result<Vec<Candidate>, SnapshotError> {
     snapshot.validate()?;
     Ok(candidates(snapshot, mode))

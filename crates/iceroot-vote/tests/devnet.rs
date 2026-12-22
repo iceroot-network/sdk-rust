@@ -175,7 +175,10 @@ fn diversity_works_on_rank_bands() {
             .any(|t| t.contains("over its lifetime") || t.contains("No production record")),
         "{text:?}"
     );
-    assert!(text.iter().any(|t| t.contains("keeps no penalty record")));
+    assert!(
+        text.iter()
+            .any(|t| t.contains("No penalty record was provided in this snapshot"))
+    );
 }
 
 #[test]

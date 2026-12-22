@@ -351,3 +351,42 @@ fn legacy_cutoff_flags_are_replaced_only_with_a_complete_matching_roster() {
     both.validators[0].seated = false;
     assert_eq!(vote_snapshot(&[both]), Err(SnapshotProblem::Roster));
 }
+
+#[test]
+fn round_ending_roster_at_next_height_is_accepted_only_with_zero_blocks_produced() {
+    use iceroot_sdk_api::v2::RoundAnswer;
+    use iceroot_sdk_id::vote::vote_snapshot_with_roster;
+
+    let mut both = page("indexer-validator-snapshot.two.answer.json");
+    let mut roster: RoundAnswer =
+        serde_json::from_slice(&fixture("round-validators.answer.json")).unwrap();
+    let incumbent = &mut both.validators[1];
+    incumbent.status = iceroot_sdk_api::v2::ValidatorStatus::Active;
+    incumbent.rank = Some(2);
+    roster.block_identifier = both.block_identifier;
+    roster.timestamp = both.timestamp;
+    roster.first_height = both.block_identifier.index + 1;
+    roster.validators[0].address.clone_from(&incumbent.address);
+    roster.validators[0].name.clone_from(&incumbent.name);
+    roster.validators[0].blocks_produced = 0;
+
+    let snapshot = vote_snapshot_with_roster(vec![both.clone()], &roster).unwrap();
+    assert!(!snapshot.record("exampleval").unwrap().seated);
+    assert!(snapshot.record("zzval").unwrap().seated);
+
+    // Non-zero blocks_produced contradicts a round that has not yet opened at tip + 1.
+    let mut produced = roster.clone();
+    produced.validators[0].blocks_produced = 1;
+    assert_eq!(
+        vote_snapshot_with_roster(vec![both.clone()], &produced),
+        Err(SnapshotProblem::MixedPages)
+    );
+
+    // A roster starting past tip + 1 is never valid at this tip.
+    let mut too_far = roster;
+    too_far.first_height = both.block_identifier.index + 2;
+    assert_eq!(
+        vote_snapshot_with_roster(vec![both], &too_far),
+        Err(SnapshotProblem::MixedPages)
+    );
+}

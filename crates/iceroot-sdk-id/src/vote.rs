@@ -49,16 +49,28 @@ pub enum SnapshotProblem {
 /// Build from checked snapshot pages and the current `/round/validators` answer on the same
 /// chain. Use this when the indexer may still report the vote cutoff. Read the relay roster
 /// first and request every page at that block, including its hash. Retry the complete read
-/// on a mismatch. The indexer supplies rank and historical measurements independently.
+/// on a mismatch. On a network that counts its rounds by height, a tip that ends a round
+/// already reports the next round's roster (`first_height == index + 1` with zero blocks
+/// produced on every seat), which is accepted. The indexer supplies rank and historical
+/// measurements independently.
 pub fn vote_snapshot_with_roster(
     mut pages: Vec<SnapshotAnswer>,
     roster: &RoundAnswer,
 ) -> Result<VoteSnapshot, SnapshotProblem> {
     let first = pages.first().ok_or(SnapshotProblem::NoPages)?;
+    let next_round_at_tip = first
+        .block_identifier
+        .index
+        .checked_add(1)
+        .is_some_and(|next| roster.first_height == next)
+        && roster
+            .validators
+            .iter()
+            .all(|seat| seat.blocks_produced == 0);
     if first.block_identifier != roster.block_identifier
         || first.timestamp != roster.timestamp
         || first.seats != roster.seats
-        || roster.first_height > first.block_identifier.index
+        || (roster.first_height > first.block_identifier.index && !next_round_at_tip)
     {
         return Err(SnapshotProblem::MixedPages);
     }

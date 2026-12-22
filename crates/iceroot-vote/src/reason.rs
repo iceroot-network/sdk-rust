@@ -90,7 +90,7 @@ pub enum Reason {
     NoPenaltiesInWindow,
     /// No jailing or equivocation ever.
     NoPenaltiesEver,
-    /// The data source keeps no penalty record.
+    /// The snapshot carried no penalty record for this validator.
     NoPenaltyRecord,
     /// Days with a seat in the window.
     SeatedDays {
@@ -435,7 +435,7 @@ impl fmt::Display for Reason {
             }
             Reason::NoPenaltiesEver => f.write_str("Never jailed and never equivocated"),
             Reason::NoPenaltyRecord => {
-                f.write_str("This network keeps no penalty record, so none is counted")
+                f.write_str("No penalty record was provided in this snapshot, so none is counted")
             }
             Reason::SeatedDays { days } => {
                 write!(f, "Seated on {days} of the last 30 days")
@@ -710,6 +710,16 @@ mod tests {
             .to_string(),
             "Forged 94.00 % of its assigned slots (94 of 100); at least 95.00 % is needed"
         );
+    }
+
+    #[test]
+    fn no_penalty_record_names_the_snapshot_not_the_network() {
+        let text = Reason::NoPenaltyRecord.to_string();
+        assert_eq!(
+            text,
+            "No penalty record was provided in this snapshot, so none is counted"
+        );
+        assert!(!text.to_ascii_lowercase().contains("this network"));
     }
 
     #[test]

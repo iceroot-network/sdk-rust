@@ -61,6 +61,10 @@ fn opt_string(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
+fn opt_bool(value: &Value) -> Option<bool> {
+    (!value.is_null()).then(|| value.as_bool().expect("bool"))
+}
+
 /// A snapshot from its JSON form.
 pub fn snapshot_from_json(value: &Value) -> VoteSnapshot {
     let records = value["records"]
@@ -120,6 +124,7 @@ fn record_from_json(value: &Value) -> ValidatorRecord {
         self_funded_weight_bp: (!value["selfFundedWeightBp"].is_null()).then(|| {
             u16::try_from(value["selfFundedWeightBp"].as_u64().expect("number")).expect("u16")
         }),
+        vote_offline: opt_bool(&value["voteOffline"]),
     }
 }
 
@@ -146,6 +151,7 @@ pub fn relay_from_json(value: &Value) -> RelaySnapshot {
             missed_blocks: v["missedBlocks"].as_u64(),
             registered_height: opt_big(&v["registeredHeight"]),
             first_forged_height: opt_big(&v["firstForgedHeight"]),
+            vote_offline: opt_bool(&v["voteOffline"]),
         })
         .collect();
     RelaySnapshot {

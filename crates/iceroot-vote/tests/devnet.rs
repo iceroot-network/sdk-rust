@@ -12,8 +12,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use iceroot_vote::{
-    Dimension, Mode, PickSource, Problem, Reason, SelectError, SelectRequest, SnapshotSource,
-    ValidatorStatus, VoteRules, VoteSnapshot, Voter, evaluate, select, validate_vote,
+    Dimension, Mode, PickSource, Problem, Reason, SelectError, SelectRequest, Shortfall,
+    SnapshotSource, ValidatorStatus, VoteRules, VoteSnapshot, Voter, check, evaluate, select,
+    validate_vote,
 };
 
 use common::{devnet, devnet_relay};
@@ -302,4 +303,41 @@ fn devnet_names_and_accounts() {
         Err(SelectError::ValidatorAccount)
     );
     assert!(select(&s, &request(Mode::Diversity, "dev-address-genesis_42")).is_ok());
+}
+
+#[test]
+fn a_relay_validator_marked_vote_offline_is_excluded_and_flagged() {
+    let mut relay = devnet_relay();
+    relay
+        .validators
+        .iter_mut()
+        .find(|v| v.name == "genesis_1")
+        .unwrap()
+        .vote_offline = Some(true);
+    let snapshot = VoteSnapshot::from_relay(relay);
+    assert_eq!(
+        snapshot.record("genesis_1").unwrap().vote_offline,
+        Some(true)
+    );
+    assert_eq!(snapshot.voter("dev-address-genesis_1"), Voter::Validator);
+
+    for mode in Mode::ALL {
+        for i in 0..50 {
+            let chosen = select(&snapshot, &request(mode, &format!("dev-offline-{i}"))).unwrap();
+            assert!(
+                !chosen.entries.iter().any(|p| p.validator == "genesis_1"),
+                "{mode} drew offline genesis_1"
+            );
+        }
+        let judged = evaluate(&snapshot, mode).unwrap();
+        let candidate = judged.iter().find(|c| c.validator == "genesis_1").unwrap();
+        assert!(!candidate.eligible, "{mode}");
+        assert!(candidate.shortfalls.contains(&Shortfall::Offline), "{mode}");
+    }
+
+    let mut chosen = select(&devnet(), &request(Mode::Diversity, "dev-holder")).unwrap();
+    chosen.entries[0].validator = "genesis_1".to_owned();
+    let findings = check(&chosen, &snapshot).unwrap();
+    assert!(!findings[0].still_meets);
+    assert_eq!(findings[0].shortfalls, vec![Shortfall::Offline]);
 }

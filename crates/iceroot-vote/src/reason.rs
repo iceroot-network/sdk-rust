@@ -153,15 +153,16 @@ pub enum Reason {
 /// declared value written as in a [`Reason`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Shortfall {
-    /// The validator is not in the snapshot any more: it is no longer registered, or a snapshot of
-    /// a node's validator list left it out because a vote may not name it now (its node has not
-    /// been seen running).
+    /// The validator is not in the snapshot any more.
     NotInSnapshot,
     /// The validator resigned.
     Resigned {
         /// How.
         status: ValidatorStatus,
     },
+    /// The relay that will receive the vote reports the validator's node offline
+    /// (`validator_offline`), so it would refuse a vote naming it.
+    Offline,
     /// Jailed or equivocated in the window.
     PenalizedInWindow {
         /// Jailed in the window.
@@ -527,6 +528,9 @@ impl fmt::Display for Shortfall {
                 f.write_str("No longer among the validators a vote can name")
             }
             Shortfall::Resigned { status } => write!(f, "Validator {status}"),
+            Shortfall::Offline => f.write_str(
+                "The relay reports the validator's node offline and would refuse a vote naming it",
+            ),
             Shortfall::PenalizedInWindow {
                 jailed,
                 equivocation,

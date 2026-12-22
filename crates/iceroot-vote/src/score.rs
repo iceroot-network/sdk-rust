@@ -68,7 +68,8 @@ pub struct Candidate {
 /// Judge every validator of a snapshot by one mode, in name order. This is what a review screen
 /// shows for validators that were not picked, and the pool a selection draws from.
 ///
-/// The criteria (every mode also requires that the validator has not resigned):
+/// The criteria (every mode also requires that the validator has not resigned and is not reported
+/// offline by the relay):
 ///
 /// - **Diversity:** ranked within the seats or the next 10 ranks (1 to 63 with 53 seats), no
 ///   jailing or equivocation in the window, and at least 95 % of assigned slots forged when there
@@ -136,6 +137,20 @@ fn best_payout(snapshot: &VoteSnapshot) -> u128 {
         .unwrap_or(0)
 }
 
+/// Whether a vote may not name `record` at all: resignation takes precedence over the relay's
+/// offline report.
+pub(crate) fn refused(record: &ValidatorRecord) -> Option<Shortfall> {
+    if record.status.is_resigned() {
+        Some(Shortfall::Resigned {
+            status: record.status,
+        })
+    } else if record.vote_offline == Some(true) {
+        Some(Shortfall::Offline)
+    } else {
+        None
+    }
+}
+
 /// Judge one validator by one mode.
 pub(crate) fn assess(
     snapshot: &VoteSnapshot,
@@ -149,10 +164,8 @@ pub(crate) fn assess(
         seated: record.seated,
     }];
     let mut shortfalls = Vec::new();
-    if record.status.is_resigned() {
-        shortfalls.push(Shortfall::Resigned {
-            status: record.status,
-        });
+    if let Some(shortfall) = refused(record) {
+        shortfalls.push(shortfall);
     }
     let approximate = snapshot.source == SnapshotSource::RelayApproximate;
     let weight = match mode {
@@ -204,10 +217,10 @@ pub(crate) fn assess(
                 }
                 _ => 0,
             };
-            // The resignation is reported once, above.
+            // Resignation and offline are reported once, above.
             shortfalls.extend(
                 own.into_iter()
-                    .filter(|s| !matches!(s, Shortfall::Resigned { .. })),
+                    .filter(|s| !matches!(s, Shortfall::Resigned { .. } | Shortfall::Offline)),
             );
             penalties_in_window(record, &mut reasons, &mut shortfalls);
             weight
@@ -276,13 +289,12 @@ pub(crate) fn assess(
     }
 }
 
-/// The Maximum Rewards criteria other than penalties: not resigned, seated, payouts measured.
+/// The Maximum Rewards criteria other than penalties: not resigned or offline, seated, payouts
+/// measured.
 fn rewards_shortfalls(record: &ValidatorRecord) -> Vec<Shortfall> {
     let mut shortfalls = Vec::new();
-    if record.status.is_resigned() {
-        shortfalls.push(Shortfall::Resigned {
-            status: record.status,
-        });
+    if let Some(shortfall) = refused(record) {
+        shortfalls.push(shortfall);
     }
     if !record.seated {
         shortfalls.push(Shortfall::NotSeated);
@@ -649,6 +661,7 @@ mod tests {
             declarations: None,
             payouts: None,
             self_funded_weight_bp: None,
+            vote_offline: None,
         }
     }
 

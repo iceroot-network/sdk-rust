@@ -205,6 +205,10 @@ pub struct ValidatorRecord {
     /// The share of the vote weight, in basis points, from accounts funded directly by the
     /// validator's account, or `None` when unknown. Shown on the review screen.
     pub self_funded_weight_bp: Option<u16>,
+    /// Whether the relay that will receive the vote would refuse one naming this validator
+    /// because its node has not been seen running (`vote_offline` on `/validator` and
+    /// `/validator/list`), or `None` when the source does not report it.
+    pub vote_offline: Option<bool>,
 }
 
 impl ValidatorRecord {
@@ -507,7 +511,8 @@ impl VoteSnapshot {
     /// Build a snapshot from a node's relay data, marked [`SnapshotSource::RelayApproximate`].
     ///
     /// Production is the lifetime produced blocks against produced plus missed; the status follows
-    /// the resignation and current roster. Seated days are approximated only for a validator
+    /// the resignation and current roster, and `vote_offline` is kept as the relay reports it.
+    /// Seated days are approximated only for a validator
     /// seated now, as the days since its first forged block, at most the window, and zero for a
     /// validator that never forged. A validator not seated now that forged at some time has
     /// unknown seated days, since relay data keeps no seat history: one seat held for a single
@@ -578,6 +583,7 @@ impl VoteSnapshot {
                 declarations: None,
                 payouts: None,
                 self_funded_weight_bp: None,
+                vote_offline: validator.vote_offline,
             });
         }
         snapshot
@@ -708,6 +714,7 @@ impl VoteSnapshot {
                 declarations: validator.declarations.clone(),
                 payouts,
                 self_funded_weight_bp: Some(self_funded),
+                vote_offline: None,
             });
         }
         let snapshot = VoteSnapshot {
@@ -785,6 +792,10 @@ pub struct RelayValidator {
     /// The height of the first block the validator forged, or `None` when not looked up or
     /// when it never forged.
     pub first_forged_height: Option<u64>,
+    /// Whether the relay would refuse a vote naming this validator because its node has not been
+    /// seen running (`vote_offline` on `/validator/list`), or `None` when the relay does not
+    /// report it.
+    pub vote_offline: Option<bool>,
 }
 
 /// A node's relay data at one height.
@@ -823,6 +834,7 @@ mod tests {
             declarations: None,
             payouts: None,
             self_funded_weight_bp: None,
+            vote_offline: None,
         }
     }
 

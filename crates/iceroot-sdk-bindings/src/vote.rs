@@ -199,6 +199,12 @@ fn flag(object: &Map<String, Value>, key: &'static str) -> Read<bool> {
     field(object, key)?.as_bool().ok_or(Bad(key))
 }
 
+fn opt_flag(object: &Map<String, Value>, key: &'static str) -> Read<Option<bool>> {
+    opt_field(object, key)
+        .map(|value| value.as_bool().ok_or(Bad(key)))
+        .transpose()
+}
+
 /// The whole number `key`, which must fit `T`.
 fn int<T: TryFrom<u64>>(object: &Map<String, Value>, key: &'static str) -> Read<T> {
     whole(field(object, key)?, key)
@@ -332,6 +338,7 @@ fn record_from_json(record: &Map<String, Value>) -> Read<ValidatorRecord> {
         declarations,
         payouts,
         self_funded_weight_bp: opt_int(record, "selfFundedWeightBp")?,
+        vote_offline: opt_flag(record, "voteOffline")?,
     })
 }
 
@@ -523,8 +530,11 @@ fn write_record(json: &mut Json, record: &ValidatorRecord) {
             .close(),
         None => json.null(),
     };
-    json.field_opt_num("selfFundedWeightBp", record.self_funded_weight_bp)
-        .close();
+    json.field_opt_num("selfFundedWeightBp", record.self_funded_weight_bp);
+    if let Some(offline) = record.vote_offline {
+        json.field_bool("voteOffline", offline);
+    }
+    json.close();
 }
 
 fn pick_source_id(source: PickSource) -> &'static str {
@@ -731,6 +741,7 @@ fn write_shortfalls(json: &mut Json, shortfalls: &[Shortfall]) {
             Shortfall::Resigned { status } => json
                 .field_str("kind", "resigned")
                 .field_str("status", status.id()),
+            Shortfall::Offline => json.field_str("kind", "offline"),
             Shortfall::PenalizedInWindow {
                 jailed,
                 equivocation,
@@ -822,7 +833,7 @@ pub mod testing {
     /// A snapshot of relay data in the vote library's relay form, for the library's own devnet-shaped fixture. JSON `{ height, seats,
     /// blockTimeSeconds, validators }`, each
     /// validator `{ name, address, rank, seated, resignation, voteWeight, voters, producedBlocks,
-    /// missedBlocks, registeredHeight, firstForgedHeight }`), marked `relay-approximate`.
+    /// missedBlocks, registeredHeight, firstForgedHeight, voteOffline? }`, marked `relay-approximate`.
     pub fn vote_snapshot_from_relay(relay: &str) -> Result<String> {
         Ok(snapshot_json(&VoteSnapshot::from_relay(relay_from_json(
             relay,
@@ -853,6 +864,7 @@ pub mod testing {
                 missed_blocks: opt_int(validator, "missedBlocks")?,
                 registered_height: opt_dec(validator, "registeredHeight")?,
                 first_forged_height: opt_dec(validator, "firstForgedHeight")?,
+                vote_offline: opt_flag(validator, "voteOffline")?,
             });
         }
         Ok(RelaySnapshot {
@@ -1005,5 +1017,110 @@ mod tests {
         let library = value(&testing::vote_library());
         assert_eq!(library["modeNames"]["maximum-rewards"], "Maximum Rewards");
         assert_eq!(library["iceroot"], iceroot());
+    }
+
+    #[test]
+    fn vote_offline_round_trips_and_blocks_selection_and_check() {
+        let base = snapshot(60);
+        let mut with_offline = value(&base);
+        with_offline["records"][0]["voteOffline"] = json!(true);
+        with_offline["records"][1]["voteOffline"] = json!(false);
+        with_offline["records"][2]["voteOffline"] = Value::Null;
+        let round_tripped = value(&snapshot_json(
+            &snapshot_from_json(&with_offline.to_string()).unwrap(),
+        ));
+        assert_eq!(round_tripped["records"][0]["voteOffline"], json!(true));
+        assert_eq!(round_tripped["records"][1]["voteOffline"], json!(false));
+        assert!(round_tripped["records"][2].get("voteOffline").is_none());
+        assert!(round_tripped["records"][3].get("voteOffline").is_none());
+
+        let offline_name = with_offline["records"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let evaluated = value(&vote_evaluate(&with_offline.to_string(), "diversity").unwrap());
+        let candidate = evaluated
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["validator"] == offline_name)
+            .unwrap();
+        assert_eq!(candidate["eligible"], json!(false));
+        assert_eq!(candidate["shortfalls"][0]["kind"], json!("offline"));
+        assert!(
+            candidate["shortfalls"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("relay")
+        );
+
+        let checked = value(
+            &vote_check(
+                &json!({
+                    "mode": "diversity",
+                    "entries": [
+                        { "validator": offline_name, "source": "mode", "step": 1 },
+                        { "validator": offline_name, "source": "holder", "step": 2 }
+                    ]
+                })
+                .to_string(),
+                &with_offline.to_string(),
+            )
+            .unwrap(),
+        );
+        for finding in checked.as_array().unwrap() {
+            assert_eq!(finding["stillMeets"], json!(false));
+            assert_eq!(finding["shortfalls"][0]["kind"], json!("offline"));
+        }
+
+        // Non-boolean voteOffline is refused as InvalidArgument.
+        let mut bad = value(&base);
+        bad["records"][0]["voteOffline"] = json!("yes");
+        let error = vote_validate_snapshot(&bad.to_string()).unwrap_err();
+        assert_eq!(error.code(), "InvalidArgument");
+
+        // voteOffline: false does not change the selection compared to omitting it.
+        let mut online = value(&base);
+        online["records"][0]["voteOffline"] = json!(false);
+        let request = json!({ "mode": "diversity", "account": "holder", "count": 20, "draw": 0, "rules": iceroot() }).to_string();
+        assert_eq!(
+            vote_select(&base, &request).unwrap(),
+            vote_select(&online.to_string(), &request).unwrap()
+        );
+    }
+
+    #[cfg(feature = "fixed-aux")]
+    #[test]
+    fn relay_snapshot_preserves_vote_offline() {
+        let relay = json!({
+            "height": "100",
+            "seats": 1,
+            "blockTimeSeconds": 8,
+            "validators": [{
+                "name": "valone",
+                "address": "addr-valone",
+                "rank": 1,
+                "seated": true,
+                "resignation": null,
+                "voteWeight": "1000",
+                "voters": 1,
+                "producedBlocks": 10,
+                "missedBlocks": 0,
+                "registeredHeight": "1",
+                "firstForgedHeight": "1",
+                "voteOffline": true
+            }]
+        });
+        let built = value(&testing::vote_snapshot_from_relay(&relay.to_string()).unwrap());
+        assert_eq!(built["records"][0]["voteOffline"], json!(true));
+        let mut bad = relay;
+        bad["validators"][0]["voteOffline"] = json!(1);
+        assert_eq!(
+            testing::vote_snapshot_from_relay(&bad.to_string())
+                .unwrap_err()
+                .code(),
+            "InvalidArgument"
+        );
     }
 }

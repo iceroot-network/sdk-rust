@@ -10,8 +10,9 @@
 mod common;
 
 use iceroot_vote::{
-    Declarations, Finding, Mode, Penalties, PickSource, Production, SelectRequest, Selection,
-    Shortfall, SnapshotSource, ValidatorStatus, VoteRules, VoteSnapshot, check, select,
+    Declarations, Finding, Mode, Penalties, PickSource, Production, Reason, SelectRequest,
+    Selection, Shortfall, SnapshotSource, ValidatorStatus, VoteRules, VoteSnapshot, Voter, check,
+    evaluate, select,
 };
 
 use common::{devnet, synthetic};
@@ -376,4 +377,113 @@ fn an_invalid_snapshot_is_an_error() {
     let mut bad = snapshot.clone();
     bad.window_days = 90;
     assert!(check(&chosen, &bad).is_err());
+}
+
+#[test]
+fn an_offline_validator_is_left_out_of_every_mode_and_flagged_by_check() {
+    let base = synthetic();
+    let mut explicitly_online = base.clone();
+    record_mut(&mut explicitly_online, "pear").vote_offline = Some(false);
+    for mode in Mode::ALL {
+        assert_eq!(
+            selection(&base, mode, "addr-holder-offline"),
+            selection(&explicitly_online, mode, "addr-holder-offline"),
+            "{mode}: vote_offline = Some(false) must not change draws"
+        );
+    }
+
+    let mut offline = base.clone();
+    record_mut(&mut offline, "pear").vote_offline = Some(true);
+    // An offline validator's own account still cannot vote.
+    assert_eq!(offline.voter("addr-pear"), Voter::Validator);
+
+    // Across 200 accounts in all four modes, an offline validator is never drawn.
+    for mode in Mode::ALL {
+        let mut drawn = 0u32;
+        for i in 0..200 {
+            let chosen = selection(&offline, mode, &format!("addr-holder-offline-{i}"));
+            if chosen.entries.iter().any(|p| p.validator == "pear") {
+                drawn += 1;
+            }
+        }
+        assert_eq!(
+            drawn, 0,
+            "{mode}: offline validator pear drawn {drawn} times"
+        );
+
+        let judged = evaluate(&offline, mode).unwrap();
+        let pear = judged.iter().find(|c| c.validator == "pear").unwrap();
+        assert!(!pear.eligible, "{mode}");
+        assert_eq!(pear.weight, 0, "{mode}");
+        assert_eq!(pear.shortfalls, vec![Shortfall::Offline], "{mode}");
+    }
+
+    // Maximum Rewards excludes offline validators from best_payout, so an offline high payer
+    // does not deflate the remaining eligible payers' shares.
+    let mut huge_offline_payer = offline.clone();
+    record_mut(&mut huge_offline_payer, "pear")
+        .payouts
+        .as_mut()
+        .unwrap()
+        .per_unit_weight = 1_000_000_000;
+    let max_ppm = evaluate(&huge_offline_payer, Mode::MaximumRewards)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.eligible)
+        .flat_map(|c| c.reasons)
+        .filter_map(|r| match r {
+            Reason::MeasuredPayouts { of_best_ppm, .. } => Some(of_best_ppm),
+            _ => None,
+        })
+        .max();
+    assert_eq!(max_ppm, Some(1_000_000));
+
+    // check() flags an offline validator for mode picks, top-up picks, and holder picks.
+    let mut chosen = selection(&base, Mode::MaximumRewards, "addr-holder-check");
+    chosen.entries[0].validator = "pear".to_owned();
+    chosen.entries[0].source = PickSource::Mode;
+    chosen.entries[1].validator = "pear".to_owned();
+    chosen.entries[1].source = PickSource::TopUp;
+    chosen.entries[2].validator = "pear".to_owned();
+    chosen.entries[2].source = PickSource::Holder;
+    let findings = check(&chosen, &offline).unwrap();
+    for (index, finding) in findings.iter().enumerate().take(3) {
+        assert!(!finding.still_meets, "pick {index}");
+        assert_eq!(finding.shortfalls, vec![Shortfall::Offline]);
+        assert!(
+            finding.why().to_ascii_lowercase().contains("relay"),
+            "{}",
+            finding.why()
+        );
+    }
+
+    // Resignation takes precedence over Offline in both evaluate() and check().
+    let mut resigned_and_offline = offline;
+    let pear = record_mut(&mut resigned_and_offline, "pear");
+    pear.status = ValidatorStatus::ResignedTemporary;
+    pear.seated = false;
+    pear.rank = None;
+    for mode in Mode::ALL {
+        let judged = evaluate(&resigned_and_offline, mode).unwrap();
+        let pear = judged.iter().find(|c| c.validator == "pear").unwrap();
+        assert!(
+            pear.shortfalls.contains(&Shortfall::Resigned {
+                status: ValidatorStatus::ResignedTemporary
+            }),
+            "{mode}: {:?}",
+            pear.shortfalls
+        );
+        assert!(
+            !pear.shortfalls.contains(&Shortfall::Offline),
+            "{mode}: {:?}",
+            pear.shortfalls
+        );
+    }
+    let findings = check(&chosen, &resigned_and_offline).unwrap();
+    assert_eq!(
+        findings[2].shortfalls,
+        vec![Shortfall::Resigned {
+            status: ValidatorStatus::ResignedTemporary
+        }]
+    );
 }

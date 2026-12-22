@@ -491,18 +491,44 @@ pub struct Peer {
     pub metadata: Map<String, Value>,
 }
 
-/// Whether a node is catching up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// The sync stage of a node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum SyncStage {
     /// Not catching up.
     Idle,
     /// Catching up.
     Syncing,
+    /// Holding below an activation the node's software does not know.
+    UpgradeRequired,
+    /// A stage a later release adds.
+    Other(String),
+}
+
+impl From<String> for SyncStage {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "idle" => SyncStage::Idle,
+            "syncing" => SyncStage::Syncing,
+            "upgrade_required" => SyncStage::UpgradeRequired,
+            _ => SyncStage::Other(name),
+        }
+    }
+}
+
+impl From<SyncStage> for String {
+    fn from(stage: SyncStage) -> String {
+        match stage {
+            SyncStage::Idle => "idle".to_owned(),
+            SyncStage::Syncing => "syncing".to_owned(),
+            SyncStage::UpgradeRequired => "upgrade_required".to_owned(),
+            SyncStage::Other(name) => name,
+        }
+    }
 }
 
 /// The sync state of a node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncStatus {
     /// The height of the last applied block.
     pub current_index: u64,
@@ -511,7 +537,8 @@ pub struct SyncStatus {
     pub target_index: Option<u64>,
     /// The stage.
     pub stage: SyncStage,
-    /// True when `current_index` is not below `target_index`.
+    /// True when `current_index` is not below `target_index`, the node's tip is current, and it
+    /// is not holding for an upgrade.
     pub synced: bool,
 }
 

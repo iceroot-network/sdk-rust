@@ -274,7 +274,9 @@ impl WaitFinal {
     ///
     /// The machine reads the transaction again once the finalized height has reached its block,
     /// and also when the tip is below its block (the block may have been replaced). An answer
-    /// without `finalized_height` is a network that does not enforce finality.
+    /// without `finalized_height` is a network that does not enforce finality. A relay holding for
+    /// an unknown activation (`SyncStage::UpgradeRequired`) or reporting a future sync stage keeps
+    /// the wait polling `Want::Status` while `finalized_height` stays below the block.
     pub fn status(&mut self, answer: &Result<Status, Error>) -> Next {
         match answer {
             Ok(status) => {

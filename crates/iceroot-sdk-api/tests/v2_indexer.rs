@@ -803,6 +803,194 @@ fn account_received_refuses_an_issue_row_with_a_sender_plain_word_edit() {
 }
 
 #[test]
+fn account_received_accepts_asset_group_and_future_kinds_hand_written_from_the_spec() {
+    let indexer = indexer();
+    let gold = json!({
+        "symbol": "GLD",
+        "decimals": 6,
+        "metadata": { "asset_id": "22".repeat(32) }
+    });
+    let root = json!({
+        "symbol": "ROOT",
+        "decimals": 18,
+        "metadata": { "asset_id": "00".repeat(32) }
+    });
+    let block_hash = "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe";
+    let genesis_hash = GENESIS;
+    let row = |height: u64,
+               block: &str,
+               tx: &str,
+               index: u64,
+               kind: &str,
+               sender: Option<&str>,
+               currency: &Value,
+               amount: &str| {
+        let mut entry = json!({
+            "block_identifier": { "index": height, "hash": block },
+            "timestamp": if height == 1 { 1767225600000_u64 } else { 1767225608000_u64 },
+            "transaction_identifier": { "hash": tx },
+            "index": index,
+            "kind": kind,
+            "address": ALICE,
+            "amount": { "value": amount, "currency": currency }
+        });
+        if let Some(sender) = sender {
+            entry["sender"] = json!(sender);
+        }
+        entry
+    };
+
+    // Default query (`kinds` omitted): all five asset-group transaction kinds plus a future kind
+    // and genesis `issue`, newest first (`packages/indexer/src/received.rs`, `assets.rs`).
+    let answer_json = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [
+            row(2, block_hash, &"66".repeat(32), 5, "future_credit", None, &gold, "10"),
+            row(2, block_hash, &"55".repeat(32), 4, "swap", Some(BOB), &root, "25"),
+            row(2, block_hash, &"44".repeat(32), 3, "htlc_refund", Some(ALICE), &gold, "30"),
+            row(2, block_hash, &"33".repeat(32), 2, "htlc_claim", Some(BOB), &gold, "40"),
+            row(2, block_hash, &"22".repeat(32), 1, "time_lock_claim", Some(BOB), &gold, "100"),
+            row(2, block_hash, &"11".repeat(32), 0, "asset_create", Some(BOB), &gold, "200"),
+            row(1, genesis_hash, "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c", 0, "issue", None, &root, "1000"),
+        ],
+        "total_count": 7
+    });
+    let call = indexer
+        .account_received(ALICE, &ReceivedQuery::default(), Paging::first())
+        .unwrap();
+    let decoded = call
+        .decode(&Response::new(200, answer_json.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), answer_json);
+    let kinds: Vec<&ReceivedKind> = decoded.rows.iter().map(|r| &r.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &ReceivedKind::Other("future_credit".to_owned()),
+            &ReceivedKind::Swap,
+            &ReceivedKind::HtlcRefund,
+            &ReceivedKind::HtlcClaim,
+            &ReceivedKind::TimeLockClaim,
+            &ReceivedKind::AssetCreate,
+            &ReceivedKind::Issue,
+        ]
+    );
+    for kind in [
+        ReceivedKind::AssetCreate,
+        ReceivedKind::TimeLockClaim,
+        ReceivedKind::HtlcClaim,
+        ReceivedKind::HtlcRefund,
+        ReceivedKind::Swap,
+    ] {
+        assert!(kind.is_transaction_borne() && kind.has_sender());
+    }
+    assert!(ReceivedKind::Issue.is_transaction_borne() && !ReceivedKind::Issue.has_sender());
+    assert!(!ReceivedKind::Donation.is_transaction_borne() && !ReceivedKind::Donation.has_sender());
+    assert!(!ReceivedKind::Reward.is_transaction_borne() && !ReceivedKind::Reward.has_sender());
+
+    // The five asset-group kinds can be asked for by name.
+    let asset_query = ReceivedQuery {
+        kinds: vec![
+            ReceivedKind::AssetCreate,
+            ReceivedKind::TimeLockClaim,
+            ReceivedKind::HtlcClaim,
+            ReceivedKind::HtlcRefund,
+            ReceivedKind::Swap,
+        ],
+        ..ReceivedQuery::default()
+    };
+    let named_call = indexer
+        .account_received(ALICE, &asset_query, Paging::first())
+        .unwrap();
+    assert_eq!(
+        body_of(&named_call, "/account/received")["kinds"],
+        json!([
+            "asset_create",
+            "time_lock_claim",
+            "htlc_claim",
+            "htlc_refund",
+            "swap"
+        ])
+    );
+    let only_assets = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [
+            row(2, block_hash, &"55".repeat(32), 4, "swap", Some(BOB), &root, "25"),
+            row(2, block_hash, &"44".repeat(32), 3, "htlc_refund", Some(ALICE), &gold, "30"),
+            row(2, block_hash, &"33".repeat(32), 2, "htlc_claim", Some(BOB), &gold, "40"),
+            row(2, block_hash, &"22".repeat(32), 1, "time_lock_claim", Some(BOB), &gold, "100"),
+            row(2, block_hash, &"11".repeat(32), 0, "asset_create", Some(BOB), &gold, "200"),
+        ],
+        "total_count": 5
+    });
+    assert!(
+        named_call
+            .decode(&Response::new(200, only_assets.to_string()))
+            .is_ok()
+    );
+
+    // Every asset-group kind must carry a valid sender address.
+    for kind in [
+        "asset_create",
+        "time_lock_claim",
+        "htlc_claim",
+        "htlc_refund",
+        "swap",
+    ] {
+        let missing_sender = json!({
+            "block_identifier": { "index": 2, "hash": block_hash },
+            "timestamp": 1767225608000_u64,
+            "rows": [row(2, block_hash, &"aa".repeat(32), 0, kind, None, &gold, "50")],
+            "total_count": 1
+        });
+        refused(
+            call.decode(&Response::new(200, missing_sender.to_string())),
+            "conditions asked for",
+        );
+    }
+
+    // A future kind with a sender is accepted if the sender address is valid, and refused if not.
+    let future_with_sender = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [row(2, block_hash, &"66".repeat(32), 0, "future_credit", Some(BOB), &gold, "10")],
+        "total_count": 1
+    });
+    assert!(
+        call.decode(&Response::new(200, future_with_sender.to_string()))
+            .is_ok()
+    );
+    let future_bad_sender = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [row(2, block_hash, &"66".repeat(32), 0, "future_credit", Some("not-an-address"), &gold, "10")],
+        "total_count": 1
+    });
+    refused(
+        call.decode(&Response::new(200, future_bad_sender.to_string())),
+        "conditions asked for",
+    );
+
+    // When specific kinds were requested, an unrequested future kind is still refused.
+    let only_transfer = indexer
+        .account_received(
+            ALICE,
+            &ReceivedQuery {
+                kinds: vec![ReceivedKind::Transfer],
+                ..ReceivedQuery::default()
+            },
+            Paging::first(),
+        )
+        .unwrap();
+    refused(
+        only_transfer.decode(&Response::new(200, future_with_sender.to_string())),
+        "conditions asked for",
+    );
+}
+
+#[test]
 fn account_keys_reads_the_key_history_in_order_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer.account_keys(ALICE, false, Some(1), None).unwrap();

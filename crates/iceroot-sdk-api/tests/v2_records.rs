@@ -805,3 +805,143 @@ fn a_round_names_its_current_round_only_when_it_is_not_found() {
     });
     bad(api.round_validators(None).unwrap().decode(&beyond));
 }
+
+#[test]
+fn validator_list_orders_ranked_actives_first_and_all_others_by_name() {
+    let api = api();
+    let template = value("validator-list.answer.json")["validators"][0].clone();
+    let make = |name: &str, status: &str, rank: Option<u32>, seated: bool| {
+        let mut entry = template.clone();
+        entry["name"] = json!(name);
+        entry["status"] = json!(status);
+        entry["ranking"]["seated"] = json!(seated);
+        if let Some(rank) = rank {
+            entry["ranking"]["rank"] = json!(rank);
+        } else {
+            entry["ranking"].as_object_mut().unwrap().remove("rank");
+        }
+        entry
+    };
+    let page = |entries: Vec<Value>| {
+        let count = entries.len();
+        edited("validator-list.answer.json", |document| {
+            document["validators"] = Value::Array(entries);
+            document["total_count"] = json!(count);
+        })
+    };
+
+    // Node sort key (`validators.rs`): active with snapshot rank first by rank, then all others
+    // (resigned even if carrying a snapshot rank, and newly active without a rank) together by name.
+    let ranked = make("rankedone", "active", Some(1), true);
+    let resigned_with_rank = make("goneaway", "resigned_temporary", Some(2), true);
+    let unranked_active = make("newcomer", "active", None, false);
+    let resigned_permanent = make("zretired", "resigned_permanent", None, false);
+
+    let valid = page(vec![
+        ranked.clone(),
+        resigned_with_rank.clone(),
+        unranked_active.clone(),
+        resigned_permanent.clone(),
+    ]);
+    let decoded = api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&valid)
+        .unwrap();
+    let names: Vec<&str> = decoded.validators.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["rankedone", "goneaway", "newcomer", "zretired"]);
+
+    // Two unranked actives sort by name; reversing them is refused.
+    let alpha = make("alphaactive", "active", None, false);
+    let beta = make("betaactive", "active", None, false);
+    assert!(
+        api.validator_list(&[], Paging::first(), false)
+            .decode(&page(vec![alpha.clone(), beta.clone()]))
+            .is_ok()
+    );
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![beta, alpha])));
+
+    // Putting an unranked active ahead of a ranked active or reversing unranked names is refused.
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![unranked_active.clone(), ranked.clone()])));
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![
+            ranked.clone(),
+            unranked_active,
+            resigned_with_rank,
+        ])));
+    // Reversing ranked actives is refused.
+    let ranked_two = make("rankedtwo", "active", Some(2), true);
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![ranked_two, ranked])));
+}
+
+#[test]
+fn voters_of_equal_weight_are_ordered_by_address_bytes() {
+    let api = api();
+    let id = ValidatorId::Name("exampleval".into());
+    // Real Bech32m addresses whose byte order ('q'=0 < 'w'=14 < 'c'=24 < '7'=30) differs from
+    // ASCII order ('7' < 'c' < 'q' < 'w').
+    let voter_q = "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj";
+    let voter_w = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+    let voter_c = "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye";
+    let voter_7 = VALIDATOR;
+
+    let make_page = |addresses: &[&str], weight: &str| {
+        edited("validator-voters.answer.json", |document| {
+            let voters: Vec<Value> = addresses
+                .iter()
+                .map(|address| {
+                    json!({
+                        "address": address,
+                        "balance": "1000000000000000000000",
+                        "basis_points": 500,
+                        "weight": weight,
+                        "counts": true
+                    })
+                })
+                .collect();
+            document["total_count"] = json!(voters.len());
+            document["voters"] = Value::Array(voters);
+        })
+    };
+
+    // Equal positive weight and equal zero weight both follow byte order.
+    for weight in ["50000000000000000000", "0"] {
+        let valid = make_page(&[voter_q, voter_w, voter_c, voter_7], weight);
+        let decoded = api
+            .validator_voters(&id, Paging::first())
+            .unwrap()
+            .decode(&valid)
+            .unwrap();
+        let addresses: Vec<&str> = decoded.voters.iter().map(|v| v.address.as_str()).collect();
+        assert_eq!(addresses, [voter_q, voter_w, voter_c, voter_7]);
+    }
+
+    // ASCII order ('c' before 'q') disagrees with byte order and is refused.
+    let ascii_order = make_page(&[voter_c, voter_q], "50000000000000000000");
+    bad(api
+        .validator_voters(&id, Paging::first())
+        .unwrap()
+        .decode(&ascii_order));
+
+    // Duplicate equal-weight voter (even with a differing checksum tail) is refused.
+    let dup = make_page(&[voter_q, voter_q], "50000000000000000000");
+    bad(api
+        .validator_voters(&id, Paging::first())
+        .unwrap()
+        .decode(&dup));
+    let same_data_other_checksum = format!("{}pppppp", &voter_q[..voter_q.len() - 6]);
+    let fake_tie = make_page(
+        &[voter_q, &same_data_other_checksum],
+        "50000000000000000000",
+    );
+    bad(api
+        .validator_voters(&id, Paging::first())
+        .unwrap()
+        .decode(&fake_tie));
+}

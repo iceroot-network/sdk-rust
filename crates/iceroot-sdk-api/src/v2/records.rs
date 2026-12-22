@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::error::Error;
-use super::routes::{Api, Call, Context, Paging, address_shape, check_page, check_stamp, read};
+use super::routes::{
+    Api, Call, Context, Paging, address_bytes_less, address_shape, check_page, check_stamp, read,
+};
 use super::scalar::{Hash32, dec};
 use super::types::{BlockIdentifier, Currency};
 
@@ -187,7 +189,7 @@ pub struct VoterPage {
     pub block_identifier: BlockIdentifier,
     /// Its time.
     pub timestamp: u64,
-    /// The page of voters, by weight descending and then address.
+    /// The page of voters, by weight descending and then address bytes ascending.
     pub voters: Vec<Voter>,
     /// The number of voters, exact.
     pub total_count: u64,
@@ -454,29 +456,23 @@ fn validator_ok(validator: &Validator, context: &Context) -> Result<(), Error> {
     }
 }
 
-/// Active validators first by rank, then the others by name.
+/// Active validators with a rank in the latest snapshot first by rank, then all others
+/// (resigned validators and unranked active validators) together by name.
 fn validator_order_ok(validators: &[Validator]) -> bool {
-    let mut previous: Option<&Validator> = None;
-    for validator in validators {
-        if let Some(before) = previous {
-            let before_active = before.status == ValidatorStatus::Active;
-            let this_active = validator.status == ValidatorStatus::Active;
-            let ordered = match (before_active, this_active) {
-                (true, true) => match (before.ranking.rank, validator.ranking.rank) {
-                    (Some(a), Some(b)) => a < b,
-                    _ => true,
-                },
-                (true, false) => true,
-                (false, true) => false,
-                (false, false) => before.name < validator.name,
-            };
-            if !ordered {
-                return false;
-            }
-        }
-        previous = Some(validator);
-    }
-    true
+    let rank_of = |validator: &Validator| -> Option<u32> {
+        (validator.status == ValidatorStatus::Active)
+            .then_some(validator.ranking.rank)
+            .flatten()
+    };
+    validators.windows(2).all(|pair| match pair {
+        [before, validator] => match (rank_of(before), rank_of(validator)) {
+            (Some(a), Some(b)) => a < b,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => before.name < validator.name,
+        },
+        _ => true,
+    })
 }
 
 fn asset_ok(asset: &Asset) -> Result<(), Error> {
@@ -500,8 +496,9 @@ fn asset_ok(asset: &Asset) -> Result<(), Error> {
 }
 
 impl Api {
-    /// `/validator/list`: validators by `statuses` (all when empty), a page at a time. The
-    /// public keys come with `include_keys`.
+    /// `/validator/list`: validators by `statuses` (all when empty), a page at a time. Active
+    /// validators with a rank in the latest snapshot come first by rank; resigned and unranked
+    /// active validators follow by name. The public keys come with `include_keys`.
     pub fn validator_list(
         &self,
         statuses: &[ValidatorStatus],
@@ -646,18 +643,20 @@ impl Api {
                 check_stamp(context, &page.block_identifier)?;
                 let asked = context.paging.unwrap_or_else(Paging::first);
                 check_page(asked, page.voters.len(), page.total_count, page.next_offset)?;
-                let weighed = page.voters.windows(2).all(|pair| match pair {
-                    [a, b] => {
-                        a.weight > b.weight || (a.weight == b.weight && a.address < b.address)
-                    }
-                    _ => true,
-                });
                 let plain = page.voters.iter().all(|voter| {
                     address_ok(&context.hrp, &voter.address) && voter.basis_points <= 10_000
                 });
                 if !plain {
                     return Err(disagree("a voter's address or share is not valid"));
                 }
+                let weighed = page.voters.windows(2).all(|pair| match pair {
+                    [a, b] => {
+                        a.weight > b.weight
+                            || (a.weight == b.weight
+                                && address_bytes_less(&context.hrp, &a.address, &b.address))
+                    }
+                    _ => true,
+                });
                 if weighed {
                     Ok(page)
                 } else {

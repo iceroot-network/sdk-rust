@@ -357,14 +357,47 @@ pub enum ReceivedKind {
     Donation,
     /// A block's forger payout.
     Reward,
+    /// A distribution entry or creator remainder of an `ASSET_CREATE`.
+    AssetCreate,
+    /// A claimed entry of a `TIME_LOCK_CLAIM`.
+    TimeLockClaim,
+    /// A claimed hash lock of an `HTLC_CLAIM`.
+    HtlcClaim,
+    /// A refunded hash lock of an `HTLC_REFUND`.
+    HtlcRefund,
+    /// A credit leg of a `SWAP`.
+    Swap,
     /// A kind a later release adds.
     Other(String),
 }
 
 impl ReceivedKind {
-    /// Whether the row belongs to a transaction (as opposed to a block).
+    /// Whether the row belongs to a known transaction-borne kind (as opposed to a block-level
+    /// kind).
     pub fn is_transaction_borne(&self) -> bool {
-        matches!(self, ReceivedKind::Issue | ReceivedKind::Transfer)
+        matches!(
+            self,
+            ReceivedKind::Issue
+                | ReceivedKind::Transfer
+                | ReceivedKind::AssetCreate
+                | ReceivedKind::TimeLockClaim
+                | ReceivedKind::HtlcClaim
+                | ReceivedKind::HtlcRefund
+                | ReceivedKind::Swap
+        )
+    }
+
+    /// Whether rows of this known kind carry a `sender` address.
+    pub fn has_sender(&self) -> bool {
+        matches!(
+            self,
+            ReceivedKind::Transfer
+                | ReceivedKind::AssetCreate
+                | ReceivedKind::TimeLockClaim
+                | ReceivedKind::HtlcClaim
+                | ReceivedKind::HtlcRefund
+                | ReceivedKind::Swap
+        )
     }
 }
 
@@ -375,6 +408,11 @@ impl From<String> for ReceivedKind {
             "transfer" => ReceivedKind::Transfer,
             "donation" => ReceivedKind::Donation,
             "reward" => ReceivedKind::Reward,
+            "asset_create" => ReceivedKind::AssetCreate,
+            "time_lock_claim" => ReceivedKind::TimeLockClaim,
+            "htlc_claim" => ReceivedKind::HtlcClaim,
+            "htlc_refund" => ReceivedKind::HtlcRefund,
+            "swap" => ReceivedKind::Swap,
             _ => ReceivedKind::Other(name),
         }
     }
@@ -387,6 +425,11 @@ impl From<ReceivedKind> for String {
             ReceivedKind::Transfer => "transfer".to_owned(),
             ReceivedKind::Donation => "donation".to_owned(),
             ReceivedKind::Reward => "reward".to_owned(),
+            ReceivedKind::AssetCreate => "asset_create".to_owned(),
+            ReceivedKind::TimeLockClaim => "time_lock_claim".to_owned(),
+            ReceivedKind::HtlcClaim => "htlc_claim".to_owned(),
+            ReceivedKind::HtlcRefund => "htlc_refund".to_owned(),
+            ReceivedKind::Swap => "swap".to_owned(),
             ReceivedKind::Other(name) => name,
         }
     }
@@ -414,7 +457,7 @@ pub struct ReceivedRow {
     pub timestamp: u64,
     /// The transaction, or the block id for a block-level kind.
     pub transaction_identifier: TransactionIdentifier,
-    /// The transaction's position in the block for `issue` and `transfer`; the block's number of
+    /// The transaction's position in the block for transaction-borne kinds; the block's number of
     /// transactions for `donation` and `reward`.
     pub index: u64,
     /// The kind.

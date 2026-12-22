@@ -483,14 +483,18 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
     for row in &answer.rows {
         entry_ok(context, &answer.block_identifier, &row.block_identifier)?;
         let kind_ok = if asked.kinds.is_empty() {
-            row.kind.is_transaction_borne()
+            row.kind.is_transaction_borne() || matches!(row.kind, ReceivedKind::Other(_))
         } else {
             asked.kinds.contains(&row.kind)
         };
-        // Only a transfer has a sending account; a block-level row names the block as its
-        // transaction; ROOT is the currency of every block-level row.
-        let sender_ok = match row.kind {
-            ReceivedKind::Transfer => row
+        // Every known transaction-borne kind except `issue` has a sending account; `issue`,
+        // `donation` and `reward` have none; a future kind's sender is validated when present.
+        let sender_ok = match &row.kind {
+            ReceivedKind::Other(_) => row
+                .sender
+                .as_ref()
+                .is_none_or(|sender| address_ok(context, sender)),
+            kind if kind.has_sender() => row
                 .sender
                 .as_ref()
                 .is_some_and(|sender| address_ok(context, sender)),
@@ -498,10 +502,11 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
         };
         // `issue` rows come from the genesis block alone; every other kind begins at height 2.
         let height_ok = (row.kind == ReceivedKind::Issue) == (row.block_identifier.index == 1);
-        let tx_ok = row.kind.is_transaction_borne()
-            || row.transaction_identifier.hash == row.block_identifier.hash;
-        let root_ok = row.kind.is_transaction_borne()
-            || row.amount.currency.metadata.asset_id == Hash32::from_bytes([0; 32]);
+        let block_level = matches!(row.kind, ReceivedKind::Donation | ReceivedKind::Reward);
+        // A block-level row names the block as its transaction and is always in ROOT.
+        let tx_ok = !block_level || row.transaction_identifier.hash == row.block_identifier.hash;
+        let root_ok =
+            !block_level || row.amount.currency.metadata.asset_id == Hash32::from_bytes([0; 32]);
         let currency_ok = context.currencies.is_empty()
             || context
                 .currencies

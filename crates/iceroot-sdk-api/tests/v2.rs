@@ -15,7 +15,7 @@ use std::time::Duration;
 use iceroot_sdk_api::v2::{
     AmountValue, Api, AuthState, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Error,
     ErrorCode, FeeQuery, Hash32, MempoolPage, OperationType, Options, Paging,
-    PartialBlockIdentifier, Status, TransactionMetadata, Unchecked, network_list,
+    PartialBlockIdentifier, Status, SyncStage, TransactionMetadata, Unchecked, network_list,
 };
 use iceroot_sdk_api::{Method, Response};
 use serde::Serialize;
@@ -1067,4 +1067,46 @@ fn history_does_not_relax_witness_requirements_or_allow_sealed_signed_bytes() {
             Err(Error::BadResponse { .. })
         ));
     }
+}
+
+#[test]
+fn status_accepts_upgrade_required_and_future_sync_stages() {
+    let api = api();
+    let held_doc = {
+        let mut doc = value("network-status.answer.json");
+        doc["sync_status"]["stage"] = json!("upgrade_required");
+        doc["sync_status"]["synced"] = json!(false);
+        doc["metadata"]["unknown_activation"] = json!({
+            "height": 3,
+            "protocol_version": 2,
+            "seats": 3,
+            "of": 4,
+            "quorum": 3,
+            "upgrade_required": true
+        });
+        doc
+    };
+    let held = api
+        .status()
+        .decode(&Response::new(200, held_doc.to_string()))
+        .unwrap();
+    assert_eq!(held.sync_status.stage, SyncStage::UpgradeRequired);
+    assert!(!held.sync_status.synced);
+    assert_eq!(serde_json::to_value(&held).unwrap(), held_doc);
+
+    let future_doc = {
+        let mut doc = value("network-status.answer.json");
+        doc["sync_status"]["stage"] = json!("catching_up_headers");
+        doc["sync_status"]["synced"] = json!(false);
+        doc
+    };
+    let future = api
+        .status()
+        .decode(&Response::new(200, future_doc.to_string()))
+        .unwrap();
+    assert_eq!(
+        future.sync_status.stage,
+        SyncStage::Other("catching_up_headers".to_owned())
+    );
+    assert_eq!(serde_json::to_value(&future).unwrap(), future_doc);
 }

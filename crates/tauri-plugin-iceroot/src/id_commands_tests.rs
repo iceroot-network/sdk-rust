@@ -2087,6 +2087,107 @@ fn with_a_profile_source_a_command_names_a_saved_profile_and_never_sends_a_relay
 }
 
 #[test]
+fn profile_capabilities_accepts_a_saved_profile_id_as_well_as_json() {
+    use tauri::Manager;
+
+    let relay = Relay::start();
+    let saved = iceroot_sdk_bindings::profile::to_json(&relay.profile());
+    let state = Iceroot::new(Some(Box::new(Saved(vec![("saved", saved.clone())]))));
+
+    // `described` resolves saved ids and still accepts JSON, while refusing unknown ids as
+    // `InvalidProfile`.
+    let by_id = state.described(None, "saved").unwrap();
+    assert_eq!(by_id.endpoints().relays, vec![relay.url.clone()]);
+    let by_json = state.described(None, &saved).unwrap();
+    assert_eq!(by_json.endpoints().relays, vec![relay.url.clone()]);
+    assert!(state.described(None, &format!("  {saved}")).is_ok());
+    for unknown in ["other", ""] {
+        assert_eq!(
+            state.described(None, unknown).unwrap_err().code(),
+            "InvalidProfile"
+        );
+    }
+    assert_eq!(
+        state.described(None, "{}").unwrap_err().code(),
+        "InvalidArgument"
+    );
+    assert!(Iceroot::default().described(None, &saved).is_ok());
+    assert_eq!(
+        Iceroot::default()
+            .described(None, "other")
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+
+    // End-to-end through the `profile_capabilities` command with a registered `ProfileSource`.
+    let app = tauri::test::mock_builder()
+        .plugin(crate::init_with_source(Saved(vec![(
+            "saved",
+            saved.clone(),
+        )])))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let webview: tauri::Webview<_> = window.as_ref().clone();
+    let from_id = run(crate::commands::profile_capabilities(
+        webview.clone(),
+        app.state::<Iceroot>(),
+        "saved".to_owned(),
+    ))
+    .unwrap();
+    let from_json = run(crate::commands::profile_capabilities(
+        webview.clone(),
+        app.state::<Iceroot>(),
+        saved.clone(),
+    ))
+    .unwrap();
+    assert_eq!(from_id, from_json);
+    assert!(!from_id.is_empty());
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            webview,
+            app.state::<Iceroot>(),
+            "other".to_owned(),
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidProfile"
+    );
+
+    // Without a `ProfileSource`, JSON works and a bare name is refused as invalid JSON.
+    let plain = tauri::test::mock_builder()
+        .plugin(crate::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let plain_window = tauri::WebviewWindowBuilder::new(&plain, "main", Default::default())
+        .build()
+        .unwrap();
+    let plain_webview: tauri::Webview<_> = plain_window.as_ref().clone();
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            plain_webview.clone(),
+            plain.state::<Iceroot>(),
+            saved,
+        ))
+        .unwrap(),
+        from_json
+    );
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            plain_webview,
+            plain.state::<Iceroot>(),
+            "saved".to_owned(),
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidArgument"
+    );
+}
+
+#[test]
 fn a_relay_that_answers_as_another_chain_after_the_signing_is_not_handed_the_transaction() {
     let relay = Relay::start();
     let (state, page, key, link) = setup(&relay);
@@ -2227,4 +2328,90 @@ fn a_secret_answer_is_handed_over_only_while_no_lock_has_run_since_the_command_b
     // A command that begins after the lock is current again.
     let after = state.page("main", "main");
     assert_eq!(state.deliver(&after, 7_u8).unwrap(), 7);
+}
+
+#[test]
+fn a_confirmed_draft_stays_held_when_the_table_of_signed_transactions_is_full() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let mut held = Vec::with_capacity(32);
+    for n in 0..32 {
+        let draft = transfer(&state, &page, link, key, Some(&format!("fill-{n}")));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        held.push(signed.signed);
+    }
+
+    // With 32 signed transactions held, the 33rd is refused and its confirmed draft is not lost.
+    let extra = transfer(&state, &page, link, key, Some("keep"));
+    let refused = id::sign(&state, &page, extra.draft).unwrap_err();
+    assert_eq!(refused.code(), "InvalidArgument");
+    assert!(refused.message().contains("signed transactions"));
+
+    // After releasing one signed transaction, the same draft signs cleanly and is then spent.
+    state.release_signed("main", held[0]);
+    let signed = id::sign(&state, &page, extra.draft)
+        .unwrap_or_else(|error| panic!("kept draft failed to sign after release: {error:?}"));
+    assert_eq!(state.with("main", |handles| handles.signed.len()), 32);
+    assert_eq!(
+        id::sign(&state, &page, extra.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    assert!(!signed.id.is_empty());
+}
+
+#[test]
+fn concurrent_signing_at_the_last_signed_slot_keeps_refused_drafts() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let mut held = Vec::with_capacity(31);
+    for n in 0..31 {
+        let draft = transfer(&state, &page, link, key, Some(&format!("pre-{n}")));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        held.push(signed.signed);
+    }
+    let drafts: Vec<u64> = (0..4)
+        .map(|n| transfer(&state, &page, link, key, Some(&format!("race-{n}"))).draft)
+        .collect();
+    let barrier = std::sync::Barrier::new(drafts.len());
+    let outcomes: Vec<(u64, crate::Result<id::SignedInfo>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = drafts
+            .iter()
+            .copied()
+            .map(|draft| {
+                let state = &state;
+                let page = &page;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    (draft, id::sign(state, page, draft))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+
+    let mut succeeded = Vec::new();
+    let mut refused = Vec::new();
+    for (draft, outcome) in outcomes {
+        match outcome {
+            Ok(info) => succeeded.push(info.signed),
+            Err(error) => {
+                assert_eq!(error.code(), "InvalidArgument");
+                refused.push(draft);
+            }
+        }
+    }
+    assert_eq!(succeeded.len(), 1);
+    assert_eq!(refused.len(), 3);
+    assert_eq!(state.with("main", |handles| handles.signed.len()), 32);
+
+    // Every refused draft is still held and signs once room is freed.
+    for (draft, slot) in refused.into_iter().zip(held.iter().copied()) {
+        state.release_signed("main", slot);
+        id::sign(&state, &page, draft)
+            .unwrap_or_else(|error| panic!("refused draft {draft} was lost: {error:?}"));
+    }
 }

@@ -206,6 +206,20 @@ impl Handles {
         let key = self.id_keys.get(&id).ok_or_else(Error::key_released)?;
         Ok((None, vec![(0, key)]))
     }
+
+    /// Whether this webview still shows `page` and no lock has run since it was captured.
+    pub(crate) fn is_current(&self, page: &Page) -> bool {
+        self.page == page.number && self.lock == page.lock
+    }
+
+    /// Refuses when this page already holds as many signed transactions as it may.
+    pub(crate) fn room_for_signed(&self) -> Result<()> {
+        if self.signed.len() >= MOST_HELD {
+            Err(Error::too_many("signed transactions"))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl Iceroot {
@@ -232,6 +246,29 @@ impl Iceroot {
             })?,
         };
         Ok(iceroot_sdk_bindings::profile::from_json(&json)?)
+    }
+
+    /// The profile described by `named`, for commands that only inspect it: a saved profile id
+    /// when a source knows it, or the profile's JSON otherwise. Without a registered source `named`
+    /// is always JSON; with one, text that is neither a saved id nor a JSON object is refused with
+    /// `InvalidProfile`.
+    pub(crate) fn described(
+        &self,
+        data_dir: Option<&std::path::Path>,
+        named: &str,
+    ) -> Result<iceroot_sdk::Profile> {
+        if let Some(source) = &self.source {
+            if let Some(json) = source.profile(data_dir, named) {
+                return Ok(iceroot_sdk_bindings::profile::from_json(&json)?);
+            }
+            if !named.trim_start().starts_with('{') {
+                return Err(Error::coded(
+                    "InvalidProfile",
+                    "the profile is not one this wallet saved",
+                ));
+            }
+        }
+        Ok(iceroot_sdk_bindings::profile::from_json(named)?)
     }
 
     /// A new number for a handle, never used before in this process.
@@ -650,23 +687,6 @@ impl Iceroot {
                 }
             },
             |handles, id, draft| drop(handles.drafts.insert(id, draft)),
-            Error::key_released,
-        )
-    }
-
-    /// Holds a signed transaction for `page`.
-    pub(crate) fn add_signed(&self, page: &Page, signed: HeldSigned) -> Result<u64> {
-        self.hold(
-            page,
-            signed,
-            |handles| {
-                if handles.signed.len() >= MOST_HELD {
-                    Err(Error::too_many("signed transactions"))
-                } else {
-                    Ok(())
-                }
-            },
-            |handles, id, signed| drop(handles.signed.insert(id, signed)),
             Error::key_released,
         )
     }

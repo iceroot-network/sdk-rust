@@ -386,8 +386,8 @@ pub fn wallet_unlock(
             return Err(error);
         }
     };
-    let hrp = wallet::hrp_of(&profile)?;
     let keys = wallet::derive_many(&profile, keystore, password, count, POLICY)?;
+    let hrp = wallet::hrp_of(&profile)?;
     with(|state| {
         if state.keys.items.len() + keys.len() > MAX_HELD {
             return Err(full("keys"));

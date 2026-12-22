@@ -495,13 +495,17 @@ fn thirteen() -> Vec<Submission> {
         .collect()
 }
 
+fn pair() -> [Submission; 2] {
+    [
+        Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
+        Submission::signed(&[6, 7, 8, 9]).unwrap(),
+    ]
+}
+
 #[test]
 fn a_submission_is_built_and_its_verdict_is_read() {
     let api = api();
-    let pair = [
-        Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
-        Submission::signed(&[6, 7, 8, 9]).unwrap(),
-    ];
+    let pair = pair();
     let call = api.submit(&pair).unwrap();
     sends(
         &call,
@@ -589,20 +593,18 @@ fn every_refusal_the_specification_lists_is_a_typed_value() {
 #[test]
 fn http_status_and_the_answer_must_agree() {
     let api = api();
+    let two = pair();
     // 422: none was accepted.
     let none = Response::new(422, bytes("transaction-submit.none-accepted.answer.json"));
-    let verdict = api.submit(&thirteen()).unwrap().decode(&none).unwrap();
+    let verdict = api.submit(&two).unwrap().decode(&none).unwrap();
     assert!(!verdict.any_accepted());
     loses_nothing("transaction-submit.none-accepted.answer.json", &verdict);
     assert_eq!(verdict.refusal_at(0), Some(Refusal::AlreadyConfirmed));
     // A 200 with nothing accepted, and a 422 with something accepted, break that rule.
     let wrong_ok = Response::new(200, bytes("transaction-submit.none-accepted.answer.json"));
-    bad(api.submit(&thirteen()).unwrap().decode(&wrong_ok));
+    bad(api.submit(&two).unwrap().decode(&wrong_ok));
     let wrong_unprocessable = Response::new(422, bytes("transaction-submit.answer.json"));
-    bad(api
-        .submit(&thirteen())
-        .unwrap()
-        .decode(&wrong_unprocessable));
+    bad(api.submit(&two).unwrap().decode(&wrong_unprocessable));
     // An index the request did not have (the example refuses the second of two).
     let one = [Submission::signed(&[1]).unwrap()];
     bad(api
@@ -618,11 +620,86 @@ fn http_status_and_the_answer_must_agree() {
     let reason_in_invalid = edited("transaction-submit.answer.json", |document| {
         document["invalid"][0]["error"]["details"]["refusal"] = json!("pool_full");
     });
-    bad(api.submit(&thirteen()).unwrap().decode(&reason_in_invalid));
+    bad(api.submit(&two).unwrap().decode(&reason_in_invalid));
     let ghost = edited("transaction-submit.answer.json", |document| {
         document["broadcast"] = json!([{ "hash": "cc".repeat(32) }]);
     });
-    bad(api.submit(&thirteen()).unwrap().decode(&ghost));
+    bad(api.submit(&two).unwrap().decode(&ghost));
+}
+
+#[test]
+fn a_submission_answer_gives_one_verdict_for_each_transaction() {
+    let api = api();
+    let one = [Submission::signed(&[1]).unwrap()];
+    let two = pair();
+    let pooled = TransactionIdentifier {
+        hash: Hash32::from_hex(POOL_TX).unwrap(),
+    };
+
+    // Two submissions with only one accepted verdict: missing verdict is refused.
+    let missing = json!({
+        "accepted": [{ "hash": POOL_TX }],
+        "broadcast": [{ "hash": POOL_TX }],
+        "excess": [],
+        "invalid": [],
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(200, missing.to_string())));
+
+    // One submission with zero verdicts (empty HTTP 422) is refused.
+    let empty = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [],
+        "invalid": [],
+    });
+    bad(api
+        .submit(&one)
+        .unwrap()
+        .decode(&Response::new(422, empty.to_string())));
+
+    // Two submissions with only one invalid entry: missing verdict is refused.
+    let short_422 = edited("transaction-submit.none-accepted.answer.json", |doc| {
+        doc["excess"] = json!([]);
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(422, short_422.body().to_vec())));
+
+    // The same valid transaction submitted twice while the pool is full gets two excess entries
+    // naming its hash (as the node answers without deduplicating `excess`).
+    let duplicate_excess = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [
+            { "transaction_identifier": { "hash": POOL_TX }, "reason": "pool_full" },
+            { "transaction_identifier": { "hash": POOL_TX }, "reason": "pool_full" },
+        ],
+        "invalid": [],
+    });
+    let verdict = api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(422, duplicate_excess.to_string()))
+        .unwrap();
+    assert_eq!(verdict.excess.len(), 2);
+    assert_eq!(verdict.excess_reason(&pooled), Some(ExcessReason::PoolFull));
+
+    // A duplicate in the same batch can still appear in `accepted` and in `invalid`
+    // (`already_in_pool`).
+    let accepted_and_duplicate = api
+        .submit(&two)
+        .unwrap()
+        .decode(&answer("transaction-submit.answer.json"))
+        .unwrap();
+    assert!(accepted_and_duplicate.is_accepted(&pooled));
+    assert_eq!(
+        accepted_and_duplicate.refusal_at(1),
+        Some(Refusal::AlreadyInPool)
+    );
 }
 
 #[test]
@@ -681,6 +758,7 @@ fn key_records_follow_what_was_asked() {
 #[test]
 fn the_error_inside_a_refusal_is_the_tables() {
     let api = api();
+    let two = pair();
     let mut calls = Vec::new();
     for edit in [
         |document: &mut Value| document["invalid"][0]["error"]["retriable"] = json!(true),
@@ -689,21 +767,17 @@ fn the_error_inside_a_refusal_is_the_tables() {
         calls.push(edited("transaction-submit.answer.json", edit));
     }
     for response in calls {
-        bad(api.submit(&thirteen()).unwrap().decode(&response));
+        bad(api.submit(&two).unwrap().decode(&response));
     }
     // A 422 that is a node error, not a verdict, keeps the node's code.
     let edge = json!({ "code": 6001, "message": "unavailable", "retriable": true }).to_string();
-    let error = node_error(
-        api.submit(&thirteen())
-            .unwrap()
-            .decode(&Response::new(422, edge)),
-    );
+    let error = node_error(api.submit(&two).unwrap().decode(&Response::new(422, edge)));
     assert_eq!(error.code, ErrorCode::Unavailable);
     // An index inside the details that is the entry's own is fine.
     let own = edited("transaction-submit.answer.json", |document| {
         document["invalid"][0]["error"]["details"]["index"] = json!(1);
     });
-    assert!(api.submit(&thirteen()).unwrap().decode(&own).is_ok());
+    assert!(api.submit(&two).unwrap().decode(&own).is_ok());
 }
 
 #[test]

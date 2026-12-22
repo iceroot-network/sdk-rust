@@ -313,3 +313,24 @@ test("a refusal of a check has its own named problem code through the glue", () 
   assert.equal(expired.details.expiry, 100);
   assert.equal(expired.details.height, "100");
 });
+
+test("walletAbi is 8 and links and fee schedules can be released through the glue", () => {
+  assert.equal(glue.walletAbi(), 8);
+  const link = glue.linkNew(PROFILE, "devnet");
+  const cfg = JSON.parse(glue.linkConfiguration(link)).call;
+  glue.linkAccept(link, 200, "[]", enc(data("configuration.json")));
+  glue.callRelease(cfg);
+  const feesCall = JSON.parse(glue.linkPrepare(link, "networkFees", "{}")).call;
+  const decodedFees = glue.callDecode(feesCall, 200, "[]", enc(data("fees.json")));
+  glue.callRelease(feesCall);
+  const fees = glue.feesNew(decodedFees);
+  glue.feesRelease(fees);
+  glue.feesRelease(fees);
+  glue.linkRelease(link);
+  glue.linkRelease(link);
+  assert.throws(() => glue.linkPin(link), (e) => e.name === "KeyReleased");
+  const fresh = glue.linkNew(PROFILE, "devnet");
+  assert.ok(fresh > link);
+  glue.linkRelease(fresh);
+  glue.lock();
+});

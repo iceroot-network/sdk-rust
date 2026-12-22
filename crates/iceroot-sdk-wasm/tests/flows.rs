@@ -470,6 +470,97 @@ fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
     }
 }
 
+#[test]
+fn links_and_fee_schedules_can_be_released_without_locking() {
+    let profile = profile();
+    let (first_link, first_fees, key, _) = linked(&profile);
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let drafted =
+        parse(&ops::draft_transfer(first_link, first_fees, key, "1", &outputs, None).unwrap());
+
+    // Decode the fees fixture once so we can hold 64 schedules in total.
+    let fees_call = ops::link_prepare(first_link, "networkFees", "{}").unwrap();
+    let decoded_fees = answer(&fees_call, FEES);
+
+    // Fill links up to the 64-handle limit; #65 is refused.
+    let mut links = vec![first_link];
+    while links.len() < 64 {
+        links.push(ops::link_new(&profile, "devnet").unwrap());
+    }
+    let full_links = ops::link_new(&profile, "devnet").unwrap_err();
+    assert_eq!(code(&full_links), "InvalidArgument");
+
+    // Release the first link; releasing again or releasing an unknown handle is a no-op.
+    ops::link_release(first_link).unwrap();
+    ops::link_release(first_link).unwrap();
+    ops::link_release(999_999).unwrap();
+    assert_eq!(code(&ops::link_pin(first_link).unwrap_err()), "KeyReleased");
+
+    // A fresh link now fits, with a handle number never reused.
+    let max_link = *links.iter().max().unwrap();
+    let replacement_link = ops::link_new(&profile, "devnet").unwrap();
+    assert!(replacement_link > max_link);
+    links.push(replacement_link);
+
+    // Fill fee schedules up to the 64-handle limit; #65 is refused.
+    let mut schedules = vec![first_fees];
+    while schedules.len() < 64 {
+        schedules.push(ops::fees_new(&decoded_fees).unwrap());
+    }
+    let full_fees = ops::fees_new(&decoded_fees).unwrap_err();
+    assert_eq!(code(&full_fees), "InvalidArgument");
+
+    // Release the first fee schedule; double release is a no-op and use after release fails.
+    ops::fees_release(first_fees).unwrap();
+    ops::fees_release(first_fees).unwrap();
+    ops::fees_release(999_999).unwrap();
+    let details = json!({
+        "block_identifier": { "index": 1, "hash": "00".repeat(32) },
+        "timestamp": 1,
+        "address": ADDRESSES[0],
+        "exists": true,
+        "nonce": "1",
+        "authentication": { "state": "none" },
+        "ever_validator": false
+    })
+    .to_string();
+    assert_eq!(
+        code(
+            &ops::signing_facts(&details, "[]", first_fees, "transfer", 100, 1, None).unwrap_err()
+        ),
+        "KeyReleased"
+    );
+
+    // A fresh fee schedule now fits, with a handle number never reused.
+    let max_fees = *schedules.iter().max().unwrap();
+    let replacement_fees = ops::fees_new(&decoded_fees).unwrap();
+    assert!(replacement_fees > max_fees);
+    schedules.push(replacement_fees);
+
+    // Releasing links and fee schedules did not disturb held keys or drafts.
+    assert_eq!(parse(&ops::key_info(key).unwrap())["address"], ADDRESSES[0]);
+    let signed = parse(
+        &ops::sign(
+            drafted["draft"].as_u64().unwrap() as u32,
+            drafted["digest"].as_str().unwrap(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        signed["id"],
+        parse(drafted["preview"].as_str().unwrap())["id"]
+    );
+
+    // Leave the shared table clean for other tests in WebAssembly.
+    for handle in links {
+        ops::link_release(handle).unwrap();
+    }
+    for handle in schedules {
+        ops::fees_release(handle).unwrap();
+    }
+    ops::lock().unwrap();
+}
+
 /// Signs a drafted transaction (`{ draft, preview, digest }`) by its digest, after the digest of
 /// another preview signed nothing, and checks that what was signed reads back as the preview.
 fn confirm(drafted: &Value) -> Value {

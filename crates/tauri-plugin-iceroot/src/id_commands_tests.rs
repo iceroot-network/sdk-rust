@@ -2228,3 +2228,89 @@ fn a_secret_answer_is_handed_over_only_while_no_lock_has_run_since_the_command_b
     let after = state.page("main", "main");
     assert_eq!(state.deliver(&after, 7_u8).unwrap(), 7);
 }
+
+#[test]
+fn a_confirmed_draft_stays_held_when_the_table_of_signed_transactions_is_full() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let mut held = Vec::with_capacity(32);
+    for n in 0..32 {
+        let draft = transfer(&state, &page, link, key, Some(&format!("fill-{n}")));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        held.push(signed.signed);
+    }
+
+    // With 32 signed transactions held, the 33rd is refused and its confirmed draft is not lost.
+    let extra = transfer(&state, &page, link, key, Some("keep"));
+    let refused = id::sign(&state, &page, extra.draft).unwrap_err();
+    assert_eq!(refused.code(), "InvalidArgument");
+    assert!(refused.message().contains("signed transactions"));
+
+    // After releasing one signed transaction, the same draft signs cleanly and is then spent.
+    state.release_signed("main", held[0]);
+    let signed = id::sign(&state, &page, extra.draft)
+        .unwrap_or_else(|error| panic!("kept draft failed to sign after release: {error:?}"));
+    assert_eq!(state.with("main", |handles| handles.signed.len()), 32);
+    assert_eq!(
+        id::sign(&state, &page, extra.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    assert!(!signed.id.is_empty());
+}
+
+#[test]
+fn concurrent_signing_at_the_last_signed_slot_keeps_refused_drafts() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let mut held = Vec::with_capacity(31);
+    for n in 0..31 {
+        let draft = transfer(&state, &page, link, key, Some(&format!("pre-{n}")));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        held.push(signed.signed);
+    }
+    let drafts: Vec<u64> = (0..4)
+        .map(|n| transfer(&state, &page, link, key, Some(&format!("race-{n}"))).draft)
+        .collect();
+    let barrier = std::sync::Barrier::new(drafts.len());
+    let outcomes: Vec<(u64, crate::Result<id::SignedInfo>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = drafts
+            .iter()
+            .copied()
+            .map(|draft| {
+                let state = &state;
+                let page = &page;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    (draft, id::sign(state, page, draft))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+
+    let mut succeeded = Vec::new();
+    let mut refused = Vec::new();
+    for (draft, outcome) in outcomes {
+        match outcome {
+            Ok(info) => succeeded.push(info.signed),
+            Err(error) => {
+                assert_eq!(error.code(), "InvalidArgument");
+                refused.push(draft);
+            }
+        }
+    }
+    assert_eq!(succeeded.len(), 1);
+    assert_eq!(refused.len(), 3);
+    assert_eq!(state.with("main", |handles| handles.signed.len()), 32);
+
+    // Every refused draft is still held and signs once room is freed.
+    for (draft, slot) in refused.into_iter().zip(held.iter().copied()) {
+        state.release_signed("main", slot);
+        id::sign(&state, &page, draft)
+            .unwrap_or_else(|error| panic!("refused draft {draft} was lost: {error:?}"));
+    }
+}

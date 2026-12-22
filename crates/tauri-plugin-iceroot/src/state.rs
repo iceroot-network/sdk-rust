@@ -206,6 +206,20 @@ impl Handles {
         let key = self.id_keys.get(&id).ok_or_else(Error::key_released)?;
         Ok((None, vec![(0, key)]))
     }
+
+    /// Whether this webview still shows `page` and no lock has run since it was captured.
+    pub(crate) fn is_current(&self, page: &Page) -> bool {
+        self.page == page.number && self.lock == page.lock
+    }
+
+    /// Refuses when this page already holds as many signed transactions as it may.
+    pub(crate) fn room_for_signed(&self) -> Result<()> {
+        if self.signed.len() >= MOST_HELD {
+            Err(Error::too_many("signed transactions"))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl Iceroot {
@@ -650,23 +664,6 @@ impl Iceroot {
                 }
             },
             |handles, id, draft| drop(handles.drafts.insert(id, draft)),
-            Error::key_released,
-        )
-    }
-
-    /// Holds a signed transaction for `page`.
-    pub(crate) fn add_signed(&self, page: &Page, signed: HeldSigned) -> Result<u64> {
-        self.hold(
-            page,
-            signed,
-            |handles| {
-                if handles.signed.len() >= MOST_HELD {
-                    Err(Error::too_many("signed transactions"))
-                } else {
-                    Ok(())
-                }
-            },
-            |handles, id, signed| drop(handles.signed.insert(id, signed)),
             Error::key_released,
         )
     }

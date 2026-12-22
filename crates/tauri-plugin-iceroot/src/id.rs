@@ -1327,30 +1327,36 @@ fn chain_preview(text: &str, link: &Link) -> Result<Value> {
 }
 
 /// Signs the draft with the key it was made for, after the holder confirmed its preview, and
-/// holds the signed transaction. The draft is spent. Refuses (`PreviewMismatch`) when the signed
-/// bytes do not read back as what the preview said, and (`InvalidSignature`) when the signature
-/// does not verify.
+/// holds the signed transaction. The check for room, the removal of the draft and the insertion
+/// of the signed transaction happen as one step: when the table of signed transactions is full,
+/// nothing is signed and the draft stays held. Refuses (`PreviewMismatch`) when the signed bytes
+/// do not read back as what the preview said, and (`InvalidSignature`) when the signature does
+/// not verify.
 pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInfo> {
-    let (signed, link, summary) = state.with(&page.label, |handles| {
+    state.with(&page.label, |handles| {
+        if !handles.is_current(page) {
+            return Err(Error::key_released());
+        }
         let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
         let Pending::Transaction(transaction) = &held.pending else {
             return Err(Error::argument(
                 "this draft is not a transaction: a name authorization is signed by id_name_authorization_sign, an offer by id_offer_sign",
             ));
         };
+        handles.room_for_signed()?;
         let (_, signers) = handles.signing(held.key)?;
         let (signed, read) =
             sign_checked(transaction, &signers, &held.chain, &held.preview).map_err(Error::from)?;
         let link = held.link;
+        let id = signed.id();
+        let number = state.next_id();
         handles.drafts.remove(&draft);
-        Ok::<_, Error>((signed, link, read.to_string()))
-    })?;
-    let id = signed.id();
-    let number = state.add_signed(page, HeldSigned { signed, link })?;
-    Ok(SignedInfo {
-        signed: number,
-        id,
-        summary,
+        drop(handles.signed.insert(number, HeldSigned { signed, link }));
+        Ok(SignedInfo {
+            signed: number,
+            id,
+            summary: read.to_string(),
+        })
     })
 }
 

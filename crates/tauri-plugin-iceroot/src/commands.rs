@@ -926,7 +926,8 @@ pub(crate) async fn id_name_authorization_sign<R: Runtime>(
     id::sign_name_authorization(&state, &page, draft)
 }
 
-/// Signs a draft after its preview was confirmed. The signature stays in the plugin.
+/// Signs a draft after its preview was confirmed. The signature stays in the plugin. When the
+/// table of signed transactions is full, nothing is signed and the draft stays held.
 #[command]
 pub(crate) async fn id_draft_sign<R: Runtime>(
     webview: Webview<R>,

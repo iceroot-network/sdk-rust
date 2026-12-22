@@ -186,6 +186,20 @@ pub struct Iceroot {
 pub(crate) type Signers<'a> = Vec<(u8, &'a IdKey)>;
 
 impl Handles {
+    /// Takes out what a lock drops and moves the lock generation on. Only what is named here stays:
+    /// the page, its window and the links, which hold no secret. A field added later is dropped by
+    /// a lock unless it is named here too.
+    fn lock_page(&mut self) -> Self {
+        let kept = Self {
+            page: self.page,
+            lock: self.lock.saturating_add(1),
+            window: self.window.take(),
+            links: std::mem::take(&mut self.links),
+            ..Self::default()
+        };
+        std::mem::replace(self, kept)
+    }
+
     /// What signs for the number `id`: the account's address (none for a key alone, which is its
     /// own address's) and the (member, key) pairs. `KeyReleased` when the key, or a key the signer
     /// names, is gone.
@@ -365,20 +379,9 @@ impl Iceroot {
     /// a command that is still working makes afterwards is dropped too. Links stay: they hold no
     /// secret. Returns the new generation.
     pub(crate) fn lock_wallets(&self, label: &str) -> u64 {
-        let (keys, drafts, signed, sending, lock) = self.with(label, |handles| {
-            handles.lock = handles.lock.saturating_add(1);
-            drop(std::mem::take(&mut handles.phrases));
-            drop(std::mem::take(&mut handles.signers));
-            (
-                std::mem::take(&mut handles.id_keys),
-                std::mem::take(&mut handles.drafts),
-                std::mem::take(&mut handles.signed),
-                std::mem::take(&mut handles.sending),
-                handles.lock,
-            )
-        });
+        let (taken, lock) = self.with(label, |handles| (handles.lock_page(), handles.lock));
         // Dropping the switches stops every send that waits on a relay.
-        drop((keys, drafts, signed, sending));
+        drop(taken);
         lock
     }
 
@@ -386,23 +389,7 @@ impl Iceroot {
     /// that is not a webview (the platform's own lifecycle code). Everything is wiped before this
     /// returns. Returns how many webviews were locked.
     pub(crate) fn lock_all(&self) -> usize {
-        let taken: Vec<_> = {
-            let mut webviews = self.lock();
-            webviews
-                .values_mut()
-                .map(|handles| {
-                    handles.lock = handles.lock.saturating_add(1);
-                    drop(std::mem::take(&mut handles.signers));
-                    (
-                        std::mem::take(&mut handles.phrases),
-                        std::mem::take(&mut handles.id_keys),
-                        std::mem::take(&mut handles.drafts),
-                        std::mem::take(&mut handles.signed),
-                        std::mem::take(&mut handles.sending),
-                    )
-                })
-                .collect()
-        };
+        let taken: Vec<_> = self.lock().values_mut().map(Handles::lock_page).collect();
         let count = taken.len();
         // Dropped outside the map's lock; the keys are wiped as they drop.
         drop(taken);
@@ -750,6 +737,34 @@ mod tests {
 
     fn key(text: &str) -> ProofKey {
         ProofKey::from_passphrase(&mut text.as_bytes().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_lock_drops_the_solar_keys_too() {
+        for every_webview in [false, true] {
+            let state = Iceroot::default();
+            let id = state
+                .add_proof_key(&state.page("main", "main"), key("probe passphrase"))
+                .unwrap();
+            assert!(state.with_proof_key("main", id, |_| Ok(())).is_ok());
+            if every_webview {
+                assert_eq!(state.lock_all(), 1);
+            } else {
+                assert_eq!(state.lock_wallets("main"), 1);
+            }
+            assert_eq!(
+                state
+                    .with_proof_key("main", id, |_| Ok(()))
+                    .unwrap_err()
+                    .code(),
+                "KeyReleased"
+            );
+            // The same page holds again from a new command.
+            let again = state
+                .add_proof_key(&state.page("main", "main"), key("another passphrase"))
+                .unwrap();
+            assert!(state.with_proof_key("main", again, |_| Ok(())).is_ok());
+        }
     }
 
     #[test]

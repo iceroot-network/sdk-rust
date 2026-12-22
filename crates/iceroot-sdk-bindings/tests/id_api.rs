@@ -904,8 +904,7 @@ fn a_page_defaults_omitted_offset_and_limit_while_refusing_zero_limit() {
     ] {
         let error = session
             .prepare("mempool", &args.to_string())
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         assert_eq!(error.code(), "InvalidRequest", "{args}: {error:?}");
     }
 
@@ -916,8 +915,7 @@ fn a_page_defaults_omitted_offset_and_limit_while_refusing_zero_limit() {
     ] {
         let error = session
             .prepare("mempool", &args.to_string())
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         assert_eq!(error.code(), "InvalidArgument", "{args}: {error:?}");
     }
 }

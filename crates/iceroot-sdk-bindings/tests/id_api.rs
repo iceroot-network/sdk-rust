@@ -862,3 +862,60 @@ fn the_floor_of_a_burn_and_a_time_lock_is_asked_with_the_facts_that_decide_it() 
         );
     }
 }
+
+#[test]
+fn a_page_defaults_omitted_offset_and_limit_while_refusing_zero_limit() {
+    let session = session();
+    let address = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+    let body = |operation: &str, args: Value| -> Value {
+        let call = session.prepare(operation, &args.to_string()).unwrap();
+        serde_json::from_str(request(&call)["body"].as_str().unwrap()).unwrap()
+    };
+
+    for (args, expected_offset, expected_limit) in [
+        (json!({ "page": { "offset": 100 } }), 100, 100),
+        (json!({ "page": { "limit": 50 } }), 0, 50),
+        (json!({ "page": {} }), 0, 100),
+        (
+            json!({ "page": { "offset": 100, "limit": null } }),
+            100,
+            100,
+        ),
+        (json!({ "page": { "offset": null, "limit": 50 } }), 0, 50),
+    ] {
+        let sent = body("mempool", args.clone());
+        assert_eq!(sent["offset"], expected_offset, "{args}");
+        assert_eq!(sent["limit"], expected_limit, "{args}");
+    }
+
+    let locks = body(
+        "accountLocks",
+        json!({ "address": address, "page": { "offset": 100 } }),
+    );
+    assert_eq!(locks["offset"], 100);
+    assert_eq!(locks["limit"], 100);
+
+    // Explicit limit 0 and out-of-range values remain refused with InvalidRequest.
+    for args in [
+        json!({ "page": { "offset": 100, "limit": 0 } }),
+        json!({ "page": { "limit": 0 } }),
+        json!({ "page": { "offset": 1_000_001 } }),
+        json!({ "page": { "limit": 101 } }),
+    ] {
+        let error = session
+            .prepare("mempool", &args.to_string())
+            .expect_err("refused");
+        assert_eq!(error.code(), "InvalidRequest", "{args}: {error:?}");
+    }
+
+    // Wrong field types remain InvalidArgument.
+    for args in [
+        json!({ "page": { "offset": "100" } }),
+        json!({ "page": { "limit": -1 } }),
+    ] {
+        let error = session
+            .prepare("mempool", &args.to_string())
+            .expect_err("refused");
+        assert_eq!(error.code(), "InvalidArgument", "{args}: {error:?}");
+    }
+}

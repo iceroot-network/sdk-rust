@@ -23,6 +23,8 @@ pub(super) struct Asked {
     pub(super) round: Option<u64>,
     pub(super) name: String,
     pub(super) asset: Option<Hash32>,
+    pub(super) asset_creator: Option<String>,
+    pub(super) asset_symbol: Option<String>,
     pub(super) lock: Option<Hash32>,
     pub(super) lock_role: Option<super::locks::LockRole>,
     pub(super) lock_kind: Option<super::locks::LockKind>,
@@ -829,12 +831,13 @@ impl Api {
 
     /// `/asset/list`: the assets by asset id, a page at a time.
     pub fn asset_list(&self, paging: Paging) -> Call<AssetPage> {
-        self.asset_list_with(self.common(), paging)
+        self.asset_list_with(self.common(), paging, None, None)
     }
 
     /// `/asset/list` with the filters of the asset layer: the assets `creator` (an address of the
-    /// network) made, and the assets whose `symbol` (1 to 12 of `A-Z` and `0-9`) it is. A node
-    /// where the layer is not in force refuses a request that carries a filter (`unknown_field`).
+    /// network) made, and the assets whose `symbol` (1 to 12 of `A-Z` and `0-9`) it is. Every
+    /// returned asset is checked against the supplied filters. A node where the layer is not in
+    /// force refuses a request that carries a filter (`unknown_field`).
     pub fn asset_list_filtered(
         &self,
         paging: Paging,
@@ -842,8 +845,8 @@ impl Api {
         symbol: Option<&str>,
     ) -> Result<Call<AssetPage>, Error> {
         let mut body = self.common();
-        if let Some(creator) = creator {
-            let creator = self.address(creator)?;
+        let creator = creator.map(|creator| self.address(creator)).transpose()?;
+        if let Some(creator) = &creator {
             body.insert("creator".to_owned(), json!(creator));
         }
         if let Some(symbol) = symbol {
@@ -858,18 +861,25 @@ impl Api {
             }
             body.insert("symbol".to_owned(), json!(symbol));
         }
-        Ok(self.asset_list_with(body, paging))
+        Ok(self.asset_list_with(body, paging, creator, symbol.map(str::to_owned)))
     }
 
     fn asset_list_with(
         &self,
         mut body: serde_json::Map<String, Value>,
         paging: Paging,
+        asset_creator: Option<String>,
+        asset_symbol: Option<String>,
     ) -> Call<AssetPage> {
         body.insert("offset".to_owned(), json!(paging.offset()));
         body.insert("limit".to_owned(), json!(paging.limit()));
         let context = Context {
             paging: Some(paging),
+            asked: Asked {
+                asset_creator,
+                asset_symbol,
+                ..Asked::default()
+            },
             ..self.context()
         };
         Call::new(
@@ -883,6 +893,20 @@ impl Api {
                 check_page(asked, page.assets.len(), page.total_count, page.next_offset)?;
                 for asset in &page.assets {
                     asset_ok(asset)?;
+                    let creator_ok = context.asked.asset_creator.as_deref().is_none_or(|want| {
+                        asset
+                            .created
+                            .as_ref()
+                            .is_some_and(|created| created.creator.eq_ignore_ascii_case(want))
+                    });
+                    let symbol_ok = context
+                        .asked
+                        .asset_symbol
+                        .as_deref()
+                        .is_none_or(|want| asset.currency.symbol == want);
+                    if !creator_ok || !symbol_ok {
+                        return Err(disagree("an asset does not match the filter asked for"));
+                    }
                 }
                 let ordered = page.assets.windows(2).all(|pair| match pair {
                     [a, b] => a.currency.metadata.asset_id < b.currency.metadata.asset_id,

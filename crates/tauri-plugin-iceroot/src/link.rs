@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use iceroot_sdk::Profile;
-use iceroot_sdk::api::v2::{Submission, Unchecked};
+use iceroot_sdk::api::v2::{Refusal, Submission, Unchecked};
 use iceroot_sdk::api::{CheckedRelay, HttpClient, Relay, V2SendError};
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::BindingError;
@@ -357,9 +357,12 @@ impl Link {
         Ok(())
     }
 
-    /// Sends one signed transaction to the relay. `Ok` means the node admitted it to its pool;
-    /// the second member says whether it was passed on to peers. Any other outcome is an error
-    /// and the transaction counts as not sent.
+    /// Sends one signed transaction to the relay. `Ok` means the node admitted it to its pool or
+    /// already has it (waiting in its pool or confirmed, named by this transaction's id); the
+    /// second member says whether this call passed it on to peers (`false` when the node already
+    /// had it). Any other refusal is `NotSent`; an answer that does not name what became of this
+    /// transaction (including `already_in_pool` or `already_confirmed` without its id) is
+    /// `BadResponse`, never `NotSent`.
     pub(crate) async fn submit(&self, bytes: &[u8], id: &str) -> Result<bool> {
         let submission = Submission::signed(bytes).map_err(BindingError::from)?;
         let call = self
@@ -393,6 +396,25 @@ impl Link {
             let invalid = answer.invalid.iter().find(|entry| {
                 entry.index == 0 && entry.transaction_identifier.as_ref().is_none_or(&theirs)
             });
+            // A transaction the relay already has (waiting in its pool or confirmed in the chain)
+            // is never "not sent": if the refusal names this very transaction it counts as sent
+            // (not broadcast by this call); if it omits the id, the outcome stays unknown.
+            if excess.is_none()
+                && let Some(entry) = invalid
+                && matches!(
+                    entry.refusal(),
+                    Refusal::AlreadyInPool | Refusal::AlreadyConfirmed
+                )
+            {
+                if entry.transaction_identifier.as_ref().is_some_and(&theirs) {
+                    return Ok(false);
+                }
+                return Err(BindingError::new(
+                    "BadResponse",
+                    "the relay's answer did not say what became of the transaction: it may have been received, so look at the activity before sending again",
+                )
+                .into());
+            }
             if excess.is_none() && invalid.is_none() {
                 return Err(BindingError::new(
                     "BadResponse",

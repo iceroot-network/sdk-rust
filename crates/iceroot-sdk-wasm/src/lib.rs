@@ -26,7 +26,7 @@ pub mod ops;
 
 /// The functions the built module exports: the allow-list the guard tests compare with the
 /// module's own export section (`exports.txt` adds the toolchain's own names).
-pub const EXPORTS: [&str; 72] = [
+pub const EXPORTS: [&str; 74] = [
     "phraseNew",
     "phraseWords",
     "phraseVerify",
@@ -52,9 +52,11 @@ pub const EXPORTS: [&str; 72] = [
     "linkAccept",
     "linkPin",
     "linkPrepare",
+    "linkRelease",
     "callDecode",
     "callRelease",
     "feesNew",
+    "feesRelease",
     "signingFacts",
     "draftTransfer",
     "draftAssetTransfer",
@@ -136,13 +138,17 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
 /// reads of the asset group's locks, assets and exits through `linkPrepare`; version 7 the check
 /// of a burn's minimum (`checkBurnMinimum`), a whole-number rule for the expiry heights and the
 /// decimals the checks take (a number out of range is refused, not wrapped), and `draftBurn`
-/// refusing a burn below the network's minimum. No version has a
+/// refusing a burn below the network's minimum; version 8 `linkRelease` and `feesRelease` to drop
+/// held links and fee schedules without locking, `networkOptions` through `linkPrepare` to
+/// negotiate sealed-history reads (`history_version`), and `submitOutcome` treating
+/// `already_in_pool` and `already_confirmed` naming the transaction as sent (`broadcast: false`,
+/// spending the handle) and omitting the id as `NoVerdict`. No version has a
 /// validator operation: the browser wallet does not register,
 /// update, resign or revoke a validator, nor declare its reward sharing; those are for the SDKs
 /// and the desktop wallet.
 #[wasm_bindgen(js_name = walletAbi)]
 pub fn wallet_abi() -> u32 {
-    7
+    8
 }
 
 /// A new 24-word phrase held in the module: its handle.
@@ -335,6 +341,12 @@ pub fn link_prepare(link: u32, operation: &str, args: &str) -> Result<String, Js
     Ok(ops::link_prepare(link, operation, args)?)
 }
 
+/// Drops a held link.
+#[wasm_bindgen(js_name = linkRelease)]
+pub fn link_release(link: u32) -> Result<(), JsValue> {
+    Ok(ops::link_release(link)?)
+}
+
 /// Decodes a relay's answer to a held call: JSON.
 #[wasm_bindgen(js_name = callDecode)]
 pub fn call_decode(call: u32, status: u16, headers: &str, body: &[u8]) -> Result<String, JsValue> {
@@ -351,6 +363,12 @@ pub fn call_release(call: u32) -> Result<(), JsValue> {
 #[wasm_bindgen(js_name = feesNew)]
 pub fn fees_new(fees: &str) -> Result<u32, JsValue> {
     Ok(ops::fees_new(fees)?)
+}
+
+/// Drops a held fee schedule.
+#[wasm_bindgen(js_name = feesRelease)]
+pub fn fees_release(fees: u32) -> Result<(), JsValue> {
+    Ok(ops::fees_release(fees)?)
 }
 
 /// The nonce, key carriage and fee floor of an account's next transaction: JSON. `detail` is the
@@ -1053,7 +1071,10 @@ pub fn submit_request(link: u32, signed: u32) -> Result<String, JsValue> {
     Ok(ops::submit_request(link, signed)?)
 }
 
-/// Reads the relay's answer to a submission: JSON `{ id, broadcast }`, or `NotSent`.
+/// Reads the relay's answer to a submission: JSON `{ id, broadcast }` (including `broadcast: false`
+/// when the relay answers `already_in_pool` or `already_confirmed` naming this transaction, which
+/// spends the handle), `NoVerdict` when the answer holds no verdict for this transaction, or
+/// `NotSent` for another refusal.
 #[wasm_bindgen(js_name = submitOutcome)]
 pub fn submit_outcome(
     signed: u32,
@@ -1102,5 +1123,12 @@ mod tests {
                 assert!(!lower.contains(word), "{name} is a validator function");
             }
         }
+    }
+
+    #[test]
+    fn wallet_abi_and_release_exports_are_declared() {
+        assert_eq!(super::wallet_abi(), 8);
+        assert!(EXPORTS.contains(&"linkRelease"));
+        assert!(EXPORTS.contains(&"feesRelease"));
     }
 }

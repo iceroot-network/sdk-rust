@@ -336,6 +336,105 @@ fn a_transfer_is_previewed_confirmed_by_digest_signed_and_read_back() {
 }
 
 #[test]
+fn a_transaction_the_relay_already_has_counts_as_sent_only_when_the_answer_names_it() {
+    let (link, fees, key, _) = linked(&profile());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let other_hash = "ab".repeat(32);
+
+    let sign_tx = |nonce: &str| {
+        let drafted = parse(&ops::draft_transfer(link, fees, key, nonce, &outputs, None).unwrap());
+        let signed = parse(
+            &ops::sign(
+                drafted["draft"].as_u64().unwrap() as u32,
+                drafted["digest"].as_str().unwrap(),
+            )
+            .unwrap(),
+        );
+        let handle = signed["signed"].as_u64().unwrap() as u32;
+        let id = signed["id"].as_str().unwrap().to_owned();
+        let req = parse(&ops::submit_request(link, handle).unwrap());
+        let call = req["call"].as_u64().unwrap() as u32;
+        (handle, id, call)
+    };
+
+    let refusal_body = |refusal: &str, hash: Option<&str>| {
+        let mut entry = json!({
+            "index": 0,
+            "error": {
+                "code": 3000,
+                "message": "transaction_refused",
+                "retriable": false,
+                "details": { "refusal": refusal }
+            }
+        });
+        if let Some(hash) = hash {
+            entry["transaction_identifier"] = json!({ "hash": hash });
+        }
+        json!({
+            "accepted": [],
+            "broadcast": [],
+            "excess": [],
+            "invalid": [entry]
+        })
+        .to_string()
+    };
+
+    // `already_in_pool` and `already_confirmed` with this transaction's own id return
+    // `{ id, broadcast: false }` and spend the signed handle.
+    for (nonce, refusal) in [("1", "already_in_pool"), ("2", "already_confirmed")] {
+        let (handle, id, call) = sign_tx(nonce);
+        let body = refusal_body(refusal, Some(&id));
+        let outcome = parse(
+            &ops::submit_outcome(handle, call, 422, "[]", body.as_bytes())
+                .unwrap_or_else(|error| panic!("{refusal} with matching id failed: {error:?}")),
+        );
+        assert_eq!(outcome["id"], id, "{refusal}");
+        assert_eq!(outcome["broadcast"], false, "{refusal}");
+        assert_eq!(
+            code(&ops::submit_request(link, handle).unwrap_err()),
+            "KeyReleased",
+            "{refusal} must spend the signed handle"
+        );
+        ops::call_release(call).unwrap();
+    }
+
+    // Without an id, or with another transaction's id, `already_in_pool` and `already_confirmed`
+    // return `NoVerdict` (never `NotSent`) and leave the signed handle alive.
+    let (handle, id, call) = sign_tx("3");
+    for refusal in ["already_in_pool", "already_confirmed"] {
+        for given in [None, Some(other_hash.as_str())] {
+            let body = refusal_body(refusal, given);
+            let error = ops::submit_outcome(handle, call, 422, "[]", body.as_bytes()).unwrap_err();
+            assert_eq!(
+                code(&error),
+                "NoVerdict",
+                "{refusal} with id {given:?} must be NoVerdict, got {error:?}"
+            );
+        }
+    }
+
+    // Control: another refusal (`fee_below_floor`) still returns `NotSent` and keeps the handle.
+    for given in [Some(id.as_str()), None] {
+        let body = refusal_body("fee_below_floor", given);
+        let error = ops::submit_outcome(handle, call, 422, "[]", body.as_bytes()).unwrap_err();
+        assert_eq!(code(&error), "NotSent");
+        assert_eq!(error.details()["refusal"], "fee_below_floor");
+    }
+    // The handle is still alive after all non-accepting outcomes.
+    let accepted = json!({
+        "accepted": [{ "hash": id }],
+        "broadcast": [{ "hash": id }],
+        "excess": [],
+        "invalid": []
+    })
+    .to_string();
+    let sent = parse(&ops::submit_outcome(handle, call, 200, "[]", accepted.as_bytes()).unwrap());
+    assert_eq!(sent["id"], id);
+    assert_eq!(sent["broadcast"], true);
+    ops::lock().unwrap();
+}
+
+#[test]
 fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
     let (link, fees, key, _) = linked(&profile());
     let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
@@ -369,6 +468,97 @@ fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
     for number in held {
         ops::signed_release(number).unwrap();
     }
+}
+
+#[test]
+fn links_and_fee_schedules_can_be_released_without_locking() {
+    let profile = profile();
+    let (first_link, first_fees, key, _) = linked(&profile);
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let drafted =
+        parse(&ops::draft_transfer(first_link, first_fees, key, "1", &outputs, None).unwrap());
+
+    // Decode the fees fixture once so we can hold 64 schedules in total.
+    let fees_call = ops::link_prepare(first_link, "networkFees", "{}").unwrap();
+    let decoded_fees = answer(&fees_call, FEES);
+
+    // Fill links up to the 64-handle limit; #65 is refused.
+    let mut links = vec![first_link];
+    while links.len() < 64 {
+        links.push(ops::link_new(&profile, "devnet").unwrap());
+    }
+    let full_links = ops::link_new(&profile, "devnet").unwrap_err();
+    assert_eq!(code(&full_links), "InvalidArgument");
+
+    // Release the first link; releasing again or releasing an unknown handle is a no-op.
+    ops::link_release(first_link).unwrap();
+    ops::link_release(first_link).unwrap();
+    ops::link_release(999_999).unwrap();
+    assert_eq!(code(&ops::link_pin(first_link).unwrap_err()), "KeyReleased");
+
+    // A fresh link now fits, with a handle number never reused.
+    let max_link = *links.iter().max().unwrap();
+    let replacement_link = ops::link_new(&profile, "devnet").unwrap();
+    assert!(replacement_link > max_link);
+    links.push(replacement_link);
+
+    // Fill fee schedules up to the 64-handle limit; #65 is refused.
+    let mut schedules = vec![first_fees];
+    while schedules.len() < 64 {
+        schedules.push(ops::fees_new(&decoded_fees).unwrap());
+    }
+    let full_fees = ops::fees_new(&decoded_fees).unwrap_err();
+    assert_eq!(code(&full_fees), "InvalidArgument");
+
+    // Release the first fee schedule; double release is a no-op and use after release fails.
+    ops::fees_release(first_fees).unwrap();
+    ops::fees_release(first_fees).unwrap();
+    ops::fees_release(999_999).unwrap();
+    let details = json!({
+        "block_identifier": { "index": 1, "hash": "00".repeat(32) },
+        "timestamp": 1,
+        "address": ADDRESSES[0],
+        "exists": true,
+        "nonce": "1",
+        "authentication": { "state": "none" },
+        "ever_validator": false
+    })
+    .to_string();
+    assert_eq!(
+        code(
+            &ops::signing_facts(&details, "[]", first_fees, "transfer", 100, 1, None).unwrap_err()
+        ),
+        "KeyReleased"
+    );
+
+    // A fresh fee schedule now fits, with a handle number never reused.
+    let max_fees = *schedules.iter().max().unwrap();
+    let replacement_fees = ops::fees_new(&decoded_fees).unwrap();
+    assert!(replacement_fees > max_fees);
+    schedules.push(replacement_fees);
+
+    // Releasing links and fee schedules did not disturb held keys or drafts.
+    assert_eq!(parse(&ops::key_info(key).unwrap())["address"], ADDRESSES[0]);
+    let signed = parse(
+        &ops::sign(
+            drafted["draft"].as_u64().unwrap() as u32,
+            drafted["digest"].as_str().unwrap(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        signed["id"],
+        parse(drafted["preview"].as_str().unwrap())["id"]
+    );
+
+    // Leave the shared table clean for other tests in WebAssembly.
+    for handle in links {
+        ops::link_release(handle).unwrap();
+    }
+    for handle in schedules {
+        ops::fees_release(handle).unwrap();
+    }
+    ops::lock().unwrap();
 }
 
 /// Signs a drafted transaction (`{ draft, preview, digest }`) by its digest, after the digest of
@@ -1123,6 +1313,77 @@ fn the_reads_of_locks_and_assets_are_asked_of_a_relay_and_a_submission_is_not() 
             "{operation}"
         );
     }
+}
+
+#[test]
+fn network_options_can_be_prepared_and_negotiates_history_version() {
+    let profile = profile();
+    // Before the relay's configuration is accepted, `networkOptions` is refused as unchecked, not
+    // as an unknown operation.
+    let unchecked = ops::link_new(&profile, "devnet").unwrap();
+    assert_eq!(
+        code(&ops::link_prepare(unchecked, "networkOptions", "{}").unwrap_err()),
+        "RelayNotChecked"
+    );
+    ops::link_release(unchecked).unwrap();
+
+    let (link, _, _, _) = linked(&profile);
+    // Before reading options, block reads do not ask for a history version.
+    let before = parse(&ops::link_prepare(link, "block", r#"{"block":{"index":1}}"#).unwrap());
+    let before_body = parse(before["request"]["body"].as_str().unwrap());
+    assert!(before_body.get("history_version").is_none());
+    ops::call_release(before["call"].as_u64().unwrap() as u32).unwrap();
+
+    // `networkOptions` prepares `/network/options` and rejects unexpected arguments.
+    assert_eq!(
+        code(&ops::link_prepare(link, "networkOptions", r#"{"extra":1}"#).unwrap_err()),
+        "InvalidArgument"
+    );
+    let options_call = parse(&ops::link_prepare(link, "networkOptions", "{}").unwrap());
+    assert_eq!(options_call["request"]["method"], "POST");
+    assert_eq!(options_call["request"]["path"], "/network/options");
+    let options_body = json!({
+        "version": { "api_version": "2", "node_version": "0.2.0" },
+        "allow": {
+            "operation_statuses": [{ "status": "SUCCESS", "successful": true }],
+            "operation_types": ["TRANSFER"],
+            "errors": [],
+            "historical_balance_lookup": false,
+            "call_methods": [],
+            "balance_exemptions": [],
+            "mempool_coins": false,
+            "block_hash_case": "lower_case",
+            "transaction_hash_case": "lower_case"
+        },
+        "metadata": {
+            "transaction_formats": [1],
+            "header_versions": [1],
+            "operations": []
+        },
+        "history_versions": [1]
+    })
+    .to_string();
+    let decoded = parse(&answer(&options_call.to_string(), &options_body));
+    assert_eq!(decoded["history_versions"], json!([1]));
+
+    // Once options advertised history version 1, subsequent block and blockTransaction reads carry
+    // `history_version: 1`.
+    let after = parse(&ops::link_prepare(link, "block", r#"{"block":{"index":1}}"#).unwrap());
+    let after_body = parse(after["request"]["body"].as_str().unwrap());
+    assert_eq!(after_body["history_version"], 1);
+    ops::call_release(after["call"].as_u64().unwrap() as u32).unwrap();
+
+    let hash = "11".repeat(32);
+    let tx_args = json!({
+        "block": { "index": 1, "hash": hash },
+        "transaction": "22".repeat(32),
+    })
+    .to_string();
+    let tx_call = parse(&ops::link_prepare(link, "blockTransaction", &tx_args).unwrap());
+    let tx_body = parse(tx_call["request"]["body"].as_str().unwrap());
+    assert_eq!(tx_body["history_version"], 1);
+    ops::call_release(tx_call["call"].as_u64().unwrap() as u32).unwrap();
+    ops::lock().unwrap();
 }
 
 #[test]

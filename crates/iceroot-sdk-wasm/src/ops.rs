@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use iceroot_sdk::Profile;
-use iceroot_sdk::api::v2::SubmitAnswer;
+use iceroot_sdk::api::v2::{Refusal, SubmitAnswer};
 use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::BindingError;
 use iceroot_sdk_bindings::id::api::{PreparedCall, Session};
@@ -44,8 +44,9 @@ const MAX_HELD: usize = 64;
 
 /// The operations a link may prepare for the host. The submission is not among them: it is
 /// prepared from a signed handle only ([`submit_request`]).
-const READ_OPERATIONS: [&str; 17] = [
+const READ_OPERATIONS: [&str; 18] = [
     "networkStatus",
+    "networkOptions",
     "networkConfiguration",
     "networkFees",
     "block",
@@ -640,6 +641,14 @@ pub fn link_prepare(link: u32, operation: &str, args: &str) -> Result<String> {
     })
 }
 
+/// Drops a held link. Keys, drafts and signed transactions stay held.
+pub fn link_release(link: u32) -> Result<()> {
+    with(|state| {
+        state.links.items.remove(&link);
+        Ok(())
+    })
+}
+
 /// Decodes the answer a relay gave to a held call: JSON in the node's own field names. The HTTP
 /// status, the response headers (a JSON array of `[name, value]` pairs) and the body.
 pub fn call_decode(call: u32, status: u16, headers: &str, body: &[u8]) -> Result<String> {
@@ -671,6 +680,14 @@ pub fn fees_new(fees: &str) -> Result<u32> {
         let number = state.number();
         state.fees.items.insert(number, schedule);
         Ok(number)
+    })
+}
+
+/// Drops a held fee schedule.
+pub fn fees_release(fees: u32) -> Result<()> {
+    with(|state| {
+        state.fees.items.remove(&fees);
+        Ok(())
     })
 }
 
@@ -1951,9 +1968,12 @@ pub fn submit_request(link: u32, signed: u32) -> Result<String> {
 }
 
 /// Reads the relay's answer to a submission of the signed transaction `signed`: JSON `{ id,
-/// broadcast }` when the node admitted it (the signed transaction is spent), `NotSent` with the
-/// node's stable refusal code when it did not (the signed transaction is kept, to be sent again:
-/// a node admits a transaction once, so it is never applied twice).
+/// broadcast }` when the node admitted it or already has it (`already_in_pool` or
+/// `already_confirmed` naming this transaction, with `broadcast: false`; the signed transaction is
+/// spent), `NoVerdict` when the answer holds no verdict for this transaction (including
+/// `already_in_pool` or `already_confirmed` without its id; the signed transaction is kept), or
+/// `NotSent` with the node's stable refusal code for any other refusal (the signed transaction is
+/// kept, to be sent again: a node admits a transaction once, so it is never applied twice).
 pub fn submit_outcome(
     signed: u32,
     call: u32,
@@ -1980,19 +2000,37 @@ pub fn submit_outcome(
             // the refusal of its position (it is the only one sent, so index 0, and when the
             // entry names an id, this one's). An answer with neither says nothing about it, so
             // the outcome stays unknown.
+            let theirs =
+                |entry: &iceroot_sdk::api::v2::TransactionIdentifier| entry.hash.to_hex() == id;
             let excess = answer
                 .excess
                 .iter()
-                .find(|entry| entry.transaction_identifier.hash.to_hex() == id)
+                .find(|entry| theirs(&entry.transaction_identifier))
                 .and_then(|entry| serde_json::to_value(entry.reason).ok())
                 .and_then(|value| value.as_str().map(str::to_owned));
             let invalid = answer.invalid.iter().find(|entry| {
-                entry.index == 0
-                    && entry
-                        .transaction_identifier
-                        .as_ref()
-                        .is_none_or(|entry| entry.hash.to_hex() == id)
+                entry.index == 0 && entry.transaction_identifier.as_ref().is_none_or(&theirs)
             });
+            // A transaction the relay already has (waiting in its pool or confirmed in the chain)
+            // is never "not sent": if the refusal names this very transaction it counts as sent
+            // (not broadcast by this call) and spends the handle; if it omits the id, the outcome
+            // stays unknown.
+            if excess.is_none()
+                && let Some(entry) = invalid
+                && matches!(
+                    entry.refusal(),
+                    Refusal::AlreadyInPool | Refusal::AlreadyConfirmed
+                )
+            {
+                if entry.transaction_identifier.as_ref().is_some_and(&theirs) {
+                    state.signed.items.remove(&signed);
+                    return Ok(json!({ "id": id, "broadcast": false }).to_string());
+                }
+                return Err(BindingError::new(
+                    "NoVerdict",
+                    "the relay's answer holds no verdict for this transaction",
+                ));
+            }
             let refusal = invalid.map(|entry| entry.refusal().code().to_owned());
             let Some(reason) = excess.clone().or_else(|| refusal.clone()) else {
                 return Err(BindingError::new(

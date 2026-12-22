@@ -24,7 +24,7 @@
 //! | `networkFees` | `estimates?`: `[{ operation, size, signatures, units? }]` (`units`: the entries of a `TIME_LOCK_TRANSFER`, only where the asset release is in force) | `Fees` |
 //! | `block` | `block?`: `{ index?, hash? }`, `includeRaw?`, `historyVersion?` | `BlockAnswer` |
 //! | `blockTransaction` | `block`: `{ index, hash }`, `transaction` (hash), `includeRaw?`, `historyVersion?` | `TransactionAnswer` |
-//! | `mempool` | `page?`: `{ offset, limit }` | `MempoolPage` |
+//! | `mempool` | `page?`: `{ offset?, limit? }` (defaults `0` and `100`) | `MempoolPage` |
 //! | `mempoolTransaction` | `transaction`, `includeRaw?`, `historyVersion?` | `TransactionAnswer` |
 //! | `accountBalance`, `accountAllBalances` | `address`, `block?`, `currencies?`: `["ROOT"]` | `AccountBalance`, `AllBalances` |
 //! | `accountDetails` | `address`, `includeKeys?` | `AccountDetails` |
@@ -671,17 +671,26 @@ pub(super) fn hash(text: &str) -> Result<Hash32> {
     Hash32::from_hex(text).ok_or_else(|| BindingError::argument("a hash is 64 hexadecimal digits"))
 }
 
+/// Reads the optional `page` object (`{ offset?, limit? }`). Omitted or `null` `offset` defaults
+/// to `0` and omitted or `null` `limit` defaults to [`Paging::MAX_LIMIT`] (`100`); an explicit
+/// `limit` of `0` is still refused by [`Paging::new`].
 pub(super) fn paging(args: &Map<String, Value>) -> Result<Paging> {
     let Some(page) = json::optional(args, "page") else {
         return Ok(Paging::first());
     };
     let page = json::object(page, "page")?;
     only(page, &["offset", "limit"], "page")?;
-    let number = |key: &str| {
+    let number = |key: &str, default: u32| -> Result<u32> {
+        if json::optional(page, key).is_none() {
+            return Ok(default);
+        }
         u32::try_from(json::unsigned(page, key, u64::from(u32::MAX))?)
             .map_err(|_| BindingError::argument(format!("{key} is out of range")))
     };
-    Ok(Paging::new(number("offset")?, number("limit")?)?)
+    Ok(Paging::new(
+        number("offset", 0)?,
+        number("limit", Paging::MAX_LIMIT)?,
+    )?)
 }
 
 fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {

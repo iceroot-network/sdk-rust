@@ -339,7 +339,7 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
         retriable: if code.message().is_some() {
             code.retriable()
         } else {
-            error.retriable && matches!(status, 502 | 503 | 504)
+            error.retriable && matches!(status, 502..=504)
         },
         refusal: text("refusal"),
         field: text("field"),

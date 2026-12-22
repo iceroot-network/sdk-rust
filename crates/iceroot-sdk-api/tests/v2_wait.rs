@@ -667,3 +667,30 @@ fn a_status_mismatch_in_an_error_answer_stops_the_wait() {
     let limited = call.decode(&Response::new(429, b"too many requests".to_vec()));
     assert_eq!(wait.in_block(&limited), Next::Ask(Want::InBlock(block)));
 }
+
+#[test]
+fn wait_final_keeps_polling_when_status_reports_upgrade_required() {
+    let api = api();
+    let tx = hash(TX);
+    let block = tip();
+    let mut wait = WaitFinal::in_block_of(tx, block);
+    let unfinal = api
+        .block_transaction(block, tx, false)
+        .decode(&ok("block-transaction.pending.answer.json"));
+    assert_eq!(wait.in_block(&unfinal), Next::Ask(Want::Status));
+
+    let mut held: serde_json::Value =
+        serde_json::from_slice(&bytes("network-status.enforced.answer.json")).unwrap();
+    held["sync_status"]["stage"] = serde_json::json!("upgrade_required");
+    held["sync_status"]["synced"] = serde_json::json!(false);
+    held["metadata"]["unknown_activation"] = serde_json::json!({
+        "height": 3,
+        "protocol_version": 2,
+        "seats": 3,
+        "of": 4,
+        "quorum": 3,
+        "upgrade_required": true
+    });
+    let status = api.status().decode(&Response::new(200, held.to_string()));
+    assert_eq!(wait.status(&status), Next::Ask(Want::Status));
+}

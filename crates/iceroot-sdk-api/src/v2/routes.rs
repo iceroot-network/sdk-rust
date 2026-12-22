@@ -853,6 +853,38 @@ pub(super) fn address_shape(hrp: &str, text: &str) -> bool {
         .is_some_and(|data| data.len() > 6 && data.chars().all(|c| BECH32_CHARSET.contains(c)))
 }
 
+/// Whether two lower-case addresses with prefix `hrp` are strictly ordered by their decoded
+/// address bytes, as `/validator/voters` breaks equal-weight ties. Compares the 5-bit Bech32 data
+/// symbols before the 6-character checksum without allocating.
+pub(super) fn address_bytes_less(hrp: &str, left: &str, right: &str) -> bool {
+    fn payload<'a>(hrp: &str, text: &'a str) -> Option<&'a [u8]> {
+        let rest = text.strip_prefix(hrp)?.strip_prefix('1')?;
+        let bytes = rest.as_bytes();
+        let data_len = bytes.len().checked_sub(6)?;
+        if data_len == 0
+            || !bytes
+                .iter()
+                .all(|byte| BECH32_CHARSET.as_bytes().contains(byte))
+        {
+            return None;
+        }
+        bytes.get(..data_len)
+    }
+    let (Some(left), Some(right)) = (payload(hrp, left), payload(hrp, right)) else {
+        return false;
+    };
+    let symbol = |byte: &u8| {
+        BECH32_CHARSET
+            .as_bytes()
+            .iter()
+            .position(|candidate| candidate == byte)
+    };
+    left.iter()
+        .map(symbol)
+        .cmp(right.iter().map(symbol))
+        .is_lt()
+}
+
 /// A page follows the paging rules: at most `limit` entries, `next_offset` present exactly when
 /// entries remain and equal to the offset plus the entries returned, and a page that says more
 /// remain holds at least one entry (so paging ends).

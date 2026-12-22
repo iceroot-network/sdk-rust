@@ -752,6 +752,32 @@ fn arguments_are_strict_and_the_indexers_own_limits_are_kept() {
                 .to_string(),
         )
         .unwrap();
+    let asset_kinds = session
+        .prepare(
+            "accountReceived",
+            &json!({
+                "address": ALICE,
+                "kinds": [
+                    "asset_create",
+                    "time_lock_claim",
+                    "htlc_claim",
+                    "htlc_refund",
+                    "swap"
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        body(&asset_kinds)["kinds"],
+        json!([
+            "asset_create",
+            "time_lock_claim",
+            "htlc_claim",
+            "htlc_refund",
+            "swap"
+        ])
+    );
 }
 
 #[test]

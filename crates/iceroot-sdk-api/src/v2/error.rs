@@ -100,7 +100,8 @@ pub struct NodeError {
     pub status: u16,
     /// The code.
     pub code: ErrorCode,
-    /// Whether the node says the same request may succeed later.
+    /// Whether the table (or the node, for an unlisted 502, 503 or 504 code) says the same request
+    /// may succeed later.
     pub retriable: bool,
     /// The stable refusal code of the specification (`details.refusal`), bounded and escaped.
     pub refusal: Option<String>,
@@ -290,18 +291,20 @@ struct WireError {
 
 /// The error an answer with a status other than the route's own carries.
 ///
-/// A 429, or the code 5000, is a rate limit whatever else the body says; its wait comes from
-/// `details.retry_after_seconds`, else from the `Retry-After` header.
+/// HTTP 429 is a rate limit whatever else the body says; its wait comes from
+/// `details.retry_after_seconds` when the body carries code 5000, else from the `Retry-After`
+/// header. Any other answer must parse as a Mesh `Error` whose `message` and HTTP status match the
+/// error table for listed codes, or [`Error::BadResponse`] is returned. For an unlisted code,
+/// `retriable` is kept only on HTTP 502, 503 and 504.
 pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -> Error {
     let parsed = serde_json::from_slice::<WireError>(body).ok();
-    let seconds_in_body = parsed
-        .as_ref()
-        .and_then(|error| error.details.get("retry_after_seconds"))
-        .and_then(Value::as_u64);
-    let limited =
-        status == 429 || (status != 400 && parsed.as_ref().is_some_and(|error| error.code == 5000));
-    if limited {
-        let seconds = seconds_in_body.or_else(|| header_wait.and_then(|v| v.trim().parse().ok()));
+    if status == 429 {
+        let seconds = parsed
+            .as_ref()
+            .filter(|error| error.code == ErrorCode::RateLimited.code())
+            .and_then(|error| error.details.get("retry_after_seconds"))
+            .and_then(Value::as_u64)
+            .or_else(|| header_wait.and_then(|v| v.trim().parse().ok()));
         return Error::RateLimited {
             retry_after: seconds.map(Duration::from_secs),
         };
@@ -315,6 +318,11 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
     {
         return Error::bad(status, "the message does not belong to the error code");
     }
+    if let Some(expected) = code.http_status()
+        && expected != status
+    {
+        return Error::bad(status, "the error code does not belong to the HTTP status");
+    }
     let text = |name: &str| {
         error
             .details
@@ -325,13 +333,12 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
     Error::Node(NodeError {
         status,
         code,
-        // For a code of the table, the table says whether to try again, not the body.
-        retriable: if status == 400 {
-            false
-        } else if code.message().is_some() {
+        // For a code of the table, the table says whether to try again, not the body. For an
+        // unlisted code, only gateway or unavailable statuses (502, 503, 504) may retry.
+        retriable: if code.message().is_some() {
             code.retriable()
         } else {
-            error.retriable
+            error.retriable && matches!(status, 502 | 503 | 504)
         },
         refusal: text("refusal"),
         field: text("field"),

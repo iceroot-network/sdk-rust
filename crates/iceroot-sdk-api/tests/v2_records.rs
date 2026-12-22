@@ -769,10 +769,17 @@ fn the_error_inside_a_refusal_is_the_tables() {
     for response in calls {
         bad(api.submit(&two).unwrap().decode(&response));
     }
-    // A 422 that is a node error, not a verdict, keeps the node's code.
+    // A 422 that is a node error matching 422 keeps the node's code; a mismatched code is bad.
+    let refused =
+        json!({ "code": 3000, "message": "transaction_refused", "retriable": false }).to_string();
+    let error = node_error(
+        api.submit(&two)
+            .unwrap()
+            .decode(&Response::new(422, refused)),
+    );
+    assert_eq!(error.code, ErrorCode::TransactionRefused);
     let edge = json!({ "code": 6001, "message": "unavailable", "retriable": true }).to_string();
-    let error = node_error(api.submit(&two).unwrap().decode(&Response::new(422, edge)));
-    assert_eq!(error.code, ErrorCode::Unavailable);
+    bad(api.submit(&two).unwrap().decode(&Response::new(422, edge)));
     // An index inside the details that is the entry's own is fine.
     let own = edited("transaction-submit.answer.json", |document| {
         document["invalid"][0]["error"]["details"]["index"] = json!(1);

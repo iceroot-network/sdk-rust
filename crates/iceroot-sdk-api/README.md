@@ -12,7 +12,7 @@ The module `v2` is the client for the IceRoot chain's own node API: every route 
 | Check a relay | `Unchecked` | one request, `configuration()`; its answer is returned only for the pinned chain id, genesis hash and network name (`Error::WrongChain` otherwise) |
 | Use a relay | `Api` | made by `Unchecked::accept` from the checked configuration; builds `status`, `options`, `fees`, `block`, `block_transaction`, `mempool`, `mempool_transaction`, `account_balance`, `account_all_balances` and `account_details` |
 
-Every request is a `Call<T>`: `call.request()` is the `POST` to send under the relay's base path, `call.decode(&response)` reads the answer. A rate limit is `Error::RateLimited { retry_after }` (the transport waits and sends the same call again); an error of the node's table is `Error::Node` with an `ErrorCode`. `AccountDetails::next_nonce` gives the next nonce (the node's pool count plus one); `iceroot_sdk_id::relay::fee_schedule` reads the fee floor from the configuration.
+Every request is a `Call<T>`: `call.request()` is the `POST` to send under the relay's base path, `call.decode(&response)` reads the answer. A rate limit (HTTP 429) is `Error::RateLimited { retry_after }` (the transport waits and sends the same call again); an error of the node's table is `Error::Node` with an `ErrorCode` whose message and HTTP status match the table (`Error::BadResponse` when either disagrees, and an unlisted code is retriable only on HTTP 502, 503 or 504). `AccountDetails::next_nonce` gives the next nonce (the node's pool count plus one); `iceroot_sdk_id::relay::fee_schedule` reads the fee floor from the configuration.
 
 ## Transaction history v1
 

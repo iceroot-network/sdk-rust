@@ -715,10 +715,91 @@ fn the_error_table_decides_whether_to_try_again() {
     let body = json!({ "code": 1000, "message": "invalid_request", "retriable": true });
     let err = api
         .status()
-        .decode(&Response::new(500, body.to_string()))
+        .decode(&Response::new(400, body.to_string()))
         .unwrap_err();
-    assert!(matches!(&err, Error::Node(e) if !e.retriable && e.status == 500));
+    assert!(matches!(&err, Error::Node(e) if !e.retriable && e.status == 400));
     assert!(!err.is_retryable());
+}
+
+#[test]
+fn an_error_code_must_belong_to_its_http_status() {
+    let api = api();
+    let decode = |status: u16, body: Value| {
+        api.status()
+            .decode(&Response::new(status, body.to_string()))
+            .unwrap_err()
+    };
+    let unavailable = json!({ "code": 6001, "message": "unavailable", "retriable": true });
+    let rate_limited = json!({ "code": 5000, "message": "rate_limited", "retriable": true });
+    let invalid = json!({ "code": 1000, "message": "invalid_request", "retriable": false });
+    let missing_block = json!({ "code": 2000, "message": "block_not_found", "retriable": true });
+
+    for (status, body) in [
+        (403, unavailable.clone()),
+        (405, unavailable.clone()),
+        (422, unavailable.clone()),
+        (500, unavailable.clone()),
+        (403, rate_limited.clone()),
+        (500, rate_limited),
+        (503, invalid),
+        (400, missing_block),
+    ] {
+        let err = decode(status, body);
+        assert!(
+            matches!(err, Error::BadResponse { status: got, .. } if got == status),
+            "HTTP {status}: {err:?}"
+        );
+        assert!(!err.is_retryable(), "HTTP {status}");
+    }
+
+    // Matching status for a listed retriable code remains retriable `Error::Node`.
+    let err = decode(503, unavailable);
+    assert!(matches!(
+        err,
+        Error::Node(ref node) if node.code == ErrorCode::Unavailable && node.retriable
+    ));
+    assert!(err.is_retryable());
+
+    // HTTP 429 remains `RateLimited`, even with a non-JSON body.
+    let plain_429 =
+        Response::new(429, b"too many requests".to_vec()).with_header("Retry-After", "5");
+    assert_eq!(
+        api.status().decode(&plain_429).unwrap_err(),
+        Error::RateLimited {
+            retry_after: Some(Duration::from_secs(5))
+        }
+    );
+
+    // Unlisted codes only keep `retriable: true` on 502, 503 and 504.
+    let unlisted = json!({ "code": 7777, "message": "something_new", "retriable": true });
+    for status in [400, 403, 405, 422, 500, 501] {
+        let err = decode(status, unlisted.clone());
+        assert!(
+            matches!(
+                err,
+                Error::Node(ref node)
+                    if node.code == ErrorCode::Unlisted(7777)
+                        && node.status == status
+                        && !node.retriable
+            ),
+            "HTTP {status}: {err:?}"
+        );
+        assert!(!err.is_retryable(), "HTTP {status}");
+    }
+    for status in [502, 503, 504] {
+        let err = decode(status, unlisted.clone());
+        assert!(
+            matches!(
+                err,
+                Error::Node(ref node)
+                    if node.code == ErrorCode::Unlisted(7777)
+                        && node.status == status
+                        && node.retriable
+            ),
+            "HTTP {status}: {err:?}"
+        );
+        assert!(err.is_retryable(), "HTTP {status}");
+    }
 }
 
 #[test]

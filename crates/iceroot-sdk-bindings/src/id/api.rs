@@ -585,6 +585,10 @@ fn unchecked() -> BindingError {
 /// `details` is the `accountDetails` answer; `pending` a JSON array of the account's transactions
 /// read with `mempoolTransaction` (the highest nonce among them counts as well, since a node's
 /// pool nonce is local to the node that answered); `fees` the schedule to sign against.
+///
+/// The floor is the kind-only one ([`FeeScheduleHandle::floor`]): for `burn` it is a ROOT burn's
+/// floor (0) and for `time-lock-transfer` it counts one entry, which understates a burn of
+/// another asset and a transfer of several entries. For those two kinds use [`signing_facts_for`].
 pub fn signing_facts(
     details: &str,
     pending: &str,

@@ -891,6 +891,77 @@ fn a_rate_limit_carries_its_wait_into_the_next_connection_hand_written_from_the_
 }
 
 #[test]
+fn a_refused_connections_wait_is_used_once_and_does_not_stay_in_the_cursor() {
+    let node = indexer();
+
+    // A 429 wait of 60 s applies to this reconnect only; the next clean drop uses DEFAULT_RETRY_MS.
+    let (stream, result) = opened(&head(
+        429,
+        Some("application/json"),
+        bytes("rate-limited.answer.json"),
+    ));
+    assert!(matches!(result, Err(Error::RateLimited { .. })));
+    let first = stream.reconnect();
+    assert_eq!(first.delay_ms, 60_000);
+    let mut next = node.event_stream(first.cursor);
+    next.open(&head(200, Some("text/event-stream"), Vec::new()))
+        .unwrap();
+    let (_, error) = feed(&mut next, &hello(EPOCH, 0, 0), 0);
+    assert_eq!(error, None);
+    assert_eq!(next.end().reconnect.delay_ms, DEFAULT_RETRY_MS);
+
+    // A cursor that already holds the indexer's own `retry: 1500` keeps it across a 429 refusal.
+    let mut seeded = node.event_stream(StreamCursor::new());
+    seeded
+        .open(&head(200, Some("text/event-stream"), Vec::new()))
+        .unwrap();
+    let (_, error) = feed(
+        &mut seeded,
+        &format!("retry: 1500\n\n{}", hello(EPOCH, 0, 0)),
+        0,
+    );
+    assert_eq!(error, None);
+    let held = seeded.end().reconnect;
+    assert_eq!(held.delay_ms, 1_500);
+
+    let mut refused = node.event_stream(held.cursor);
+    let result = refused.open(&head(
+        429,
+        Some("application/json"),
+        bytes("rate-limited.answer.json"),
+    ));
+    assert!(matches!(result, Err(Error::RateLimited { .. })));
+    let after_refusal = refused.reconnect();
+    assert_eq!(after_refusal.delay_ms, 60_000);
+
+    let mut resumed = node.event_stream(after_refusal.cursor);
+    resumed
+        .open(&head(200, Some("text/event-stream"), Vec::new()))
+        .unwrap();
+    let (_, error) = feed(&mut resumed, &hello(EPOCH, 0, 0), 0);
+    assert_eq!(error, None);
+    assert_eq!(resumed.end().reconnect.delay_ms, 1_500);
+
+    // A 503 with Retry-After also applies once and does not stay in the cursor.
+    let (overloaded, result) = opened(
+        &head(
+            503,
+            Some("application/json"),
+            bytes("indexer-events.unavailable.answer.json"),
+        )
+        .with_header("Retry-After", "12"),
+    );
+    assert!(matches!(result, Err(Error::Node(_))));
+    let retry = overloaded.reconnect();
+    assert_eq!(retry.delay_ms, 12_000);
+    let mut recovered = node.event_stream(retry.cursor);
+    recovered
+        .open(&head(200, Some("text/event-stream"), Vec::new()))
+        .unwrap();
+    assert_eq!(recovered.end().reconnect.delay_ms, DEFAULT_RETRY_MS);
+}
+
+#[test]
 fn a_refused_connection_keeps_the_position_of_the_stream_hand_written_from_the_spec() {
     let mut stream = indexer().event_stream(StreamCursor::resuming(5, Some(EPOCH)).unwrap());
     let result = stream.open(&head(

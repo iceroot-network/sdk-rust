@@ -40,9 +40,10 @@ pub use self::v2::{CheckedRelay, V2SendError};
 /// their values, which may be tokens.
 #[derive(Clone)]
 pub struct HttpOptions {
-    /// Time allowed for one request, connection included. Default 15 s.
+    /// Time allowed for one request, connection included; must be greater than zero. Default 15 s.
     pub timeout: Duration,
-    /// The allowance to keep to. Default: 100 requests a minute.
+    /// The allowance to keep to (`requests` at least 1, `window` at least 1 ms). Default: 100
+    /// requests a minute.
     pub rate_limit: RateLimit,
     /// Retries after HTTP 429.
     pub backoff: Backoff,
@@ -120,11 +121,28 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// As [`HttpClient::new`], and [`ApiError::InvalidRequest`] for an extra header whose name or
-    /// value HTTP does not allow (the error names the header, never its value).
+    /// As [`HttpClient::new`], and [`ApiError::InvalidRequest`] when `timeout` is zero,
+    /// `rate_limit.requests` is zero, `rate_limit.window` is shorter than one millisecond, or an
+    /// extra header has a name or value HTTP does not allow (the error names the header, never its
+    /// value).
     pub fn with_options(relays: Vec<Relay>, options: HttpOptions) -> Result<Self, ApiError> {
         if relays.is_empty() {
             return Err(ApiError::invalid("at least one relay is needed"));
+        }
+        if options.timeout.is_zero() {
+            return Err(ApiError::invalid(
+                "the request timeout must be greater than zero",
+            ));
+        }
+        if options.rate_limit.requests == 0 {
+            return Err(ApiError::invalid(
+                "the rate limit must allow at least one request per window",
+            ));
+        }
+        if options.rate_limit.window < Duration::from_millis(1) {
+            return Err(ApiError::invalid(
+                "the rate limit window must be at least one millisecond",
+            ));
         }
         let mut headers = reqwest::header::HeaderMap::new();
         for (name, value) in &options.headers {
@@ -312,5 +330,53 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
+    }
+
+    #[test]
+    fn options_that_hang_or_disable_pacing_are_refused() {
+        let relay = || vec![Relay::parse("http://127.0.0.1:4003/api").unwrap()];
+        for options in [
+            HttpOptions {
+                rate_limit: RateLimit {
+                    requests: 0,
+                    ..RateLimit::REFERENCE_DEFAULT
+                },
+                ..HttpOptions::default()
+            },
+            HttpOptions {
+                rate_limit: RateLimit {
+                    window: Duration::ZERO,
+                    ..RateLimit::REFERENCE_DEFAULT
+                },
+                ..HttpOptions::default()
+            },
+            HttpOptions {
+                rate_limit: RateLimit {
+                    window: Duration::from_micros(999),
+                    ..RateLimit::REFERENCE_DEFAULT
+                },
+                ..HttpOptions::default()
+            },
+            HttpOptions {
+                timeout: Duration::ZERO,
+                ..HttpOptions::default()
+            },
+        ] {
+            let err = HttpClient::with_options(relay(), options.clone()).unwrap_err();
+            assert!(
+                matches!(err, ApiError::InvalidRequest { .. }),
+                "{options:?}: {err:?}"
+            );
+        }
+
+        let minimum = HttpOptions {
+            timeout: Duration::from_millis(1),
+            rate_limit: RateLimit {
+                requests: 1,
+                window: Duration::from_millis(1),
+            },
+            ..HttpOptions::default()
+        };
+        assert!(HttpClient::with_options(relay(), minimum).is_ok());
     }
 }

@@ -591,10 +591,6 @@ fn a_malformed_sealed_row_or_a_terminal_refusal_fails_the_wait() {
     for name in [
         "sealed-v1/error-unknown-field.json",
         "sealed-v1/error-history-version-required.json",
-        // A conflicting body cannot turn HTTP 400 into a transient error or a missing block.
-        "error-block-not-found.answer.json",
-        "error-rate-limited-no-wait.answer.json",
-        "error-unavailable.answer.json",
     ] {
         let mut wait = WaitFinal::in_block_of(tx, block);
         let result = call.decode(&Response::new(400, bytes(name)));
@@ -607,4 +603,67 @@ fn a_malformed_sealed_row_or_a_terminal_refusal_fails_the_wait() {
             Next::Stop(Stop::Failed(_))
         ));
     }
+    // A conflicting body on HTTP 400 is a bad response and cannot turn into a transient error.
+    for name in [
+        "error-block-not-found.answer.json",
+        "error-rate-limited-no-wait.answer.json",
+        "error-unavailable.answer.json",
+    ] {
+        let mut wait = WaitFinal::in_block_of(tx, block);
+        let result = call.decode(&Response::new(400, bytes(name)));
+        assert!(matches!(
+            wait.in_block(&result),
+            Next::Stop(Stop::Failed(Error::BadResponse { status: 400, .. }))
+        ));
+        assert!(matches!(
+            wait.in_block(&call.decode(&ok(file))),
+            Next::Stop(Stop::Failed(_))
+        ));
+    }
+}
+
+#[test]
+fn a_status_mismatch_in_an_error_answer_stops_the_wait() {
+    let api = api();
+    let tx = hash(TX);
+    let block = tip();
+    let call = api.block_transaction(block, tx, false);
+
+    for (status, fixture) in [
+        (403, "error-unavailable.answer.json"),
+        (405, "error-unavailable.answer.json"),
+        (422, "error-unavailable.answer.json"),
+        (500, "error-unavailable.answer.json"),
+        (403, "error-rate-limited-no-wait.answer.json"),
+        (500, "error-rate-limited-no-wait.answer.json"),
+        (503, "error-invalid-request.answer.json"),
+    ] {
+        let mut wait = WaitFinal::in_block_of(tx, block);
+        let result = call.decode(&Response::new(status, bytes(fixture)));
+        assert!(
+            matches!(
+                wait.in_block(&result),
+                Next::Stop(Stop::Failed(Error::BadResponse { status: got, .. })) if got == status
+            ),
+            "HTTP {status} with {fixture}: {result:?}"
+        );
+    }
+
+    // Unlisted code claiming `retriable: true` on 403 is not retried.
+    let unlisted =
+        serde_json::json!({ "code": 7777, "message": "something_new", "retriable": true })
+            .to_string();
+    let mut wait = WaitFinal::in_block_of(tx, block);
+    let result = call.decode(&Response::new(403, unlisted));
+    assert!(matches!(
+        wait.in_block(&result),
+        Next::Stop(Stop::Failed(Error::Node(node))) if !node.retriable
+    ));
+
+    // Matching 503 unavailable and non-JSON 429 still retry.
+    let mut wait = WaitFinal::in_block_of(tx, block);
+    let transient = call.decode(&Response::new(503, bytes("error-unavailable.answer.json")));
+    assert_eq!(wait.in_block(&transient), Next::Ask(Want::InBlock(block)));
+    let limited = call.decode(&Response::new(429, b"too many requests".to_vec()));
+    assert_eq!(wait.in_block(&limited), Next::Ask(Want::InBlock(block)));
 }

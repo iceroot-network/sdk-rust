@@ -194,7 +194,8 @@ impl Invalid {
     }
 }
 
-/// `/transaction/submit`.
+/// `/transaction/submit`: one verdict per submitted transaction across `accepted`, `excess` and
+/// `invalid`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmitAnswer {
     /// The transactions admitted to the pool, in request order.
@@ -276,17 +277,13 @@ fn read_submit(response: &Response, context: &Context) -> Result<SubmitAnswer, E
         });
     };
     let submitted = context.submissions;
-    let ids = |list: &[TransactionIdentifier]| list.iter().map(|t| t.hash).collect::<Vec<_>>();
-    let accepted = ids(&answer.accepted);
-    let accepted_set: BTreeSet<_> = accepted.iter().collect();
-    let broadcast = ids(&answer.broadcast);
-    let broadcast_set: BTreeSet<_> = broadcast.iter().collect();
-    let excess: Vec<_> = answer
+    let accepted_set: BTreeSet<_> = answer.accepted.iter().map(|t| t.hash).collect();
+    let broadcast_set: BTreeSet<_> = answer.broadcast.iter().map(|t| t.hash).collect();
+    let excess_set: BTreeSet<_> = answer
         .excess
         .iter()
         .map(|entry| entry.transaction_identifier.hash)
         .collect();
-    let excess_set: BTreeSet<_> = excess.iter().collect();
     let indexes: BTreeSet<u32> = answer.invalid.iter().map(|entry| entry.index).collect();
     let in_range = answer
         .invalid
@@ -297,12 +294,11 @@ fn read_submit(response: &Response, context: &Context) -> Result<SubmitAnswer, E
         .len()
         .saturating_add(answer.excess.len())
         .saturating_add(answer.invalid.len())
-        <= submitted;
+        == submitted;
     let consistent = (status == 200) == answer.any_accepted()
-        && accepted_set.len() == accepted.len()
-        && broadcast_set.len() == broadcast.len()
+        && accepted_set.len() == answer.accepted.len()
+        && broadcast_set.len() == answer.broadcast.len()
         && broadcast_set.is_subset(&accepted_set)
-        && excess_set.len() == excess.len()
         && excess_set.is_disjoint(&accepted_set)
         && indexes.len() == answer.invalid.len()
         && in_range
@@ -321,9 +317,11 @@ fn read_submit(response: &Response, context: &Context) -> Result<SubmitAnswer, E
 impl Api {
     /// `/transaction/submit`: 1 to 40 transactions in one request, the body at most 4 MiB.
     ///
-    /// The answer holds a verdict for what the node saw: [`SubmitAnswer::accepted`],
-    /// `excess` (retry later) and `invalid` with the typed [`Refusal`] of each; a node far
-    /// behind its peers refuses the whole request (`node_syncing`, retriable).
+    /// The answer holds one verdict for each submitted transaction across
+    /// [`SubmitAnswer::accepted`], `excess` (retry later) and `invalid` with the typed [`Refusal`]
+    /// of each; an answer whose verdict counts do not add up to the submission count is rejected as
+    /// [`Error::BadResponse`]. A node far behind its peers refuses the whole request
+    /// (`node_syncing`, retriable).
     pub fn submit(&self, transactions: &[Submission]) -> Result<Call<SubmitAnswer>, Error> {
         if transactions.is_empty() || transactions.len() > MAX_SUBMISSION {
             return Err(Error::invalid("a submission holds 1 to 40 transactions"));

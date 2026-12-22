@@ -42,7 +42,7 @@ Grant its commands in a capability (`src-tauri/capabilities/main.json`, listed i
 }
 ```
 
-`iceroot:default` allows every command of the SDK except `keystore_decrypt`, which hands the recovery phrase a keystore holds to the page and needs `iceroot:allow-keystore-decrypt` (see [Commands and permissions](#commands-and-permissions)). The page needs no other permission; add Tauri's own (`core:default` and the like) only for what the application's page uses itself. The plugin makes no network request.
+`iceroot:default` allows every command of the SDK (including `wallet_lock`) except `keystore_decrypt`, which hands the recovery phrase a keystore holds to the page and needs `iceroot:allow-keystore-decrypt` (see [Commands and permissions](#commands-and-permissions)), the desktop-only validator commands (`id_draft_validator_*` and `id_draft_share_declare`), and the other `wallet_*` commands (`wallet_phrase_*`, `wallet_seal_*`, `wallet_unlock`, `wallet_reveal`, `wallet_export`, `wallet_restore`, which a wallet application grants itself). Add Tauri's own permissions (`core:default` and the like) only for what the application's page uses itself. The plugin makes no network request.
 
 The page then uses the SDK as with the WebAssembly entry, awaiting each call; see the Tauri quickstart of sdk-typescript.
 
@@ -62,7 +62,7 @@ Each command reads the arguments and writes the answers of the WebAssembly modul
 
 ## Wallet commands, the native lock and saved profiles
 
-An application that keeps wallets grants the `wallet_*` commands instead of the raw phrase and keystore ones, so the rules of a keystore are decided here and not by its page:
+An application that keeps wallets grants the `wallet_*` commands instead of the raw phrase and keystore ones (`wallet_lock` is already in `iceroot:default`), so the rules of a keystore are decided here and not by its page:
 
 | Group | Commands |
 |---|---|

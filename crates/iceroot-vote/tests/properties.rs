@@ -174,9 +174,22 @@ fn snapshot() -> impl Strategy<Value = VoteSnapshot> {
             )
         })
         .prop_map(|((height, seats, block_time, relay, names), mut records)| {
+            let mut used = BTreeSet::new();
+            let mut next_rank = 1u32;
             for (record, name) in records.iter_mut().zip(names) {
                 record.address = format!("addr-{name}");
                 record.name = name;
+                if let Some(rank) = record.rank {
+                    let mut chosen = rank.max(1);
+                    if !used.insert(chosen) {
+                        while used.contains(&next_rank) {
+                            next_rank += 1;
+                        }
+                        chosen = next_rank;
+                        used.insert(chosen);
+                    }
+                    record.rank = Some(chosen);
+                }
             }
             VoteSnapshot {
                 height,

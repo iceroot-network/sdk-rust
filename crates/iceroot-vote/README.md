@@ -10,7 +10,7 @@ Vote selection for IceRoot wallets. A vote names at least 20 validators with at 
 | Support Newcomers | Ranked within the last 10 seats or the 20 ranks below the cutoff (44 to 73 with 53 seats), registered for at least 7 days, complete declarations, no penalty ever, at least 95 % of assigned slots forged when there is an earlier record; at most two picks per declared operator | `100,000 / (10 + distance from the cutoff)`, from 3,448 twenty ranks below to 10,000 at the cutoff |
 | Manual | No selection: the holder names the validators and `validate_vote` checks the vote | |
 
-For the operator caps of Maximum Rewards and Support Newcomers, validators that declare no operator form one group of their own. Ranks are taken as the snapshot gives them, and a validator without a rank is outside the Diversity and Support Newcomers pools. Past payouts are not a promise.
+For the operator caps of Maximum Rewards and Support Newcomers, validators that declare no operator form one group of their own. Ranks are taken as the snapshot gives them (each rank at least 1 and given once; seat membership stays independent of rank), and a validator without a rank is outside the Diversity and Support Newcomers pools. Past payouts are not a promise.
 
 ## Bounded pools
 

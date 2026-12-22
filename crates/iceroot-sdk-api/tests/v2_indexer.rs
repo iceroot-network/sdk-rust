@@ -1507,6 +1507,38 @@ fn validator_snapshot_is_read_for_a_vote_hand_written_from_the_spec() {
 }
 
 #[test]
+fn validator_snapshot_refuses_duplicate_ranks_on_a_page() {
+    let indexer = indexer();
+    let call = indexer.validator_snapshot(None, page(0, 100));
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-snapshot.two.answer.json",
+        |d| {
+            d["validators"][1]["rank"] = json!(1);
+        },
+    )));
+    // Distinct ranks and multiple unranked validators on the same page remain valid.
+    assert!(
+        call.decode(&plain_value_edit(
+            "indexer-validator-snapshot.two.answer.json",
+            |d| {
+                d["validators"][1]["rank"] = json!(2);
+            },
+        ))
+        .is_ok()
+    );
+    assert!(
+        call.decode(&plain_value_edit(
+            "indexer-validator-snapshot.two.answer.json",
+            |d| {
+                d["validators"][0]["rank"] = Value::Null;
+                d["validators"][1]["rank"] = Value::Null;
+            },
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
 fn every_fixture_names_the_pinned_genesis_block_at_height_one_unless_it_is_another_chains() {
     fn walk(name: &str, node: &Value) {
         match node {

@@ -310,3 +310,48 @@ fn validator_addresses_are_matched_without_regard_to_ascii_case() {
     );
     assert_eq!(error.details()["reason"], "duplicate-address");
 }
+
+#[test]
+fn ranks_must_be_positive_and_unique_while_staying_independent_of_seats() {
+    let mut zero = snapshot();
+    zero.records[0].rank = Some(0);
+    let error = zero.validate().expect_err("rank zero must be refused");
+    assert_eq!(
+        error,
+        SnapshotError::Inconsistent {
+            name: "vaa".to_owned(),
+            field: "rank",
+        }
+    );
+    assert_eq!(
+        error.details(),
+        json!({ "reason": "inconsistent", "name": "vaa", "field": "rank" })
+    );
+
+    let mut dup = snapshot();
+    dup.records[1].rank = Some(1);
+    let error = dup.validate().expect_err("duplicate rank must be refused");
+    assert_eq!(
+        error,
+        SnapshotError::Inconsistent {
+            name: "vab".to_owned(),
+            field: "rank",
+        }
+    );
+    assert_eq!(
+        error.details(),
+        json!({ "reason": "inconsistent", "name": "vab", "field": "rank" })
+    );
+
+    // Seat membership is independent of vote rank, and multiple unranked records are allowed.
+    let mut decoupled = snapshot();
+    decoupled.records[0].seated = false;
+    decoupled.records[0].status = ValidatorStatus::Standby;
+    decoupled.records[0].rank = Some(1);
+    decoupled.records[1].seated = true;
+    decoupled.records[1].status = ValidatorStatus::Active;
+    decoupled.records[1].rank = Some(60);
+    decoupled.records[2].rank = None;
+    decoupled.records[3].rank = None;
+    assert_eq!(decoupled.validate(), Ok(()));
+}

@@ -52,6 +52,18 @@ fn record_mut<'a>(
         .unwrap()
 }
 
+fn move_rank(snapshot: &mut VoteSnapshot, name: &str, rank: u32) {
+    let previous = snapshot.record(name).unwrap().rank;
+    if let Some(holder) = snapshot
+        .records
+        .iter_mut()
+        .find(|r| r.name != name && r.rank == Some(rank))
+    {
+        holder.rank = previous;
+    }
+    record_mut(snapshot, name).rank = Some(rank);
+}
+
 #[test]
 fn unchanged_data_meets_every_criterion() {
     for snapshot in [synthetic(), devnet()] {
@@ -145,7 +157,7 @@ fn a_newcomer_that_climbed_no_longer_needs_support() {
     let mut snapshot = synthetic();
     let chosen = selection(&snapshot, Mode::SupportNewcomers, "addr-holder-check");
     let climber = chosen.entries[0].validator.clone();
-    record_mut(&mut snapshot, &climber).rank = Some(30);
+    move_rank(&mut snapshot, &climber, 30);
     let findings = check(&chosen, &snapshot).unwrap();
     assert_eq!(
         failing(&findings),
@@ -168,7 +180,7 @@ fn newcomer_picks_that_fall_far_below_or_exceed_the_operator_cap() {
     by_step.sort_by_key(|p| p.step);
     // One pick falls to rank 74, more than 20 ranks below the last seat.
     let fell = by_step[0].validator.clone();
-    record_mut(&mut snapshot, &fell).rank = Some(74);
+    move_rank(&mut snapshot, &fell, 74);
     // Three later picks now declare the same operator: the third by draw order exceeds the cap.
     let same: Vec<String> = by_step[1..4].iter().map(|p| p.validator.clone()).collect();
     for name in &same {
@@ -205,7 +217,7 @@ fn a_diversity_pick_that_falls_out_of_the_ranks_is_flagged() {
     let mut snapshot = synthetic();
     let chosen = selection(&snapshot, Mode::Diversity, "addr-holder-check");
     let name = chosen.entries[2].validator.clone();
-    record_mut(&mut snapshot, &name).rank = Some(64);
+    move_rank(&mut snapshot, &name, 64);
     let findings = check(&chosen, &snapshot).unwrap();
     assert_eq!(
         failing(&findings),

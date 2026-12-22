@@ -339,7 +339,7 @@ impl SnapshotError {
     /// The structured details of the error, as a JSON object: `reason` ([`SnapshotError::as_str`])
     /// and the problem's values, `days`, `name`, `address`, `count` and `maximum` for too many
     /// records, or `name` and `field` for an inconsistent record, where `field` is the record's field as the TypeScript SDK names it
-    /// (`production`, `seatedDaysInWindow`, `registeredHeight` or `selfFundedWeightBp`).
+    /// (`rank`, `production`, `seatedDaysInWindow`, `registeredHeight` or `selfFundedWeightBp`).
     /// The keys of each reason are part of the API.
     pub fn details(&self) -> Value {
         let reason = self.as_str();
@@ -371,10 +371,10 @@ impl SnapshotError {
 impl VoteSnapshot {
     /// Check that the snapshot can be used: a 30-day window, seats and a block time, at most
     /// [`MAX_RECORDS`] records, unique valid names and unique addresses (ignoring ASCII letter
-    /// case), and consistent records (forged at most assigned, and assigned at most 2^53 - 1;
-    /// seated days within the window, registration not after the snapshot, shares at most 10,000
-    /// basis points). A resignation can precede the change that removes a validator from the
-    /// roster.
+    /// case), positive unique ranks when present, and consistent records (forged at most assigned,
+    /// and assigned at most 2^53 - 1; seated days within the window, registration not after the
+    /// snapshot, shares at most 10,000 basis points). Seat membership stays independent of rank,
+    /// and a resignation can precede the change that removes a validator from the roster.
     pub fn validate(&self) -> Result<(), SnapshotError> {
         if self.records.len() > MAX_RECORDS {
             return Err(SnapshotError::TooManyRecords {
@@ -395,6 +395,7 @@ impl VoteSnapshot {
         }
         let mut names: Vec<&str> = Vec::with_capacity(self.records.len());
         let mut addresses: Vec<&str> = Vec::with_capacity(self.records.len());
+        let mut ranks: Vec<(u32, &str)> = Vec::with_capacity(self.records.len());
         for record in &self.records {
             if !is_solar_compatible_name(&record.name) {
                 return Err(SnapshotError::InvalidName {
@@ -405,6 +406,9 @@ impl VoteSnapshot {
                 name: record.name.clone(),
                 field,
             };
+            if record.rank == Some(0) {
+                return Err(inconsistent("rank"));
+            }
             // Counts above 2^53 - 1 exist on no chain, and would not cross into JavaScript
             // exactly: the same data would be judged differently there.
             if record
@@ -430,6 +434,9 @@ impl VoteSnapshot {
             }
             names.push(&record.name);
             addresses.push(&record.address);
+            if let Some(rank) = record.rank {
+                ranks.push((rank, &record.name));
+            }
         }
         names.sort_unstable();
         if let Some(name) = first_repeat(&names) {
@@ -444,6 +451,16 @@ impl VoteSnapshot {
         }) {
             return Err(SnapshotError::DuplicateAddress {
                 address: address.to_owned(),
+            });
+        }
+        ranks.sort_by_key(|(rank, _)| *rank);
+        if let Some(name) = ranks.windows(2).find_map(|pair| match pair {
+            [(a, _), (b, name)] if a == b => Some(*name),
+            _ => None,
+        }) {
+            return Err(SnapshotError::Inconsistent {
+                name: name.to_owned(),
+                field: "rank",
             });
         }
         Ok(())
@@ -822,7 +839,9 @@ mod tests {
 
     #[test]
     fn validation() {
-        assert_eq!(snapshot(vec![record("a"), record("b")]).validate(), Ok(()));
+        let mut second = record("b");
+        second.rank = Some(2);
+        assert_eq!(snapshot(vec![record("a"), second]).validate(), Ok(()));
         let mut bad = snapshot(vec![record("a"), record("a")]);
         assert!(matches!(
             bad.validate(),
@@ -859,7 +878,17 @@ mod tests {
                 format!("v{}{}{}", letter(676), letter(26), letter(1))
             })
             .collect();
-        let many = snapshot(names.iter().map(|name| record(name)).collect());
+        let ranked = |names: &[String]| {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| ValidatorRecord {
+                    rank: Some(u32::try_from(i + 1).unwrap()),
+                    ..record(name)
+                })
+                .collect()
+        };
+        let many = snapshot(ranked(&names));
         assert_eq!(
             many.validate(),
             Err(SnapshotError::TooManyRecords {
@@ -871,12 +900,7 @@ mod tests {
             many.validate().unwrap_err().details(),
             json!({ "reason": "too-many-records", "count": MAX_RECORDS + 1, "maximum": MAX_RECORDS })
         );
-        let most = snapshot(
-            names[..MAX_RECORDS]
-                .iter()
-                .map(|name| record(name))
-                .collect(),
-        );
+        let most = snapshot(ranked(&names[..MAX_RECORDS]));
         assert_eq!(most.validate(), Ok(()));
         // Counts beyond 2^53 - 1 do not cross into JavaScript exactly, so the same data would
         // be judged differently there.

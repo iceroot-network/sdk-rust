@@ -176,6 +176,7 @@ fn seated_seconds_count_whole_days() {
 #[test]
 fn a_payout_the_indexer_leaves_without_a_per_weight_figure_is_not_a_measured_payout() {
     let mut none = validator("none");
+    none.rank = Some(2);
     none.payouts = Some(IndexerPayouts {
         intervals: 2,
         per_weight_ppb: None,

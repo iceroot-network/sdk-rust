@@ -1111,6 +1111,11 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
             .all(|pair| matches!(pair, [a, b] if a.name < b.name)),
         "the validators are not ordered by name",
     )?;
+    let mut ranks: Vec<u32> = answer.validators.iter().filter_map(|v| v.rank).collect();
+    let ranked = ranks.len();
+    ranks.sort_unstable();
+    ranks.dedup();
+    ensure(ranks.len() == ranked, "two validators share a rank")?;
     Ok(answer)
 }
 

@@ -80,15 +80,9 @@ fn within(value: u64, low: Option<u64>, high: Option<u64>) -> bool {
     low.is_none_or(|low| value >= low) && high.is_none_or(|high| value <= high)
 }
 
-/// The paging rules, and the entries of the page lie within the total of the selection.
+/// The paging rules, including that a non-empty page lies within the total of the selection.
 fn page_ok(context: &Context, count: usize, total: u64, next: Option<u64>) -> Result<(), Error> {
     let asked = context.paging.unwrap_or_else(Paging::first);
-    let end = u64::from(asked.offset()).saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-    // An offset past the end gives an empty page; a page with entries lies within the total.
-    ensure(
-        count == 0 || end <= total,
-        "the page holds more than the total says",
-    )?;
     check_page(asked, count, total, next)
 }
 

@@ -885,9 +885,9 @@ pub(super) fn address_bytes_less(hrp: &str, left: &str, right: &str) -> bool {
         .is_lt()
 }
 
-/// A page follows the paging rules: at most `limit` entries, `next_offset` present exactly when
-/// entries remain and equal to the offset plus the entries returned, and a page that says more
-/// remain holds at least one entry (so paging ends).
+/// A page follows the paging rules: at most `limit` entries, any non-empty page lies within
+/// `total`, `next_offset` is present exactly when entries remain and equals the offset plus the
+/// entries returned, and a page that says more remain holds at least one entry (so paging ends).
 pub(super) fn check_page(
     asked: Paging,
     count: usize,
@@ -901,7 +901,11 @@ pub(super) fn check_page(
         Some(next) => continues && next == end,
         None => !continues,
     };
-    if count > u64::from(asked.limit) || !next_ok || (continues && count == 0) {
+    if count > u64::from(asked.limit)
+        || (count > 0 && end > total)
+        || !next_ok
+        || (continues && count == 0)
+    {
         return Err(Error::bad(200, "the page does not follow the paging rules"));
     }
     Ok(())

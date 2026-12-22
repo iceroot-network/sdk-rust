@@ -11,7 +11,7 @@
 
 use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{
-    Api, Call, ChainPin, FeeQuery, Hash32, LockKind, LockRole, LockState, Paging, Unchecked,
+    Api, Call, ChainPin, Error, FeeQuery, Hash32, LockKind, LockRole, LockState, Paging, Unchecked,
 };
 use serde_json::{Value, json};
 
@@ -241,6 +241,31 @@ fn the_open_locks_of_an_account_are_read_with_their_filters() {
         .unwrap();
     assert!(body(&call).get("role").is_none());
     assert!(body(&call).get("kind").is_none());
+}
+
+#[test]
+fn a_locks_page_cannot_run_past_the_total() {
+    let mut overflow = account_locks_answer();
+    overflow["total_count"] = json!(100);
+    let call = api()
+        .account_locks(BOB, None, None, Paging::new(100, 10).unwrap())
+        .unwrap();
+    let result = call.decode(&ok(&overflow));
+    assert!(
+        matches!(result, Err(Error::BadResponse { .. })),
+        "expected BadResponse for offset 100 + 1 > total 100, got {result:?}"
+    );
+    let mut past_end = account_locks_answer();
+    past_end["total_count"] = json!(50);
+    let result = call.decode(&ok(&past_end));
+    assert!(
+        matches!(result, Err(Error::BadResponse { .. })),
+        "expected BadResponse for offset 100 + 1 > total 50, got {result:?}"
+    );
+    let mut empty_past_end = account_locks_answer();
+    empty_past_end["locks"] = json!([]);
+    empty_past_end["total_count"] = json!(50);
+    assert!(call.decode(&ok(&empty_past_end)).unwrap().locks.is_empty());
 }
 
 #[test]

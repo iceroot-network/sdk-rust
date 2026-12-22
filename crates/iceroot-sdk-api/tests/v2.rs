@@ -1176,3 +1176,71 @@ fn transaction_details_keep_asset_totals() {
         Err(Error::BadResponse { .. })
     ));
 }
+
+#[test]
+fn a_non_empty_page_cannot_run_past_the_total() {
+    let api = api();
+    let entries = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({ "hash": format!("{n:064x}") }))
+            .collect()
+    };
+    // Offset 90 with 20 entries runs past total 100 even when next_offset is absent.
+    let overflow = json!({
+        "transaction_identifiers": entries(20),
+        "total_count": 100
+    });
+    let page = api
+        .mempool(Paging::new(90, 20).unwrap())
+        .decode(&Response::new(200, overflow.to_string()));
+    assert!(
+        matches!(page, Err(Error::BadResponse { .. })),
+        "expected BadResponse for offset 90 + 20 > total 100, got {page:?}"
+    );
+    // Offset past the end with entries contradicts the total.
+    let past_end = json!({
+        "transaction_identifiers": entries(5),
+        "total_count": 50
+    });
+    let page = api
+        .mempool(Paging::new(100, 10).unwrap())
+        .decode(&Response::new(200, past_end.to_string()));
+    assert!(
+        matches!(page, Err(Error::BadResponse { .. })),
+        "expected BadResponse for offset 100 + 5 > total 50, got {page:?}"
+    );
+    // Non-empty page against total 0 is refused.
+    let zero_total = json!({
+        "transaction_identifiers": entries(1),
+        "total_count": 0
+    });
+    assert!(matches!(
+        api.mempool(Paging::new(0, 10).unwrap())
+            .decode(&Response::new(200, zero_total.to_string())),
+        Err(Error::BadResponse { .. })
+    ));
+    // An offset past the end with an empty page is valid, as is an exact boundary page.
+    let empty_past_end = json!({
+        "transaction_identifiers": [],
+        "total_count": 50
+    });
+    assert!(
+        api.mempool(Paging::new(100, 10).unwrap())
+            .decode(&Response::new(200, empty_past_end.to_string()))
+            .unwrap()
+            .transaction_identifiers
+            .is_empty()
+    );
+    let exact_end = json!({
+        "transaction_identifiers": entries(10),
+        "total_count": 100
+    });
+    assert_eq!(
+        api.mempool(Paging::new(90, 20).unwrap())
+            .decode(&Response::new(200, exact_end.to_string()))
+            .unwrap()
+            .transaction_identifiers
+            .len(),
+        10
+    );
+}

@@ -122,14 +122,18 @@ fi
 # later), in the workspace's lock file and in the plugin's.
 minimum_roots=1.0.10
 for lock in "$root/Cargo.lock" "$root/crates/tauri-plugin-iceroot/Cargo.lock"; do
-    locked=$(awk '$0 == "name = \"webpki-root-certs\"" { getline; gsub(/version = |"/, ""); print; exit }' "$lock")
+    # A lock file can hold more than one version of a package.
+    locked=$(awk '$0 == "name = \"webpki-root-certs\"" { getline; gsub(/version = |"/, ""); print }' "$lock")
     if [ -z "$locked" ]; then
         echo "FAIL ${lock#"$root"/} locks no webpki-root-certs"
         fail=1
-    elif [ "$(printf '%s\n%s\n' "$minimum_roots" "$locked" | sort -V | head -n 1)" != "$minimum_roots" ]; then
-        echo "FAIL ${lock#"$root"/} locks webpki-root-certs $locked, older than $minimum_roots (RUSTSEC-2026-0383)"
-        fail=1
     fi
+    for version in $locked; do
+        if [ "$(printf '%s\n%s\n' "$minimum_roots" "$version" | sort -V | head -n 1)" != "$minimum_roots" ]; then
+            echo "FAIL ${lock#"$root"/} locks webpki-root-certs $version, older than $minimum_roots (RUSTSEC-2026-0383)"
+            fail=1
+        fi
+    done
 done
 
 if [ "$fail" = 1 ]; then

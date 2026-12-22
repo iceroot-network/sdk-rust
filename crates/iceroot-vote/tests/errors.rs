@@ -39,6 +39,7 @@ fn snapshot() -> VoteSnapshot {
                 declarations: None,
                 payouts: None,
                 self_funded_weight_bp: None,
+                vote_offline: None,
             }
         })
         .collect();
@@ -261,4 +262,97 @@ fn vote_problems_have_reasons_and_values() {
         problem,
         Some(json!({ "reason": "too-many-entries", "count": 54, "maximum": 53 }))
     );
+}
+
+#[test]
+fn validator_addresses_are_matched_without_regard_to_ascii_case() {
+    let mut s = snapshot();
+    s.records[0].address = "tice1activevalidator".to_owned();
+    s.records[0].status = ValidatorStatus::Active;
+    s.records[1].address = "tice1standbyvalidator".to_owned();
+    s.records[1].status = ValidatorStatus::Standby;
+    s.records[1].seated = false;
+    s.records[2].address = "tice1tempresigned".to_owned();
+    s.records[2].status = ValidatorStatus::ResignedTemporary;
+    s.records[2].seated = false;
+    s.records[3].address = "tice1permresigned".to_owned();
+    s.records[3].status = ValidatorStatus::ResignedPermanent;
+    s.records[3].seated = false;
+    s.records[4].address = "TICE1UPPERRECORD".to_owned();
+    s.records[4].status = ValidatorStatus::Active;
+
+    for address in [
+        "TICE1ACTIVEVALIDATOR",
+        "TICE1STANDBYVALIDATOR",
+        "TICE1TEMPRESIGNED",
+        "tice1upperrecord",
+    ] {
+        assert_eq!(s.voter(address), Voter::Validator, "{address}");
+        let error = refusal(&s, &SelectRequest::new(Mode::Diversity, address));
+        assert_eq!(error, SelectError::ValidatorAccount, "{address}");
+        assert_eq!(error.code(), "ValidatorCannotVote");
+    }
+
+    assert_eq!(s.voter("TICE1PERMRESIGNED"), Voter::Ordinary);
+    assert!(
+        select(
+            &s,
+            &SelectRequest::new(Mode::Diversity, "TICE1PERMRESIGNED")
+        )
+        .is_ok()
+    );
+
+    let mut dup = s.clone();
+    dup.records[5].address = "TICE1ACTIVEVALIDATOR".to_owned();
+    let error = dup.validate().expect_err("duplicate address across case");
+    assert!(
+        matches!(error, SnapshotError::DuplicateAddress { .. }),
+        "expected DuplicateAddress, got {error:?}"
+    );
+    assert_eq!(error.details()["reason"], "duplicate-address");
+}
+
+#[test]
+fn ranks_must_be_positive_and_unique_while_staying_independent_of_seats() {
+    let mut zero = snapshot();
+    zero.records[0].rank = Some(0);
+    let error = zero.validate().expect_err("rank zero must be refused");
+    assert_eq!(
+        error,
+        SnapshotError::Inconsistent {
+            name: "vaa".to_owned(),
+            field: "rank",
+        }
+    );
+    assert_eq!(
+        error.details(),
+        json!({ "reason": "inconsistent", "name": "vaa", "field": "rank" })
+    );
+
+    let mut dup = snapshot();
+    dup.records[1].rank = Some(1);
+    let error = dup.validate().expect_err("duplicate rank must be refused");
+    assert_eq!(
+        error,
+        SnapshotError::Inconsistent {
+            name: "vab".to_owned(),
+            field: "rank",
+        }
+    );
+    assert_eq!(
+        error.details(),
+        json!({ "reason": "inconsistent", "name": "vab", "field": "rank" })
+    );
+
+    // Seat membership is independent of vote rank, and multiple unranked records are allowed.
+    let mut decoupled = snapshot();
+    decoupled.records[0].seated = false;
+    decoupled.records[0].status = ValidatorStatus::Standby;
+    decoupled.records[0].rank = Some(1);
+    decoupled.records[1].seated = true;
+    decoupled.records[1].status = ValidatorStatus::Active;
+    decoupled.records[1].rank = Some(60);
+    decoupled.records[2].rank = None;
+    decoupled.records[3].rank = None;
+    assert_eq!(decoupled.validate(), Ok(()));
 }

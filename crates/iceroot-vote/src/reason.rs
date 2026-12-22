@@ -90,7 +90,7 @@ pub enum Reason {
     NoPenaltiesInWindow,
     /// No jailing or equivocation ever.
     NoPenaltiesEver,
-    /// The data source keeps no penalty record.
+    /// The snapshot carried no penalty record for this validator.
     NoPenaltyRecord,
     /// Days with a seat in the window.
     SeatedDays {
@@ -153,15 +153,16 @@ pub enum Reason {
 /// declared value written as in a [`Reason`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Shortfall {
-    /// The validator is not in the snapshot any more: it is no longer registered, or a snapshot of
-    /// a node's validator list left it out because a vote may not name it now (its node has not
-    /// been seen running).
+    /// The validator is not in the snapshot any more.
     NotInSnapshot,
     /// The validator resigned.
     Resigned {
         /// How.
         status: ValidatorStatus,
     },
+    /// The relay that will receive the vote reports the validator's node offline
+    /// (`validator_offline`), so it would refuse a vote naming it.
+    Offline,
     /// Jailed or equivocated in the window.
     PenalizedInWindow {
         /// Jailed in the window.
@@ -434,7 +435,7 @@ impl fmt::Display for Reason {
             }
             Reason::NoPenaltiesEver => f.write_str("Never jailed and never equivocated"),
             Reason::NoPenaltyRecord => {
-                f.write_str("This network keeps no penalty record, so none is counted")
+                f.write_str("No penalty record was provided in this snapshot, so none is counted")
             }
             Reason::SeatedDays { days } => {
                 write!(f, "Seated on {days} of the last 30 days")
@@ -527,6 +528,9 @@ impl fmt::Display for Shortfall {
                 f.write_str("No longer among the validators a vote can name")
             }
             Shortfall::Resigned { status } => write!(f, "Validator {status}"),
+            Shortfall::Offline => f.write_str(
+                "The relay reports the validator's node offline and would refuse a vote naming it",
+            ),
             Shortfall::PenalizedInWindow {
                 jailed,
                 equivocation,
@@ -706,6 +710,16 @@ mod tests {
             .to_string(),
             "Forged 94.00 % of its assigned slots (94 of 100); at least 95.00 % is needed"
         );
+    }
+
+    #[test]
+    fn no_penalty_record_names_the_snapshot_not_the_network() {
+        let text = Reason::NoPenaltyRecord.to_string();
+        assert_eq!(
+            text,
+            "No penalty record was provided in this snapshot, so none is counted"
+        );
+        assert!(!text.to_ascii_lowercase().contains("this network"));
     }
 
     #[test]

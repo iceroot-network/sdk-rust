@@ -138,6 +138,7 @@ prop_compose! {
         declarations in declarations(),
         payouts in payouts(),
         self_funded in prop::option::of(0u16..=10_000),
+        vote_offline in prop::option::weighted(0.15, prop::bool::weighted(0.3)),
     ) -> ValidatorRecord {
         ValidatorRecord {
             name: String::new(),
@@ -154,6 +155,7 @@ prop_compose! {
             declarations,
             payouts,
             self_funded_weight_bp: self_funded,
+            vote_offline,
         }
     }
 }
@@ -174,9 +176,22 @@ fn snapshot() -> impl Strategy<Value = VoteSnapshot> {
             )
         })
         .prop_map(|((height, seats, block_time, relay, names), mut records)| {
+            let mut used = BTreeSet::new();
+            let mut next_rank = 1u32;
             for (record, name) in records.iter_mut().zip(names) {
                 record.address = format!("addr-{name}");
                 record.name = name;
+                if let Some(rank) = record.rank {
+                    let mut chosen = rank.max(1);
+                    if !used.insert(chosen) {
+                        while used.contains(&next_rank) {
+                            next_rank += 1;
+                        }
+                        chosen = next_rank;
+                        used.insert(chosen);
+                    }
+                    record.rank = Some(chosen);
+                }
             }
             VoteSnapshot {
                 height,
@@ -506,6 +521,13 @@ proptest! {
             for candidate in evaluate(&snapshot, mode).unwrap() {
                 prop_assert_eq!(candidate.eligible, candidate.shortfalls.is_empty());
                 prop_assert_eq!(candidate.eligible, candidate.weight > 0);
+                let record = snapshot.record(&candidate.validator).unwrap();
+                let offline_shortfall =
+                    !record.status.is_resigned() && record.vote_offline == Some(true);
+                prop_assert_eq!(
+                    candidate.shortfalls.contains(&Shortfall::Offline),
+                    offline_shortfall
+                );
             }
         }
         // The pools are bounded by rank: Diversity to the seats and the next 10 ranks, Support

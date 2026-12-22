@@ -1316,6 +1316,77 @@ fn the_reads_of_locks_and_assets_are_asked_of_a_relay_and_a_submission_is_not() 
 }
 
 #[test]
+fn network_options_can_be_prepared_and_negotiates_history_version() {
+    let profile = profile();
+    // Before the relay's configuration is accepted, `networkOptions` is refused as unchecked, not
+    // as an unknown operation.
+    let unchecked = ops::link_new(&profile, "devnet").unwrap();
+    assert_eq!(
+        code(&ops::link_prepare(unchecked, "networkOptions", "{}").unwrap_err()),
+        "RelayNotChecked"
+    );
+    ops::link_release(unchecked).unwrap();
+
+    let (link, _, _, _) = linked(&profile);
+    // Before reading options, block reads do not ask for a history version.
+    let before = parse(&ops::link_prepare(link, "block", r#"{"block":{"index":1}}"#).unwrap());
+    let before_body = parse(before["request"]["body"].as_str().unwrap());
+    assert!(before_body.get("history_version").is_none());
+    ops::call_release(before["call"].as_u64().unwrap() as u32).unwrap();
+
+    // `networkOptions` prepares `/network/options` and rejects unexpected arguments.
+    assert_eq!(
+        code(&ops::link_prepare(link, "networkOptions", r#"{"extra":1}"#).unwrap_err()),
+        "InvalidArgument"
+    );
+    let options_call = parse(&ops::link_prepare(link, "networkOptions", "{}").unwrap());
+    assert_eq!(options_call["request"]["method"], "POST");
+    assert_eq!(options_call["request"]["path"], "/network/options");
+    let options_body = json!({
+        "version": { "api_version": "2", "node_version": "0.2.0" },
+        "allow": {
+            "operation_statuses": [{ "status": "SUCCESS", "successful": true }],
+            "operation_types": ["TRANSFER"],
+            "errors": [],
+            "historical_balance_lookup": false,
+            "call_methods": [],
+            "balance_exemptions": [],
+            "mempool_coins": false,
+            "block_hash_case": "lower_case",
+            "transaction_hash_case": "lower_case"
+        },
+        "metadata": {
+            "transaction_formats": [1],
+            "header_versions": [1],
+            "operations": []
+        },
+        "history_versions": [1]
+    })
+    .to_string();
+    let decoded = parse(&answer(&options_call.to_string(), &options_body));
+    assert_eq!(decoded["history_versions"], json!([1]));
+
+    // Once options advertised history version 1, subsequent block and blockTransaction reads carry
+    // `history_version: 1`.
+    let after = parse(&ops::link_prepare(link, "block", r#"{"block":{"index":1}}"#).unwrap());
+    let after_body = parse(after["request"]["body"].as_str().unwrap());
+    assert_eq!(after_body["history_version"], 1);
+    ops::call_release(after["call"].as_u64().unwrap() as u32).unwrap();
+
+    let hash = "11".repeat(32);
+    let tx_args = json!({
+        "block": { "index": 1, "hash": hash },
+        "transaction": "22".repeat(32),
+    })
+    .to_string();
+    let tx_call = parse(&ops::link_prepare(link, "blockTransaction", &tx_args).unwrap());
+    let tx_body = parse(tx_call["request"]["body"].as_str().unwrap());
+    assert_eq!(tx_body["history_version"], 1);
+    ops::call_release(tx_call["call"].as_u64().unwrap() as u32).unwrap();
+    ops::lock().unwrap();
+}
+
+#[test]
 fn a_swap_offer_is_confirmed_by_digest_signed_by_its_maker_and_taken() {
     let (released, fees) = released_link(&profile());
     let (_, _, maker, taker) = linked(&profile());

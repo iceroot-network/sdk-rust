@@ -320,6 +320,9 @@ test("walletAbi is 8 and links and fee schedules can be released through the glu
   const cfg = JSON.parse(glue.linkConfiguration(link)).call;
   glue.linkAccept(link, 200, "[]", enc(data("configuration.json")));
   glue.callRelease(cfg);
+  const options = JSON.parse(glue.linkPrepare(link, "networkOptions", "{}"));
+  assert.equal(options.request.path, "/network/options");
+  glue.callRelease(options.call);
   const feesCall = JSON.parse(glue.linkPrepare(link, "networkFees", "{}")).call;
   const decodedFees = glue.callDecode(feesCall, 200, "[]", enc(data("fees.json")));
   glue.callRelease(feesCall);

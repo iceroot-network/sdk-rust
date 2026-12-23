@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 
 use iceroot_sdk::Profile;
-use iceroot_sdk_bindings::id::api::{PreparedCall, Session, signing_facts};
+use iceroot_sdk_bindings::id::api::{PreparedCall, Session, signing_facts, signing_facts_for};
 use iceroot_sdk_bindings::id::chain::FeeScheduleHandle;
 use iceroot_sdk_bindings::profile;
 use serde_json::{Value, json};
@@ -410,6 +410,62 @@ fn the_rate_limit_is_a_typed_value_and_the_nodes_errors_keep_their_table() {
 }
 
 #[test]
+fn a_missing_lock_carries_the_lock_not_found_message() {
+    let lock_id = "22".repeat(32);
+    let call = session()
+        .prepare("lock", &json!({ "lockId": lock_id }).to_string())
+        .unwrap();
+    let body = json!({
+        "code": 2006,
+        "message": "lock_not_found",
+        "retriable": false,
+    })
+    .to_string();
+    let error = call.decode(404, "", body.as_bytes()).unwrap_err();
+    assert_eq!(error.code(), "Node");
+    assert_eq!(error.details()["status"], 404);
+    assert_eq!(error.details()["code"], 2006);
+    assert_eq!(error.details()["message"], "lock_not_found");
+    assert_eq!(error.details()["retriable"], false);
+}
+
+#[test]
+fn validator_and_round_answers_keep_extended_node_fields_through_bindings() {
+    let call = session()
+        .prepare("validator", r#"{"name":"exampleval"}"#)
+        .unwrap();
+    let mut doc: Value = serde_json::from_str(&fixture("validator.answer.json")).unwrap();
+    doc["validator"]["status"] = json!("resigned_temporary");
+    doc["validator"]["resignation"] = json!({
+        "reason": "inactivity",
+        "height": 50,
+        "last_inactive_round": 12,
+        "earliest_revoke_height": null
+    });
+    doc["validator"]["ranking"]["within_cutoff"] = json!(true);
+    doc["validator"]["attestation"]["release"] = json!("v0.2.0-testnet.1");
+    doc["validator"]["vote_offline"] = json!(true);
+    let out: Value =
+        serde_json::from_str(&call.decode(200, "", doc.to_string().as_bytes()).unwrap()).unwrap();
+    assert_eq!(out, doc);
+
+    let round_call = session().prepare("roundValidators", "{}").unwrap();
+    let mut round_doc: Value =
+        serde_json::from_str(&fixture("round-validators.answer.json")).unwrap();
+    round_doc["validators"][0]["consensus_key_id"] =
+        json!("3c1f6a0e9b7d4852a1c0e6f3d97b2845e0a6c1d7f39b8e24056ad1c7f3e9b802");
+    round_doc["validators"][0]["vote_weight"] = json!("250000000000000000000");
+    round_doc["validators"][0]["ranking_rank"] = json!(3);
+    let round_out: Value = serde_json::from_str(
+        &round_call
+            .decode(200, "", round_doc.to_string().as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(round_out, round_doc);
+}
+
+#[test]
 fn a_verdict_of_a_submission_keeps_its_typed_refusals() {
     let call = session()
         .prepare("submit", r#"{"transactions":["0102030405","06070809"]}"#)
@@ -661,4 +717,205 @@ fn an_existing_relay_cannot_supply_the_offline_network_file() {
         .unwrap();
     let offline = Profile::id_offline("27668", GENESIS, iceroot_sdk::profile::Hrp::Ice).unwrap();
     assert!(relay.id_chain(&offline).is_err());
+}
+
+#[test]
+fn history_arguments_cannot_override_the_server_or_change_pool_requests() {
+    let relay = session();
+    let other = session();
+    let row = value("sealed-v1/block-transaction.sealed.json");
+    let block = value("sealed-v1/block.sealed.json")["block"]["block_identifier"].clone();
+    let tx = &row["transaction"]["transaction_identifier"]["hash"];
+    let body = |session: &Session, operation, args: Value| -> Value {
+        let call = session.prepare(operation, &args.to_string()).unwrap();
+        serde_json::from_str(call.raw_request().body().unwrap()).unwrap()
+    };
+    let options = relay.prepare("networkOptions", "{}").unwrap();
+    read(&options, 200, "sealed-v1/options.history.relay.json");
+    for name in ["historyVersion", "history_version"] {
+        let args = json!({name:1, "includeRaw":true});
+        assert_eq!(body(&relay, "block", args.clone())["history_version"], 1);
+        assert!(body(&other, "block", args).get("history_version").is_none());
+        let args = json!({name:1, "transaction":tx, "block":block});
+        assert_eq!(body(&relay, "blockTransaction", args)["history_version"], 1);
+        let args = json!({"transaction":tx, name:1});
+        assert_eq!(
+            body(&relay, "mempoolTransaction", args),
+            body(&other, "mempoolTransaction", json!({"transaction": tx}))
+        );
+    }
+    for invalid in [
+        r#"{"historyVersion":2}"#,
+        r#"{"history_version":"1"}"#,
+        r#"{"historyVersion":1,"history_version":1}"#,
+    ] {
+        assert!(relay.prepare("block", invalid).is_err());
+    }
+    assert!(
+        relay
+            .prepare("networkStatus", r#"{"historyVersion":1}"#)
+            .is_err()
+    );
+    let call = relay.prepare("block", "{}").unwrap();
+    let error = call
+        .decode(
+            400,
+            "",
+            fixture("sealed-v1/error-unknown-field.json").as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(error.details()["field"], "history_version");
+    assert_eq!(error.details()["refusal"], "unknown_field");
+    assert!(
+        body(&relay, "block", json!({}))
+            .get("history_version")
+            .is_none()
+    );
+}
+
+#[test]
+fn only_the_matching_full_row_has_signed_bytes() {
+    use iceroot_sdk_bindings::id::build::Signed;
+    let full = value("sealed-v1/block-transaction.full-negotiated.json");
+    let row = &full["transaction"];
+    let transaction = Signed::decode_history(&row.to_string()).unwrap();
+    assert_eq!(transaction.id(), row["transaction_identifier"]["hash"]);
+    assert_eq!(transaction.to_hex(), row["metadata"]["raw"]);
+    for name in [
+        "sealed-v1/block-transaction.sealed.json",
+        "sealed-v1/block-transaction.sealed-unknown-size.json",
+    ] {
+        let row = &value(name)["transaction"];
+        assert_eq!(
+            Signed::decode_history(&row.to_string()).unwrap_err().code(),
+            "SealedTransaction"
+        );
+    }
+    let search = value("sealed-v1/search.full-negotiated.json");
+    let row = &search["transactions"][0]["transaction"];
+    assert_eq!(
+        Signed::decode_history(&row.to_string()).unwrap_err().code(),
+        "InvalidHistoryBytes"
+    );
+}
+
+#[test]
+fn the_floor_of_a_burn_and_a_time_lock_is_asked_with_the_facts_that_decide_it() {
+    // sdk-rust #32: at the first milestone's values with the asset release, the kind alone gives 0
+    // for any burn and one entry's surcharge for any time lock.
+    let schedule = FeeScheduleHandle::first_milestone_with_asset_release().unwrap();
+    let details = fixture("account-details.answer.json");
+    let floor_of = |kind: &str, length: u32, detail: Option<&str>| -> u128 {
+        let facts: Value = serde_json::from_str(
+            &signing_facts_for(&details, "[]", &schedule, kind, length, 1, detail).unwrap(),
+        )
+        .unwrap();
+        let direct = schedule.floor_detailed(kind, length, 1, detail).unwrap();
+        assert_eq!(facts["feeFloor"], direct, "{kind}");
+        direct.parse().unwrap()
+    };
+    // The old calls are the kind-only floor, and the new one without facts agrees with them.
+    let kind_only: Value =
+        serde_json::from_str(&signing_facts(&details, "[]", &schedule, "burn", 5426, 1).unwrap())
+            .unwrap();
+    assert_eq!(kind_only["feeFloor"], "0");
+    assert_eq!(schedule.floor("burn", 5426, 1).unwrap(), "0");
+    assert_eq!(floor_of("burn", 5426, None), 0);
+    assert_eq!(floor_of("burn", 5426, Some("{\"burnsRoot\":true}")), 0);
+    // An asset burn of 5,426 bytes pays the size term alone: 1,213 x 3.125 x 10^13.
+    assert_eq!(
+        floor_of("burn", 5426, Some("{\"burnsRoot\":false}")),
+        37_906_250_000_000_000
+    );
+    // A time lock of four entries pays 96,000 addonBytes (3 ROOT) more than the kind-only floor.
+    let one = floor_of("time-lock-transfer", 400, None);
+    assert_eq!(
+        floor_of("time-lock-transfer", 400, Some("{\"entries\":1}")),
+        one
+    );
+    assert_eq!(
+        floor_of("time-lock-transfer", 400, Some("{\"entries\":4}")) - one,
+        3_000_000_000_000_000_000
+    );
+    // The facts of another kind are ignored; wrong facts are refused.
+    assert_eq!(
+        floor_of(
+            "transfer",
+            5426,
+            Some("{\"burnsRoot\":false,\"entries\":9}")
+        ),
+        floor_of("transfer", 5426, None)
+    );
+    for bad in [
+        "[]",
+        "{\"burnsRoot\":\"no\"}",
+        "{\"entries\":-1}",
+        "{\"entries\":4294967296}",
+    ] {
+        assert_eq!(
+            schedule
+                .floor_detailed("burn", 1, 1, Some(bad))
+                .unwrap_err()
+                .code(),
+            "InvalidArgument",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_page_defaults_omitted_offset_and_limit_while_refusing_zero_limit() {
+    let session = session();
+    let address = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+    let body = |operation: &str, args: Value| -> Value {
+        let call = session.prepare(operation, &args.to_string()).unwrap();
+        serde_json::from_str(request(&call)["body"].as_str().unwrap()).unwrap()
+    };
+
+    for (args, expected_offset, expected_limit) in [
+        (json!({ "page": { "offset": 100 } }), 100, 100),
+        (json!({ "page": { "limit": 50 } }), 0, 50),
+        (json!({ "page": {} }), 0, 100),
+        (
+            json!({ "page": { "offset": 100, "limit": null } }),
+            100,
+            100,
+        ),
+        (json!({ "page": { "offset": null, "limit": 50 } }), 0, 50),
+    ] {
+        let sent = body("mempool", args.clone());
+        assert_eq!(sent["offset"], expected_offset, "{args}");
+        assert_eq!(sent["limit"], expected_limit, "{args}");
+    }
+
+    let locks = body(
+        "accountLocks",
+        json!({ "address": address, "page": { "offset": 100 } }),
+    );
+    assert_eq!(locks["offset"], 100);
+    assert_eq!(locks["limit"], 100);
+
+    // Explicit limit 0 and out-of-range values remain refused with InvalidRequest.
+    for args in [
+        json!({ "page": { "offset": 100, "limit": 0 } }),
+        json!({ "page": { "limit": 0 } }),
+        json!({ "page": { "offset": 1_000_001 } }),
+        json!({ "page": { "limit": 101 } }),
+    ] {
+        let error = session
+            .prepare("mempool", &args.to_string())
+            .expect_err("refused");
+        assert_eq!(error.code(), "InvalidRequest", "{args}: {error:?}");
+    }
+
+    // Wrong field types remain InvalidArgument.
+    for args in [
+        json!({ "page": { "offset": "100" } }),
+        json!({ "page": { "limit": -1 } }),
+    ] {
+        let error = session
+            .prepare("mempool", &args.to_string())
+            .expect_err("refused");
+        assert_eq!(error.code(), "InvalidArgument", "{args}: {error:?}");
+    }
 }

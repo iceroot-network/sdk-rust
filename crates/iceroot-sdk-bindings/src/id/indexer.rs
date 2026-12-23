@@ -18,7 +18,7 @@
 //!
 //! | Operation | Arguments | Answer |
 //! |---|---|---|
-//! | `searchTransactions` | `operator?` (`and`, `or`), `minBlock?`, `maxBlock?`, `transaction?`, `account?`, `address?`, `currency?`, `status?` (`SUCCESS`), `type?`, `success?`, `sender?`, `recipient?`, `memo?`, `page?` | `TransactionSearchAnswer` |
+//! | `searchTransactions` | `operator?` (`and`, `or`), `minBlock?`, `maxBlock?`, `transaction?`, `account?`, `address?`, `currency?`, `status?` (`SUCCESS`), `type?`, `success?`, `sender?`, `recipient?`, `memo?`, `page?`, `historyVersion?` | `TransactionSearchAnswer` |
 //! | `eventsBlocks` | `offset?`, `limit?` | `BlockEventLog` |
 //! | `searchBlocks`, `searchMissedSlots` | `validator?`, `minBlock?`, `maxBlock?`, `minTimeMs?`, `maxTimeMs?`, `page?` | `BlockSearchAnswer`, `MissedSlotAnswer` |
 //! | `searchVotes` | `voter?`, `validator?`, `minBlock?`, `maxBlock?`, `page?` | `VoteSearchAnswer` |
@@ -43,7 +43,8 @@
 //! relay's: the indexer answers them `not_supported`, so a session refuses them at the call.
 //!
 //! A `validator` is `{ name }` or `{ address }`; `block` is `{ index?, hash? }`; `page` is
-//! `{ offset, limit }`; `currency` is `"ROOT"` (or 64 zeros); heights are numbers or decimal strings.
+//! `{ offset?, limit? }` (omitted `offset` defaults to `0`, omitted `limit` to `100`); `currency`
+//! is `"ROOT"` (or 64 zeros); heights are numbers or decimal strings.
 
 use iceroot_sdk::Profile;
 use iceroot_sdk::api::v2::{
@@ -55,8 +56,8 @@ use iceroot_sdk_id::relay;
 use serde_json::{Map, Value};
 
 use super::api::{
-    PreparedCall, currency_of, erase, flag, hash, height, optional_block, paging, pin_json,
-    prepare_relay,
+    PreparedCall, currency_of, erase, flag, hash, height, history_version, optional_block, paging,
+    pin_json, prepare_relay,
 };
 use super::stream::IndexerStream;
 use super::{decimal_u64, only};
@@ -360,6 +361,8 @@ fn unchecked() -> BindingError {
 fn arguments(operation: &str) -> Result<&'static [&'static str]> {
     Ok(match operation {
         "searchTransactions" => &[
+            "historyVersion",
+            "history_version",
             "operator",
             "minBlock",
             "maxBlock",
@@ -412,9 +415,11 @@ fn prepare_own(
     let block = || optional_block(args);
     let validator = || required_validator(args);
     Ok(match operation {
-        "searchTransactions" => {
-            erase(indexer.search_transactions(&transaction_search(args)?, page()?)?)
-        }
+        "searchTransactions" => erase(indexer.search_transactions_with_history(
+            &transaction_search(args)?,
+            page()?,
+            history_version(indexer.api(), args)?,
+        )?),
         "eventsBlocks" => {
             erase(indexer.events_blocks(optional_u64(args, "offset")?, small(args, "limit")?)?)
         }
@@ -571,8 +576,15 @@ fn kinds(args: &Map<String, Value>) -> Result<Vec<ReceivedKind>> {
             Some("transfer") => Ok(ReceivedKind::Transfer),
             Some("donation") => Ok(ReceivedKind::Donation),
             Some("reward") => Ok(ReceivedKind::Reward),
+            Some("asset_create") => Ok(ReceivedKind::AssetCreate),
+            Some("time_lock_claim") => Ok(ReceivedKind::TimeLockClaim),
+            Some("htlc_claim") => Ok(ReceivedKind::HtlcClaim),
+            Some("htlc_refund") => Ok(ReceivedKind::HtlcRefund),
+            Some("swap") => Ok(ReceivedKind::Swap),
             _ => Err(BindingError::argument(
-                "a kind is \"issue\", \"transfer\", \"donation\" or \"reward\"",
+                "a kind is \"issue\", \"transfer\", \"donation\", \"reward\", \
+                 \"asset_create\", \"time_lock_claim\", \"htlc_claim\", \"htlc_refund\" \
+                 or \"swap\"",
             )),
         })
         .collect()
@@ -622,8 +634,9 @@ fn optional_validator(args: &Map<String, Value>) -> Result<Option<ValidatorId>> 
 /// The page that follows the one that was asked for, as `{ offset, limit }` JSON, for a host that
 /// reads a listing to its end: `answer` is a paged answer of a route (one with `total_count`:
 /// every search, the rounds, terms, sharing, declarations and snapshot routes) in the node's JSON
-/// and `asked` the page it was asked for (`{ offset, limit }` as given to `page`; empty for the
-/// first page of 100 that a call without `page` asks for). `None` when the list ends.
+/// and `asked` the page it was asked for (`{ offset?, limit? }` as given to `page`, with omitted
+/// fields defaulting to offset 0 and limit 100; empty asks for the first page of 100). `None` when
+/// the list ends.
 ///
 /// A listing the node's paging does not reach (an offset above 1,000,000) is `InvalidRequest`, not
 /// the end. An answer that is not a paged answer, or whose `next_offset` does not move past the

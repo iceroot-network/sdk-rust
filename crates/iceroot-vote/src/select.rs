@@ -63,7 +63,7 @@ pub enum PickSource {
     TopUp,
     /// Chosen by the holder on the review screen. The library never makes such picks; a wallet
     /// marks the picks the holder changed, so that [`check`](crate::check) judges them only by
-    /// their registration.
+    /// whether the validator is still registered, has not resigned, and is not reported offline.
     Holder,
 }
 

@@ -26,6 +26,7 @@ use heartwood_crypto::transactions::serialiser::encode_unsigned;
 use heartwood_crypto::transactions::types::{Operation, ProvenKey, RotateTarget};
 use heartwood_primitives::signing::SigningScope;
 use heartwood_primitives::{AnyPublicKey, AssetId as WireAsset, KeyRole};
+use iceroot_sdk_api::v2::{Transaction as HistoryTransaction, TransactionMetadata};
 use iceroot_sdk_core::amount::{Amount, AssetId};
 
 use crate::address::IdAddress;
@@ -553,7 +554,29 @@ pub struct IdTransaction {
 }
 
 impl IdTransaction {
-    /// Decode `bytes` under `rules`, with Heartwood Core's decoder.
+    /// Read a node transaction with `include_raw`. Check the id before returning the decoded
+    /// transaction. Use [verify](Self::verify) separately to check the signatures.
+    ///
+    /// A sealed row returns [Error::SealedTransaction] before any bytes are decoded.
+    pub fn decode_history(row: &HistoryTransaction, rules: &TxRules) -> Result<Self, Error> {
+        let TransactionMetadata::Transaction(details) = &row.metadata else {
+            return Err(Error::InvalidHistoryBytes);
+        };
+        if details.is_sealed() {
+            return Err(Error::SealedTransaction);
+        }
+        let raw = details.raw.as_deref().ok_or(Error::InvalidHistoryBytes)?;
+        let bytes =
+            heartwood_primitives::hex::decode(raw).map_err(|_| Error::InvalidHistoryBytes)?;
+        let signed = Self::decode(&bytes, rules)?;
+        if signed.id_hex() != row.transaction_identifier.hash.to_hex() {
+            return Err(Error::InvalidHistoryBytes);
+        }
+        Ok(signed)
+    }
+
+    /// Decode signed `bytes` under `rules`, with Heartwood Core's decoder. For node rows use
+    /// [decode_history](Self::decode_history). The `unsigned` field cannot supply signed bytes.
     pub fn decode(bytes: &[u8], rules: &TxRules) -> Result<IdTransaction, Error> {
         Ok(IdTransaction {
             inner: Transaction::decode(bytes, rules)?,

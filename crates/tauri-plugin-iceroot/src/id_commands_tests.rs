@@ -51,6 +51,12 @@ struct Relay {
     account_nonces: Arc<Mutex<std::collections::HashMap<String, (u64, u64)>>>,
     /// The refusal code `/transaction/submit` names for the transaction while `accept` is none.
     refusal: Arc<Mutex<Option<String>>>,
+    /// The `transaction_identifier` hash included on that refusal, when set.
+    refusal_id: Arc<Mutex<Option<String>>>,
+    /// A whole answer (status, body) of `/transaction/submit` in place of a verdict, when set.
+    submit_answer: Arc<Mutex<Option<(u16, String)>>>,
+    /// When set, `/transaction/submit` closes the connection without writing an answer.
+    drop_submit: Arc<AtomicBool>,
     /// What `/network/configuration` answers.
     configuration: Arc<Mutex<String>>,
     /// A route that waits this many milliseconds before it answers.
@@ -70,10 +76,16 @@ impl Relay {
         let nonces = Arc::new(Mutex::new((4, 6)));
         let account_nonces = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let refusal = Arc::new(Mutex::new(None));
+        let refusal_id = Arc::new(Mutex::new(None));
+        let submit_answer: Arc<Mutex<Option<(u16, String)>>> = Arc::new(Mutex::new(None));
+        let whole = submit_answer.clone();
+        let drop_submit = Arc::new(AtomicBool::new(false));
+        let drop_it = drop_submit.clone();
         let configuration = Arc::new(Mutex::new(CONFIGURATION.to_owned()));
         let slow = Arc::new(Mutex::new(None));
         let fees = Arc::new(Mutex::new(FEES.to_owned()));
         let f = fees.clone();
+        let rid = refusal_id.clone();
         let (s, v, a, n, r, c, w) = (
             stop.clone(),
             seen.clone(),
@@ -169,6 +181,13 @@ impl Relay {
                             .to_string(),
                         )
                     }
+                    "/transaction/submit" if drop_it.load(Ordering::SeqCst) => {
+                        drop(stream);
+                        continue;
+                    }
+                    "/transaction/submit" if whole.lock().unwrap().is_some() => {
+                        whole.lock().unwrap().clone().unwrap()
+                    }
                     "/transaction/submit" => match a.lock().unwrap().clone() {
                         Some(id) => (
                             200,
@@ -182,15 +201,21 @@ impl Relay {
                         ),
                         None => {
                             let invalid = match r.lock().unwrap().clone() {
-                                Some(code) => json!([{
-                                    "index": 0,
-                                    "error": {
-                                        "code": 3000,
-                                        "message": "transaction_refused",
-                                        "retriable": false,
-                                        "details": { "refusal": code }
+                                Some(code) => {
+                                    let mut entry = json!({
+                                        "index": 0,
+                                        "error": {
+                                            "code": 3000,
+                                            "message": "transaction_refused",
+                                            "retriable": false,
+                                            "details": { "refusal": code }
+                                        }
+                                    });
+                                    if let Some(hash) = rid.lock().unwrap().clone() {
+                                        entry["transaction_identifier"] = json!({ "hash": hash });
                                     }
-                                }]),
+                                    json!([entry])
+                                }
                                 None => json!([]),
                             };
                             (
@@ -227,6 +252,9 @@ impl Relay {
             nonces,
             account_nonces,
             refusal,
+            refusal_id,
+            submit_answer,
+            drop_submit,
             configuration,
             slow,
             fees,
@@ -1607,7 +1635,17 @@ fn a_submission_the_relay_does_not_admit_is_not_sent_and_the_signed_transaction_
     // A reply that says nothing about this transaction is not "not sent": it may have been taken.
     let silent = run(id::submit(&state, &page, signed.signed)).unwrap_err();
     assert_eq!(silent.code(), "BadResponse");
-    // A refusal that names the transaction is "not sent", with the node's stable code.
+    assert_eq!(silent.details()["maybeSent"], true);
+    // A refusal after it is about this send only: the earlier one may have been taken.
+    *relay.refusal.lock().unwrap() = Some("bad_nonce".to_owned());
+    let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(refused.code(), "BadResponse");
+    assert_eq!(refused.details()["maybeSent"], true);
+    assert_eq!(refused.details()["refusal"], "bad_nonce");
+    // A refusal of a signed transaction with no earlier open send is "not sent", with the node's
+    // stable code.
+    let draft = transfer(&state, &page, link, key, Some("fresh"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
     *relay.refusal.lock().unwrap() = Some("fee_below_floor".to_owned());
     let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
     assert_eq!(refused.code(), "NotSent");
@@ -1767,6 +1805,572 @@ fn a_refusal_of_the_transaction_reaches_the_page_as_the_nodes_stable_code_only()
         run(id::submit(&state, &page, signed.signed)).unwrap().id,
         signed.id
     );
+}
+
+#[test]
+fn a_transaction_the_relay_already_has_counts_as_sent_only_when_the_answer_names_it() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let other_hash = "ab".repeat(32);
+
+    // `already_in_pool` and `already_confirmed` with this transaction's own id succeed with
+    // `broadcast: false` and spend the signed handle.
+    for code in ["already_in_pool", "already_confirmed"] {
+        let draft = transfer(&state, &page, link, key, Some(code));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        *relay.refusal.lock().unwrap() = Some(code.to_owned());
+        *relay.refusal_id.lock().unwrap() = Some(signed.id.clone());
+        let sent = run(id::submit(&state, &page, signed.signed))
+            .unwrap_or_else(|error| panic!("{code} with matching id failed: {error:?}"));
+        assert_eq!(sent.id, signed.id, "{code}");
+        assert!(!sent.broadcast, "{code}");
+        assert_eq!(
+            run(id::submit(&state, &page, signed.signed))
+                .unwrap_err()
+                .code(),
+            "KeyReleased",
+            "{code} must spend the signed handle"
+        );
+    }
+
+    // Without an id, or with another transaction's id, `already_in_pool` and `already_confirmed`
+    // are never reported as "not sent" and do not spend the handle: the outcome stays unknown.
+    let draft = transfer(&state, &page, link, key, Some("unknown-id"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    for code in ["already_in_pool", "already_confirmed"] {
+        for given in [None, Some(other_hash.clone())] {
+            *relay.refusal.lock().unwrap() = Some(code.to_owned());
+            *relay.refusal_id.lock().unwrap() = given.clone();
+            let error = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+            assert_eq!(
+                error.code(),
+                "BadResponse",
+                "{code} with id {given:?} must be BadResponse, not {:?}",
+                error.code()
+            );
+        }
+    }
+
+    // Control: another refusal (`fee_below_floor`) of a signed transaction with no open send still
+    // reports `NotSent` and keeps the handle.
+    let draft = transfer(&state, &page, link, key, Some("control"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *relay.refusal.lock().unwrap() = Some("fee_below_floor".to_owned());
+    *relay.refusal_id.lock().unwrap() = Some(signed.id.clone());
+    let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(refused.code(), "NotSent");
+    assert_eq!(refused.details()["refusal"], "fee_below_floor");
+    *relay.refusal.lock().unwrap() = None;
+    *relay.refusal_id.lock().unwrap() = None;
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed)).unwrap().id,
+        signed.id
+    );
+}
+
+#[test]
+fn unknown_submission_outcomes_are_never_told_as_not_sent() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let node_err = |error_code: u32, message: &str, retriable: bool| {
+        json!({ "code": error_code, "message": message, "retriable": retriable }).to_string()
+    };
+
+    // 1. A server error (>= 500 other than node_syncing/not_supported), a proxy HTML page, or a
+    //    dropped transport leaves the outcome unknown with `maybeSent: true`.
+    for (memo, first, expected_code, expected_message) in [
+        (
+            "6001",
+            Some((503, node_err(6001, "unavailable", true))),
+            "NodeUnavailable",
+            "the relay did not finish: it may have received the transaction; send the same signed transaction again, it cannot be applied twice",
+        ),
+        (
+            "6000",
+            Some((500, node_err(6000, "internal_error", false))),
+            "NodeUnavailable",
+            "the relay did not finish: it may have received the transaction; send the same signed transaction again, it cannot be applied twice",
+        ),
+        (
+            "4001",
+            Some((503, node_err(4001, "indexer_behind", true))),
+            "NodeUnavailable",
+            "the relay did not finish: it may have received the transaction; send the same signed transaction again, it cannot be applied twice",
+        ),
+        (
+            "html",
+            Some((502, "<html>Bad Gateway</html>".to_owned())),
+            "BadResponse",
+            "the relay's answer could not be read: it may have received the transaction; send the same signed transaction again, it cannot be applied twice",
+        ),
+        (
+            "drop",
+            None,
+            "NodeUnavailable",
+            "the relay gave no answer: the transaction may not have been received; send the same signed transaction again, it cannot be applied twice",
+        ),
+    ] {
+        let draft = transfer(&state, &page, link, key, Some(memo));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        match first {
+            Some(answer) => {
+                relay.drop_submit.store(false, Ordering::SeqCst);
+                *relay.submit_answer.lock().unwrap() = Some(answer);
+            }
+            None => {
+                *relay.submit_answer.lock().unwrap() = None;
+                relay.drop_submit.store(true, Ordering::SeqCst);
+            }
+        }
+        let open = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(open.code(), expected_code, "{memo}");
+        assert_eq!(open.message(), expected_message, "{memo}");
+        assert_eq!(open.details()["maybeSent"], true, "{memo}");
+
+        relay.drop_submit.store(false, Ordering::SeqCst);
+        *relay.submit_answer.lock().unwrap() = None;
+
+        // A later `bad_nonce` refusal stays `BadResponse` with `maybeSent: true`.
+        *relay.refusal.lock().unwrap() = Some("bad_nonce".to_owned());
+        *relay.refusal_id.lock().unwrap() = Some(signed.id.clone());
+        let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(refused.code(), "BadResponse", "{memo}");
+        assert_eq!(
+            refused.message(),
+            "the relay refuses the transaction now, but an earlier send of it got no answer: it may have been received, so look at the activity before sending again",
+            "{memo}"
+        );
+        assert_eq!(refused.details()["maybeSent"], true, "{memo}");
+        assert_eq!(refused.details()["refusal"], "bad_nonce", "{memo}");
+
+        // A later `excess` (`pool_full`) also stays `BadResponse` with `maybeSent: true`.
+        *relay.submit_answer.lock().unwrap() = Some((
+            422,
+            json!({
+                "accepted": [],
+                "broadcast": [],
+                "excess": [{
+                    "transaction_identifier": { "hash": signed.id },
+                    "reason": "pool_full"
+                }],
+                "invalid": []
+            })
+            .to_string(),
+        ));
+        let full = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(full.code(), "BadResponse", "{memo} excess");
+        assert_eq!(full.details()["maybeSent"], true, "{memo} excess");
+        assert_eq!(full.details()["reason"], "pool_full", "{memo} excess");
+
+        // A later `node_syncing` or `429` retry error does not erase the earlier uncertainty.
+        *relay.submit_answer.lock().unwrap() = Some((503, node_err(4000, "node_syncing", true)));
+        let syncing = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(syncing.code(), "NodeUnavailable", "{memo} syncing");
+        assert_eq!(
+            syncing.message(),
+            "the relay did not take the retry, but an earlier send of the transaction got no answer: it may have been received, so look at the activity before sending again",
+            "{memo} syncing"
+        );
+        assert_eq!(syncing.details()["maybeSent"], true, "{memo} syncing");
+        assert_eq!(syncing.details()["code"], 4000, "{memo} syncing");
+
+        *relay.submit_answer.lock().unwrap() = Some((
+            429,
+            json!({
+                "code": 5000,
+                "message": "rate_limited",
+                "retriable": true,
+                "details": { "retry_after_seconds": 90 }
+            })
+            .to_string(),
+        ));
+        let limited = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(limited.code(), "NodeUnavailable", "{memo} 429");
+        assert_eq!(limited.details()["maybeSent"], true, "{memo} 429");
+        assert_eq!(limited.details()["retryAfterSeconds"], 90, "{memo} 429");
+
+        // `already_confirmed` naming this transaction still succeeds and spends the handle.
+        *relay.submit_answer.lock().unwrap() = None;
+        *relay.refusal.lock().unwrap() = Some("already_confirmed".to_owned());
+        let sent = run(id::submit(&state, &page, signed.signed)).unwrap();
+        assert_eq!((sent.id, sent.broadcast), (signed.id, false), "{memo}");
+    }
+
+    // 2. If `recheck()` meets `WrongChain` after an earlier unsettled send, `WrongChain` is kept
+    //    with `maybeSent: true` and does not claim "nothing was sent".
+    let draft = transfer(&state, &page, link, key, Some("recheck-after-open"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *relay.submit_answer.lock().unwrap() = Some((503, node_err(6001, "unavailable", true)));
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed))
+            .unwrap_err()
+            .code(),
+        "NodeUnavailable"
+    );
+    *relay.submit_answer.lock().unwrap() = None;
+    let mut wrong_chain: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    wrong_chain["chain_id"] = json!(99999);
+    *relay.configuration.lock().unwrap() = wrong_chain.to_string();
+    let mismatch = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(mismatch.code(), "WrongChain");
+    assert_eq!(mismatch.details()["maybeSent"], true);
+    assert!(!mismatch.message().contains("nothing was sent"));
+    *relay.configuration.lock().unwrap() = CONFIGURATION.to_owned();
+
+    // 3. Controls: answers the node gives before reading the transaction stay plain errors and a
+    //    subsequent refusal stays `NotSent`.
+    for (memo, status, body, expected_code) in [
+        ("syncing", 503, node_err(4000, "node_syncing", true), "Node"),
+        (
+            "not-supported",
+            501,
+            node_err(5003, "not_supported", false),
+            "Node",
+        ),
+        (
+            "rate",
+            429,
+            json!({
+                "code": 5000,
+                "message": "rate_limited",
+                "retriable": true,
+                "details": { "retry_after_seconds": 90 }
+            })
+            .to_string(),
+            "RateLimited",
+        ),
+    ] {
+        let draft = transfer(&state, &page, link, key, Some(memo));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        *relay.submit_answer.lock().unwrap() = Some((status, body));
+        let first = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(first.code(), expected_code, "{memo}");
+        assert_ne!(first.details()["maybeSent"], true, "{memo}");
+        *relay.submit_answer.lock().unwrap() = None;
+        *relay.refusal.lock().unwrap() = Some("bad_nonce".to_owned());
+        *relay.refusal_id.lock().unwrap() = Some(signed.id.clone());
+        let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(refused.code(), "NotSent", "{memo}");
+        assert_ne!(refused.details()["maybeSent"], true, "{memo}");
+    }
+}
+
+#[test]
+fn overlapping_or_aborted_sends_never_report_not_sent_and_a_lock_stops_all_of_them() {
+    use std::sync::Barrier;
+
+    // A tiny multi-threaded loopback server so two `/transaction/submit` calls can overlap.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api", listener.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let submit_mode = Arc::new(Mutex::new(String::from("overlap-refuse")));
+    let accept_id = Arc::new(Mutex::new(String::new()));
+    let release_first = Arc::new(Barrier::new(2));
+    let release_second = Arc::new(Barrier::new(2));
+
+    let s = stop.clone();
+    let mode = submit_mode.clone();
+    let acc = accept_id.clone();
+    let barrier = release_first.clone();
+    let barrier_two = release_second.clone();
+    let submit_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_count = submit_seen.clone();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        while !s.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let mode = mode.clone();
+            let acc = acc.clone();
+            let barrier = barrier.clone();
+            let barrier_two = barrier_two.clone();
+            let seen_count = seen_count.clone();
+            std::thread::spawn(move || {
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut data = Vec::new();
+                let mut chunk = [0u8; 8192];
+                while let Ok(read) = stream.read(&mut chunk) {
+                    data.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|n| n.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if rest.len() >= length || read == 0 {
+                            break;
+                        }
+                    } else if read == 0 {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&data);
+                let path = head
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .trim_start_matches("/api")
+                    .to_owned();
+                let (status, reply) = match path.as_str() {
+                    "/network/list" => (
+                        200,
+                        json!({"network_identifiers":[{"blockchain":"iceroot","network":"devnet"}]})
+                            .to_string(),
+                    ),
+                    "/network/configuration" => (200, CONFIGURATION.to_owned()),
+                    "/network/fees" => (200, FEES.to_owned()),
+                    "/account/details" => (
+                        200,
+                        json!({
+                            "block_identifier": {"index": 937, "hash": "7ca894f1230e48a7d342b5d96bbc25b7ac11138e5940d6c2c03317943067c7c8"},
+                            "timestamp": 1795949269000_u64,
+                            "address": OTHER,
+                            "exists": true,
+                            "nonce": "4",
+                            "mempool_nonce": "6",
+                            "authentication": {"state": "key", "key_id": "7fda9c98370a1c40b337eba160af804c2597ee9e4b1c6398d00603f9e96bdc17"},
+                            "ever_validator": false
+                        })
+                        .to_string(),
+                    ),
+                    "/transaction/submit" => {
+                        let n = seen_count.fetch_add(1, Ordering::SeqCst);
+                        let current = mode.lock().unwrap().clone();
+                        let id = acc.lock().unwrap().clone();
+                        match (current.as_str(), n) {
+                            ("overlap-refuse", 0) => {
+                                // First send stays in flight while second send gets `bad_nonce`.
+                                barrier.wait();
+                                (
+                                    200,
+                                    json!({
+                                        "accepted": [{"hash": id}],
+                                        "broadcast": [{"hash": id}],
+                                        "excess": [],
+                                        "invalid": []
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            ("overlap-refuse", _) | ("refuse", _) => (
+                                422,
+                                json!({
+                                    "accepted": [],
+                                    "broadcast": [],
+                                    "excess": [],
+                                    "invalid": [{
+                                        "index": 0,
+                                        "transaction_identifier": { "hash": id },
+                                        "error": {
+                                            "code": 3000,
+                                            "message": "transaction_refused",
+                                            "retriable": false,
+                                            "details": { "refusal": "bad_nonce" }
+                                        }
+                                    }]
+                                })
+                                .to_string(),
+                            ),
+                            ("spent-then-refuse", _) => {
+                                // First arrival waits for the caller to let it finish with
+                                // `bad_nonce` AFTER the other send already succeeded and spent
+                                // the handle.
+                                if n.is_multiple_of(2) {
+                                    barrier_two.wait();
+                                    (
+                                        422,
+                                        json!({
+                                            "accepted": [],
+                                            "broadcast": [],
+                                            "excess": [],
+                                            "invalid": [{
+                                                "index": 0,
+                                                "transaction_identifier": { "hash": id },
+                                                "error": {
+                                                    "code": 3000,
+                                                    "message": "transaction_refused",
+                                                    "retriable": false,
+                                                    "details": { "refusal": "bad_nonce" }
+                                                }
+                                            }]
+                                        })
+                                        .to_string(),
+                                    )
+                                } else {
+                                    (
+                                        200,
+                                        json!({
+                                            "accepted": [{"hash": id}],
+                                            "broadcast": [{"hash": id}],
+                                            "excess": [],
+                                            "invalid": []
+                                        })
+                                        .to_string(),
+                                    )
+                                }
+                            }
+                            ("slow", _) => {
+                                std::thread::sleep(Duration::from_millis(800));
+                                (
+                                    200,
+                                    json!({
+                                        "accepted": [{"hash": id}],
+                                        "broadcast": [{"hash": id}],
+                                        "excess": [],
+                                        "invalid": []
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            _ => (503, json!({"code": 6001, "message": "unavailable", "retriable": true}).to_string()),
+                        }
+                    }
+                    _ => (404, "{}".to_owned()),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            });
+        }
+    });
+
+    let profile = Profile::id_devnet(IdDevnetOptions {
+        relays: vec![url],
+        chain_id: Some("27668".to_owned()),
+        genesis_hash: Some(GENESIS.to_owned()),
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    let key = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 0).unwrap();
+    let link = run(link::open(&state, &page, &profile)).unwrap().link;
+
+    // Case A: While send 1 is in flight on `/transaction/submit`, send 2 receives `bad_nonce`.
+    // Send 2 must NOT report `NotSent`.
+    let draft = transfer(&state, &page, link, key.key, Some("overlap"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *accept_id.lock().unwrap() = signed.id.clone();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| run(id::submit(&state, &page, signed.signed)));
+        while submit_seen.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let second = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        release_first.wait();
+        let first = first.join().unwrap().unwrap();
+        assert_eq!(first.id, signed.id);
+        assert_eq!(second.code(), "BadResponse");
+        assert_eq!(second.details()["maybeSent"], true);
+    });
+
+    // Case D: One overlapping send succeeds and spends the signed handle while another send of
+    // the same handle is still awaiting `/transaction/submit`, which then receives `bad_nonce`.
+    // The late send must return `KeyReleased` with `maybeSent: true`, never `NotSent`.
+    *submit_mode.lock().unwrap() = "spent-then-refuse".to_owned();
+    submit_seen.store(0, Ordering::SeqCst);
+    let draft = transfer(&state, &page, link, key.key, Some("spent-then-refuse"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *accept_id.lock().unwrap() = signed.id.clone();
+    std::thread::scope(|scope| {
+        let slow_refused = scope.spawn(|| run(id::submit(&state, &page, signed.signed)));
+        while submit_seen.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let winner = run(id::submit(&state, &page, signed.signed)).unwrap();
+        assert_eq!(winner.id, signed.id);
+        release_second.wait();
+        let late = slow_refused.join().unwrap().unwrap_err();
+        assert_eq!(late.code(), "KeyReleased");
+        assert_eq!(late.details()["maybeSent"], true);
+        assert_eq!(
+            late.message(),
+            "the signed transaction was released while the relay answered: it may have been received, so look at the activity before sending again"
+        );
+    });
+
+    // Case B: An `id::submit` future dropped mid-send marks the handle unsettled so a later
+    // `bad_nonce` never says `NotSent`.
+    *submit_mode.lock().unwrap() = "slow".to_owned();
+    let draft = transfer(&state, &page, link, key.key, Some("dropped-future"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *accept_id.lock().unwrap() = signed.id.clone();
+    let before = submit_seen.load(Ordering::SeqCst);
+    let waker_slot: Arc<Mutex<Option<std::task::Waker>>> = Arc::new(Mutex::new(None));
+    let waker_notify = waker_slot.clone();
+    let seen_notify = submit_seen.clone();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while seen_notify.load(Ordering::SeqCst) == before {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(waker) = waker_notify.lock().unwrap().take() {
+                waker.wake();
+            }
+        });
+        run(async {
+            let mut fut = std::pin::pin!(id::submit(&state, &page, signed.signed));
+            std::future::poll_fn(|cx| {
+                if submit_seen.load(Ordering::SeqCst) > before {
+                    return std::task::Poll::Ready(());
+                }
+                *waker_slot.lock().unwrap() = Some(cx.waker().clone());
+                if submit_seen.load(Ordering::SeqCst) > before {
+                    return std::task::Poll::Ready(());
+                }
+                match fut.as_mut().poll(cx) {
+                    std::task::Poll::Ready(_) => std::task::Poll::Ready(()),
+                    std::task::Poll::Pending => std::task::Poll::Pending,
+                }
+            })
+            .await;
+        });
+    });
+    assert!(submit_seen.load(Ordering::SeqCst) > before);
+    *submit_mode.lock().unwrap() = "refuse".to_owned();
+    let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(refused.code(), "BadResponse");
+    assert_eq!(refused.details()["maybeSent"], true);
+
+    // Case C: Locking while TWO sends of the same signed transaction are in flight stops BOTH
+    // promptly with `KeyReleased` and `maybeSent: true`.
+    *submit_mode.lock().unwrap() = "slow".to_owned();
+    let draft = transfer(&state, &page, link, key.key, Some("two-in-flight"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *accept_id.lock().unwrap() = signed.id.clone();
+    let before = submit_seen.load(Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| run(id::submit(&state, &page, signed.signed)).unwrap_err());
+        let b = scope.spawn(|| run(id::submit(&state, &page, signed.signed)).unwrap_err());
+        while submit_seen.load(Ordering::SeqCst) < before + 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        state.lock_wallets("main");
+        for err in [a.join().unwrap(), b.join().unwrap()] {
+            assert_eq!(err.code(), "KeyReleased");
+            assert_eq!(err.details()["maybeSent"], true);
+            assert_eq!(
+                err.message(),
+                "the signed transaction was released while the relay answered: it may have been received, so look at the activity before sending again"
+            );
+        }
+    });
+    assert!(started.elapsed() < Duration::from_millis(600));
+
+    stop.store(true, Ordering::SeqCst);
 }
 
 #[test]
@@ -2017,6 +2621,107 @@ fn with_a_profile_source_a_command_names_a_saved_profile_and_never_sends_a_relay
 }
 
 #[test]
+fn profile_capabilities_accepts_a_saved_profile_id_as_well_as_json() {
+    use tauri::Manager;
+
+    let relay = Relay::start();
+    let saved = iceroot_sdk_bindings::profile::to_json(&relay.profile());
+    let state = Iceroot::new(Some(Box::new(Saved(vec![("saved", saved.clone())]))));
+
+    // `described` resolves saved ids and still accepts JSON, while refusing unknown ids as
+    // `InvalidProfile`.
+    let by_id = state.described(None, "saved").unwrap();
+    assert_eq!(by_id.endpoints().relays, vec![relay.url.clone()]);
+    let by_json = state.described(None, &saved).unwrap();
+    assert_eq!(by_json.endpoints().relays, vec![relay.url.clone()]);
+    assert!(state.described(None, &format!("  {saved}")).is_ok());
+    for unknown in ["other", ""] {
+        assert_eq!(
+            state.described(None, unknown).unwrap_err().code(),
+            "InvalidProfile"
+        );
+    }
+    assert_eq!(
+        state.described(None, "{}").unwrap_err().code(),
+        "InvalidArgument"
+    );
+    assert!(Iceroot::default().described(None, &saved).is_ok());
+    assert_eq!(
+        Iceroot::default()
+            .described(None, "other")
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+
+    // End-to-end through the `profile_capabilities` command with a registered `ProfileSource`.
+    let app = tauri::test::mock_builder()
+        .plugin(crate::init_with_source(Saved(vec![(
+            "saved",
+            saved.clone(),
+        )])))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let webview: tauri::Webview<_> = window.as_ref().clone();
+    let from_id = run(crate::commands::profile_capabilities(
+        webview.clone(),
+        app.state::<Iceroot>(),
+        "saved".to_owned(),
+    ))
+    .unwrap();
+    let from_json = run(crate::commands::profile_capabilities(
+        webview.clone(),
+        app.state::<Iceroot>(),
+        saved.clone(),
+    ))
+    .unwrap();
+    assert_eq!(from_id, from_json);
+    assert!(!from_id.is_empty());
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            webview,
+            app.state::<Iceroot>(),
+            "other".to_owned(),
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidProfile"
+    );
+
+    // Without a `ProfileSource`, JSON works and a bare name is refused as invalid JSON.
+    let plain = tauri::test::mock_builder()
+        .plugin(crate::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let plain_window = tauri::WebviewWindowBuilder::new(&plain, "main", Default::default())
+        .build()
+        .unwrap();
+    let plain_webview: tauri::Webview<_> = plain_window.as_ref().clone();
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            plain_webview.clone(),
+            plain.state::<Iceroot>(),
+            saved,
+        ))
+        .unwrap(),
+        from_json
+    );
+    assert_eq!(
+        run(crate::commands::profile_capabilities(
+            plain_webview,
+            plain.state::<Iceroot>(),
+            "saved".to_owned(),
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidArgument"
+    );
+}
+
+#[test]
 fn a_relay_that_answers_as_another_chain_after_the_signing_is_not_handed_the_transaction() {
     let relay = Relay::start();
     let (state, page, key, link) = setup(&relay);
@@ -2157,4 +2862,90 @@ fn a_secret_answer_is_handed_over_only_while_no_lock_has_run_since_the_command_b
     // A command that begins after the lock is current again.
     let after = state.page("main", "main");
     assert_eq!(state.deliver(&after, 7_u8).unwrap(), 7);
+}
+
+#[test]
+fn a_confirmed_draft_stays_held_when_the_table_of_signed_transactions_is_full() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let mut held = Vec::with_capacity(32);
+    for n in 0..32 {
+        let draft = transfer(&state, &page, link, key, Some(&format!("fill-{n}")));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        held.push(signed.signed);
+    }
+
+    // With 32 signed transactions held, the 33rd is refused and its confirmed draft is not lost.
+    let extra = transfer(&state, &page, link, key, Some("keep"));
+    let refused = id::sign(&state, &page, extra.draft).unwrap_err();
+    assert_eq!(refused.code(), "InvalidArgument");
+    assert!(refused.message().contains("signed transactions"));
+
+    // After releasing one signed transaction, the same draft signs cleanly and is then spent.
+    state.release_signed("main", held[0]);
+    let signed = id::sign(&state, &page, extra.draft)
+        .unwrap_or_else(|error| panic!("kept draft failed to sign after release: {error:?}"));
+    assert_eq!(state.with("main", |handles| handles.signed.len()), 32);
+    assert_eq!(
+        id::sign(&state, &page, extra.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    assert!(!signed.id.is_empty());
+}
+
+#[test]
+fn concurrent_signing_at_the_last_signed_slot_keeps_refused_drafts() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let mut held = Vec::with_capacity(31);
+    for n in 0..31 {
+        let draft = transfer(&state, &page, link, key, Some(&format!("pre-{n}")));
+        let signed = id::sign(&state, &page, draft.draft).unwrap();
+        held.push(signed.signed);
+    }
+    let drafts: Vec<u64> = (0..4)
+        .map(|n| transfer(&state, &page, link, key, Some(&format!("race-{n}"))).draft)
+        .collect();
+    let barrier = std::sync::Barrier::new(drafts.len());
+    let outcomes: Vec<(u64, crate::Result<id::SignedInfo>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = drafts
+            .iter()
+            .copied()
+            .map(|draft| {
+                let state = &state;
+                let page = &page;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    (draft, id::sign(state, page, draft))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+
+    let mut succeeded = Vec::new();
+    let mut refused = Vec::new();
+    for (draft, outcome) in outcomes {
+        match outcome {
+            Ok(info) => succeeded.push(info.signed),
+            Err(error) => {
+                assert_eq!(error.code(), "InvalidArgument");
+                refused.push(draft);
+            }
+        }
+    }
+    assert_eq!(succeeded.len(), 1);
+    assert_eq!(refused.len(), 3);
+    assert_eq!(state.with("main", |handles| handles.signed.len()), 32);
+
+    // Every refused draft is still held and signs once room is freed.
+    for (draft, slot) in refused.into_iter().zip(held.iter().copied()) {
+        state.release_signed("main", slot);
+        id::sign(&state, &page, draft)
+            .unwrap_or_else(|error| panic!("refused draft {draft} was lost: {error:?}"));
+    }
 }

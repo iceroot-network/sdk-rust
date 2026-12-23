@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use iceroot_sdk::Profile;
-use iceroot_sdk::api::v2::{Submission, Unchecked};
+use iceroot_sdk::api::v2::{Refusal, Submission, Unchecked};
 use iceroot_sdk::api::{CheckedRelay, HttpClient, Relay, V2SendError};
 use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::BindingError;
@@ -23,7 +23,7 @@ use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::signing::check_token;
 use iceroot_sdk_id::relay;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::state::{Iceroot, Page};
@@ -128,17 +128,58 @@ fn answer(error: V2SendError) -> Error {
     }
 }
 
-/// As [`answer`], for the submission of a transaction: a relay that gave no answer may still have
-/// received the transaction, and the message says what to do (send the same signed transaction
-/// again; the node admits a transaction once, so it can never be applied twice).
+/// `details` with the member that says the relay may have received the transaction.
+fn with_maybe_sent(details: &Value) -> Value {
+    let mut details = details.as_object().cloned().unwrap_or_default();
+    details.insert("maybeSent".to_owned(), Value::Bool(true));
+    Value::Object(details)
+}
+
+/// As [`answer`], for the submission of a transaction: a relay that gave no answer, ended with a
+/// server error (other than `node_syncing` or `not_supported`, which the node returns before
+/// reading the transaction), or answered with something that could not be read may still have
+/// received the transaction. Each carries `maybeSent: true` and says what to do (send the same
+/// signed transaction again; the node admits a transaction once, so it can never be applied
+/// twice).
 fn submit_answer(error: V2SendError) -> Error {
     match error {
-        V2SendError::Transport(error) => BindingError::new(
+        V2SendError::Transport(error) => BindingError::with_details(
             error.code(),
             "the relay gave no answer: the transaction may not have been received; send the \
              same signed transaction again, it cannot be applied twice",
+            json!({ "maybeSent": true }),
         )
         .into(),
+        // A server error is no verdict: a relay that waited too long for its own node answers
+        // `unavailable` while the transaction is still queued there. `node_syncing` and
+        // `not_supported` are returned before the node reads the transaction.
+        V2SendError::Answer(iceroot_sdk::api::v2::Error::Node(node))
+            if node.status >= 500
+                && !matches!(
+                    node.code,
+                    iceroot_sdk::api::v2::ErrorCode::NodeSyncing
+                        | iceroot_sdk::api::v2::ErrorCode::NotSupported
+                ) =>
+        {
+            let bound = BindingError::from(iceroot_sdk::api::v2::Error::Node(node));
+            BindingError::with_details(
+                "NodeUnavailable",
+                "the relay did not finish: it may have received the transaction; send the same \
+                 signed transaction again, it cannot be applied twice",
+                with_maybe_sent(bound.details()),
+            )
+            .into()
+        }
+        V2SendError::Answer(error @ iceroot_sdk::api::v2::Error::BadResponse { .. }) => {
+            let bound = BindingError::from(error);
+            BindingError::with_details(
+                "BadResponse",
+                "the relay's answer could not be read: it may have received the transaction; send \
+                 the same signed transaction again, it cannot be applied twice",
+                with_maybe_sent(bound.details()),
+            )
+            .into()
+        }
         other => answer(other),
     }
 }
@@ -357,9 +398,16 @@ impl Link {
         Ok(())
     }
 
-    /// Sends one signed transaction to the relay. `Ok` means the node admitted it to its pool;
-    /// the second member says whether it was passed on to peers. Any other outcome is an error
-    /// and the transaction counts as not sent.
+    /// Sends one signed transaction to the relay. `Ok` means the node admitted it to its pool or
+    /// already has it (waiting in its pool or confirmed, named by this transaction's id); the
+    /// second member says whether this call passed it on to peers (`false` when the node already
+    /// had it). Any outcome where the relay may have received the transaction carries
+    /// `maybeSent: true` (`Timeout` or `NodeUnavailable` for transport failures and node errors
+    /// with HTTP 500 or above other than `node_syncing` or `not_supported`; `BadResponse` for an
+    /// unreadable answer or one that does not name what became of this transaction, including
+    /// `already_in_pool` or `already_confirmed` without its id). Any other refusal is `NotSent`
+    /// unless an earlier send of the same signed transaction had no verdict (handled by
+    /// [`Iceroot::settle_send`]).
     pub(crate) async fn submit(&self, bytes: &[u8], id: &str) -> Result<bool> {
         let submission = Submission::signed(bytes).map_err(BindingError::from)?;
         let call = self
@@ -393,10 +441,31 @@ impl Link {
             let invalid = answer.invalid.iter().find(|entry| {
                 entry.index == 0 && entry.transaction_identifier.as_ref().is_none_or(&theirs)
             });
-            if excess.is_none() && invalid.is_none() {
-                return Err(BindingError::new(
+            // A transaction the relay already has (waiting in its pool or confirmed in the chain)
+            // is never "not sent": if the refusal names this very transaction it counts as sent
+            // (not broadcast by this call); if it omits the id, the outcome stays unknown.
+            if excess.is_none()
+                && let Some(entry) = invalid
+                && matches!(
+                    entry.refusal(),
+                    Refusal::AlreadyInPool | Refusal::AlreadyConfirmed
+                )
+            {
+                if entry.transaction_identifier.as_ref().is_some_and(&theirs) {
+                    return Ok(false);
+                }
+                return Err(BindingError::with_details(
                     "BadResponse",
                     "the relay's answer did not say what became of the transaction: it may have been received, so look at the activity before sending again",
+                    json!({ "maybeSent": true }),
+                )
+                .into());
+            }
+            if excess.is_none() && invalid.is_none() {
+                return Err(BindingError::with_details(
+                    "BadResponse",
+                    "the relay's answer did not say what became of the transaction: it may have been received, so look at the activity before sending again",
+                    json!({ "maybeSent": true }),
                 )
                 .into());
             }

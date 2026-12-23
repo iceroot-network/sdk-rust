@@ -13,9 +13,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use iceroot_sdk_api::v2::{
-    AmountValue, Api, AuthState, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Error,
-    ErrorCode, FeeQuery, Hash32, MempoolPage, OperationType, Options, Paging,
-    PartialBlockIdentifier, Status, TransactionMetadata, Unchecked, network_list,
+    AmountValue, Api, AuthState, BlockIdentifier, ChainMismatch, ChainPin, Configuration, Currency,
+    CurrencyMetadata, Error, ErrorCode, FeeQuery, Hash32, MempoolPage, OperationType, Options,
+    Paging, PartialBlockIdentifier, Status, SyncStage, TransactionMetadata, Unchecked,
+    network_list,
 };
 use iceroot_sdk_api::{Method, Response};
 use serde::Serialize;
@@ -211,7 +212,7 @@ fn blocks_are_read_by_height_hash_or_tip() {
     };
     assert_eq!(
         (details.type_name.as_str(), details.size),
-        ("GENESIS_ISSUE", 197)
+        ("GENESIS_ISSUE", Some(197))
     );
     // A block that is not the one asked for is not believed.
     let both = PartialBlockIdentifier {
@@ -284,7 +285,7 @@ fn transactions_of_a_block_and_of_the_pool() {
         (details.nonce, details.fee, details.position),
         (1, 40_562_500_000_000_000, None)
     );
-    assert_eq!(details.witness[0].signature_length, 3309);
+    assert_eq!(details.witness.unwrap()[0].signature_length, 3309);
     assert_eq!(details.memo, "invoice 1042");
 }
 
@@ -715,10 +716,91 @@ fn the_error_table_decides_whether_to_try_again() {
     let body = json!({ "code": 1000, "message": "invalid_request", "retriable": true });
     let err = api
         .status()
-        .decode(&Response::new(500, body.to_string()))
+        .decode(&Response::new(400, body.to_string()))
         .unwrap_err();
-    assert!(matches!(&err, Error::Node(e) if !e.retriable && e.status == 500));
+    assert!(matches!(&err, Error::Node(e) if !e.retriable && e.status == 400));
     assert!(!err.is_retryable());
+}
+
+#[test]
+fn an_error_code_must_belong_to_its_http_status() {
+    let api = api();
+    let decode = |status: u16, body: Value| {
+        api.status()
+            .decode(&Response::new(status, body.to_string()))
+            .unwrap_err()
+    };
+    let unavailable = json!({ "code": 6001, "message": "unavailable", "retriable": true });
+    let rate_limited = json!({ "code": 5000, "message": "rate_limited", "retriable": true });
+    let invalid = json!({ "code": 1000, "message": "invalid_request", "retriable": false });
+    let missing_block = json!({ "code": 2000, "message": "block_not_found", "retriable": true });
+
+    for (status, body) in [
+        (403, unavailable.clone()),
+        (405, unavailable.clone()),
+        (422, unavailable.clone()),
+        (500, unavailable.clone()),
+        (403, rate_limited.clone()),
+        (500, rate_limited),
+        (503, invalid),
+        (400, missing_block),
+    ] {
+        let err = decode(status, body);
+        assert!(
+            matches!(err, Error::BadResponse { status: got, .. } if got == status),
+            "HTTP {status}: {err:?}"
+        );
+        assert!(!err.is_retryable(), "HTTP {status}");
+    }
+
+    // Matching status for a listed retriable code remains retriable `Error::Node`.
+    let err = decode(503, unavailable);
+    assert!(matches!(
+        err,
+        Error::Node(ref node) if node.code == ErrorCode::Unavailable && node.retriable
+    ));
+    assert!(err.is_retryable());
+
+    // HTTP 429 remains `RateLimited`, even with a non-JSON body.
+    let plain_429 =
+        Response::new(429, b"too many requests".to_vec()).with_header("Retry-After", "5");
+    assert_eq!(
+        api.status().decode(&plain_429).unwrap_err(),
+        Error::RateLimited {
+            retry_after: Some(Duration::from_secs(5))
+        }
+    );
+
+    // Unlisted codes only keep `retriable: true` on 502, 503 and 504.
+    let unlisted = json!({ "code": 7777, "message": "something_new", "retriable": true });
+    for status in [400, 403, 405, 422, 500, 501] {
+        let err = decode(status, unlisted.clone());
+        assert!(
+            matches!(
+                err,
+                Error::Node(ref node)
+                    if node.code == ErrorCode::Unlisted(7777)
+                        && node.status == status
+                        && !node.retriable
+            ),
+            "HTTP {status}: {err:?}"
+        );
+        assert!(!err.is_retryable(), "HTTP {status}");
+    }
+    for status in [502, 503, 504] {
+        let err = decode(status, unlisted.clone());
+        assert!(
+            matches!(
+                err,
+                Error::Node(ref node)
+                    if node.code == ErrorCode::Unlisted(7777)
+                        && node.status == status
+                        && node.retriable
+            ),
+            "HTTP {status}: {err:?}"
+        );
+        assert!(err.is_retryable(), "HTTP {status}");
+    }
 }
 
 #[test]
@@ -819,4 +901,498 @@ fn hand_written_from_the_spec_answers_are_read_without_loss() {
         full.milestone["dynamicFees.witnessAllowance"],
         json!({ "ml-dsa-65": 3000 })
     );
+}
+
+#[test]
+fn sealed_history_keeps_the_account_view_and_the_block_credit() {
+    let api = api();
+    for name in [
+        "sealed-v1/options.unconfigured.relay.json",
+        "sealed-v1/options.history.relay.json",
+    ] {
+        loses_nothing(name, &api.options().decode(&answer(name)).unwrap());
+    }
+    let at = PartialBlockIdentifier {
+        index: Some(2),
+        hash: None,
+    };
+    let read = |file| {
+        let result = api.block(at, true).decode(&answer(file)).unwrap();
+        loses_nothing(file, &result);
+        result.block
+    };
+    let sealed = read("sealed-v1/block.sealed.json");
+    let full = read("sealed-v1/block.full-negotiated.json");
+    assert_eq!(sealed.transactions[1..], full.transactions[1..]);
+    let transaction = sealed.transactions[0].transaction_identifier.hash;
+    let call = api.block_transaction(sealed.block_identifier, transaction, true);
+    for (name, block) in [
+        ("sealed-v1/block-transaction.sealed.json", &sealed),
+        ("sealed-v1/block-transaction.full-negotiated.json", &full),
+    ] {
+        let result = call.decode(&answer(name)).unwrap();
+        loses_nothing(name, &result);
+        assert_eq!(result.transaction, block.transactions[0]);
+    }
+    let mut expected = full.transactions[0].clone();
+    let TransactionMetadata::Transaction(details) = &mut expected.metadata else {
+        panic!()
+    };
+    assert!(details.witness.take().is_some() && details.raw.take().is_some());
+    assert!(details.carried_key.is_some() && details.size.is_some());
+    details.witness_status = Some(iceroot_sdk_api::v2::WitnessStatus::Sealed);
+    assert_eq!(expected, sealed.transactions[0]);
+}
+
+#[test]
+fn every_original_unconfigured_capture_still_decodes() {
+    fn capture(n: usize) -> Response {
+        let raw = bytes(&format!("sealed-v1/unchanged-off/api-{n}"));
+        let (head, body) = raw.split_at(raw.iter().position(|&b| b == b'\n').unwrap() + 1);
+        let status = std::str::from_utf8(head)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        Response::new(status.parse().unwrap(), body)
+    }
+    fn check<T: DeserializeOwned + Serialize>(call: iceroot_sdk_api::v2::Call<T>, n: usize) -> T {
+        assert!(!call.request().body().unwrap().contains("history_version"));
+        let response = capture(n);
+        let read = call.decode(&response).unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::from_slice::<Value>(response.body()).unwrap(),
+            "capture {n}"
+        );
+        read
+    }
+    let list = check(network_list(), 0);
+    let relay = Unchecked::new(ChainPin::unpinned(), &list.network_identifiers[0].network).unwrap();
+    // This recording has its own genesis. Use the identity in its status for the checked client.
+    let status: Status = serde_json::from_slice(capture(2).body()).unwrap();
+    let mut configuration: Configuration =
+        serde_json::from_slice(&bytes("network-configuration.answer.json")).unwrap();
+    configuration.genesis_hash = status.genesis_block_identifier.hash;
+    let api = relay.accept(&configuration).unwrap();
+    assert_eq!(check(api.options(), 1).history_version(), None);
+    check(api.status(), 2);
+    check(api.mempool(Paging::first()), 3);
+    for height in 1..=4 {
+        let n = 1 + height * 3;
+        let at = PartialBlockIdentifier {
+            index: Some(height as u64),
+            hash: None,
+        };
+        let block = check(api.block(at, true), n).block;
+        assert_eq!(block.transactions.len(), 2);
+        for (i, row) in block.transactions.iter().enumerate() {
+            let call = api.block_transaction(
+                block.block_identifier,
+                row.transaction_identifier.hash,
+                true,
+            );
+            assert_eq!(check(call, n + i + 1).transaction, *row);
+        }
+    }
+    let err = api
+        .block(Default::default(), false)
+        .decode(&capture(16))
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Node(node) if node.is_unknown_field() && node.field.as_deref() == Some("history_version"))
+    );
+}
+
+#[test]
+fn only_an_advertised_version_enables_history_and_only_its_own_refusal_clears_it() {
+    let api = api();
+    let other = self::api();
+    let mut options = value("sealed-v1/options.history.relay.json");
+    for (versions, expected) in [
+        (json!([2]), None),
+        (json!([]), None),
+        (json!([1, 2]), Some(1)),
+    ] {
+        options["history_versions"] = versions;
+        api.options()
+            .decode(&Response::new(200, options.to_string()))
+            .unwrap();
+        assert_eq!(api.history_version(), expected);
+    }
+    let call = api.clone().block(Default::default(), false);
+    assert_eq!(other.history_version(), None);
+    let err = call
+        .decode(&Response::new(
+            400,
+            bytes("error-invalid-request.answer.json"),
+        ))
+        .unwrap_err();
+    assert!(call.history_retry(&err).is_none());
+    assert_eq!(api.history_version(), Some(1));
+    let mut refusal = value("sealed-v1/error-history-version-required.json");
+    refusal["details"]["field"] = json!("height");
+    let err = call
+        .decode(&Response::new(400, refusal.to_string()))
+        .unwrap_err();
+    assert!(call.history_retry(&err).is_none());
+    assert_eq!(api.history_version(), Some(1));
+    api.options()
+        .decode(&answer("sealed-v1/options.unconfigured.relay.json"))
+        .unwrap();
+    assert_eq!(api.history_version(), None);
+}
+
+#[test]
+fn history_does_not_relax_witness_requirements_or_allow_sealed_signed_bytes() {
+    let api = api();
+    let call = api.block(Default::default(), true);
+    let full = value("sealed-v1/block.full-negotiated.json");
+    for field in ["raw", "witness"] {
+        let mut sealed = value("sealed-v1/block.sealed.json");
+        sealed["block"]["transactions"][0]["metadata"][field] =
+            full["block"]["transactions"][0]["metadata"][field].clone();
+        assert!(matches!(
+            call.decode(&Response::new(200, sealed.to_string())),
+            Err(Error::BadResponse { .. })
+        ));
+    }
+    for field in ["witness", "size"] {
+        let mut incomplete = full.clone();
+        incomplete["block"]["transactions"][0]["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(matches!(
+            call.decode(&Response::new(200, incomplete.to_string())),
+            Err(Error::BadResponse { .. })
+        ));
+    }
+}
+
+#[test]
+fn status_accepts_upgrade_required_and_future_sync_stages() {
+    let api = api();
+    let held_doc = {
+        let mut doc = value("network-status.answer.json");
+        doc["sync_status"]["stage"] = json!("upgrade_required");
+        doc["sync_status"]["synced"] = json!(false);
+        doc["metadata"]["unknown_activation"] = json!({
+            "height": 3,
+            "protocol_version": 2,
+            "seats": 3,
+            "of": 4,
+            "quorum": 3,
+            "upgrade_required": true
+        });
+        doc
+    };
+    let held = api
+        .status()
+        .decode(&Response::new(200, held_doc.to_string()))
+        .unwrap();
+    assert_eq!(held.sync_status.stage, SyncStage::UpgradeRequired);
+    assert!(!held.sync_status.synced);
+    assert_eq!(serde_json::to_value(&held).unwrap(), held_doc);
+
+    let future_doc = {
+        let mut doc = value("network-status.answer.json");
+        doc["sync_status"]["stage"] = json!("catching_up_headers");
+        doc["sync_status"]["synced"] = json!(false);
+        doc
+    };
+    let future = api
+        .status()
+        .decode(&Response::new(200, future_doc.to_string()))
+        .unwrap();
+    assert_eq!(
+        future.sync_status.stage,
+        SyncStage::Other("catching_up_headers".to_owned())
+    );
+    assert_eq!(serde_json::to_value(&future).unwrap(), future_doc);
+}
+
+#[test]
+fn transaction_details_keep_asset_totals() {
+    let api = api();
+    let genesis = BlockIdentifier {
+        index: 1,
+        hash: hash(GENESIS),
+    };
+    let tx_id = hash("11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c");
+    let call = api.block_transaction(genesis, tx_id, false);
+
+    // Non-empty `asset_totals` ordered by ascending asset id (`packages/api/src/facts.rs`).
+    let root_total = json!({
+        "currency": {
+            "symbol": "ROOT",
+            "decimals": 18,
+            "metadata": { "asset_id": "00".repeat(32) }
+        },
+        "issued": "0",
+        "burned": "0",
+        "exited": "0",
+        "outflow": "25",
+        "inflow": "25"
+    });
+    let gold_total = json!({
+        "currency": {
+            "symbol": "GLD",
+            "decimals": 6,
+            "metadata": { "asset_id": "22".repeat(32) }
+        },
+        "issued": "1000",
+        "burned": "0",
+        "exited": "0",
+        "outflow": "100",
+        "inflow": "1000"
+    });
+    let mut with_totals = value("block-transaction.answer.json");
+    with_totals["transaction"]["metadata"]["asset_totals"] = json!([root_total, gold_total]);
+    let decoded = call
+        .decode(&Response::new(200, with_totals.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), with_totals);
+    let TransactionMetadata::Transaction(details) = &decoded.transaction.metadata else {
+        panic!("not a transaction");
+    };
+    let totals = details.asset_totals.as_ref().unwrap();
+    assert_eq!(totals.len(), 2);
+    assert_eq!((totals[0].outflow, totals[0].inflow), (25, 25));
+    assert_eq!((totals[1].issued, totals[1].inflow), (1000, 1000));
+
+    // Empty `asset_totals: []` (emitted on post-activation transfers) is distinct from absent.
+    let mut empty_totals = value("block-transaction.answer.json");
+    empty_totals["transaction"]["metadata"]["asset_totals"] = json!([]);
+    let decoded_empty = call
+        .decode(&Response::new(200, empty_totals.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded_empty).unwrap(), empty_totals);
+
+    // Out-of-order `asset_totals` (higher asset id first) is refused.
+    let mut reversed = value("block-transaction.answer.json");
+    reversed["transaction"]["metadata"]["asset_totals"] = json!([gold_total, root_total]);
+    assert!(matches!(
+        call.decode(&Response::new(200, reversed.to_string())),
+        Err(Error::BadResponse { .. })
+    ));
+}
+
+#[test]
+fn a_non_empty_page_cannot_run_past_the_total() {
+    let api = api();
+    let entries = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({ "hash": format!("{n:064x}") }))
+            .collect()
+    };
+    // Offset 90 with 20 entries runs past total 100 even when next_offset is absent.
+    let overflow = json!({
+        "transaction_identifiers": entries(20),
+        "total_count": 100
+    });
+    let page = api
+        .mempool(Paging::new(90, 20).unwrap())
+        .decode(&Response::new(200, overflow.to_string()));
+    assert!(
+        matches!(page, Err(Error::BadResponse { .. })),
+        "expected BadResponse for offset 90 + 20 > total 100, got {page:?}"
+    );
+    // Offset past the end with entries contradicts the total.
+    let past_end = json!({
+        "transaction_identifiers": entries(5),
+        "total_count": 50
+    });
+    let page = api
+        .mempool(Paging::new(100, 10).unwrap())
+        .decode(&Response::new(200, past_end.to_string()));
+    assert!(
+        matches!(page, Err(Error::BadResponse { .. })),
+        "expected BadResponse for offset 100 + 5 > total 50, got {page:?}"
+    );
+    // Non-empty page against total 0 is refused.
+    let zero_total = json!({
+        "transaction_identifiers": entries(1),
+        "total_count": 0
+    });
+    assert!(matches!(
+        api.mempool(Paging::new(0, 10).unwrap())
+            .decode(&Response::new(200, zero_total.to_string())),
+        Err(Error::BadResponse { .. })
+    ));
+    // An offset past the end with an empty page is valid, as is an exact boundary page.
+    let empty_past_end = json!({
+        "transaction_identifiers": [],
+        "total_count": 50
+    });
+    assert!(
+        api.mempool(Paging::new(100, 10).unwrap())
+            .decode(&Response::new(200, empty_past_end.to_string()))
+            .unwrap()
+            .transaction_identifiers
+            .is_empty()
+    );
+    let exact_end = json!({
+        "transaction_identifiers": entries(10),
+        "total_count": 100
+    });
+    assert_eq!(
+        api.mempool(Paging::new(90, 20).unwrap())
+            .decode(&Response::new(200, exact_end.to_string()))
+            .unwrap()
+            .transaction_identifiers
+            .len(),
+        10
+    );
+}
+
+#[test]
+fn all_balances_must_hold_the_asked_currencies_each_once() {
+    let api = api();
+    let root_id = "00".repeat(32);
+    let gold_id = "11".repeat(32);
+    let silver_id = "22".repeat(32);
+    let currency = |symbol: &str, decimals: u32, id: &str| Currency {
+        symbol: symbol.to_owned(),
+        decimals,
+        metadata: CurrencyMetadata { asset_id: hash(id) },
+    };
+    let root = currency("ROOT", 18, &root_id);
+    let gold = currency("GOLD", 6, &gold_id);
+    let amount = |value: &str, symbol: &str, decimals: u32, id: &str| {
+        json!({
+            "value": value,
+            "currency": {
+                "symbol": symbol,
+                "decimals": decimals,
+                "metadata": { "asset_id": id }
+            }
+        })
+    };
+    let root_amt = amount("40000000000000000000000000", "ROOT", 18, &root_id);
+    let gold_amt = amount("1000", "GOLD", 6, &gold_id);
+    let silver_amt = amount("500", "SLV", 6, &silver_id);
+    let with_groups = |groups: Value| {
+        let mut doc = value("account-all-balances.answer.json");
+        doc["account_balances"] = groups;
+        Response::new(200, doc.to_string())
+    };
+
+    // Valid fixture answers: unfiltered and matching [ROOT].
+    assert!(
+        api.account_all_balances(BOB, None, &[])
+            .unwrap()
+            .decode(&answer("account-all-balances.answer.json"))
+            .is_ok()
+    );
+    assert!(
+        api.account_all_balances(BOB, None, std::slice::from_ref(&root))
+            .unwrap()
+            .decode(&answer("account-all-balances.answer.json"))
+            .is_ok()
+    );
+    // Valid multi-asset filtered answer.
+    let two_asked = api
+        .account_all_balances(BOB, None, &[root.clone(), gold.clone()])
+        .unwrap();
+    assert!(
+        two_asked
+            .decode(&with_groups(json!([
+                { "balance_type": "spendable", "balances": [root_amt, gold_amt] }
+            ])))
+            .is_ok()
+    );
+    // Valid real-node answer when locks are in force: lock groups are unfiltered by currencies.
+    assert!(
+        api.account_all_balances(BOB, None, std::slice::from_ref(&root))
+            .unwrap()
+            .decode(&with_groups(json!([
+                { "balance_type": "spendable", "balances": [root_amt], "metadata": {} },
+                { "balance_type": "locked_as_sender", "balances": [gold_amt], "metadata": {} },
+                {
+                    "balance_type": "locked_as_recipient",
+                    "balances": [silver_amt],
+                    "metadata": { "claimable_now": [] }
+                }
+            ])))
+            .is_ok()
+    );
+
+    // Wrong currency: asked for GOLD, relay answered ROOT.
+    let wrong = api
+        .account_all_balances(BOB, None, std::slice::from_ref(&gold))
+        .unwrap()
+        .decode(&answer("account-all-balances.answer.json"));
+    assert!(
+        matches!(wrong, Err(Error::BadResponse { .. })),
+        "expected BadResponse for wrong currency, got {wrong:?}"
+    );
+    // Dropped currency: asked for [ROOT, GOLD], relay answered [ROOT].
+    assert!(matches!(
+        two_asked.decode(&answer("account-all-balances.answer.json")),
+        Err(Error::BadResponse { .. })
+    ));
+    // Substituted currency: asked for [ROOT, GOLD], relay answered [ROOT, SLV].
+    assert!(matches!(
+        two_asked.decode(&with_groups(json!([
+            { "balance_type": "spendable", "balances": [root_amt, silver_amt] }
+        ]))),
+        Err(Error::BadResponse { .. })
+    ));
+    // Reordered currencies: asked for [ROOT, GOLD], relay answered [GOLD, ROOT].
+    assert!(matches!(
+        two_asked.decode(&with_groups(json!([
+            { "balance_type": "spendable", "balances": [gold_amt, root_amt] }
+        ]))),
+        Err(Error::BadResponse { .. })
+    ));
+    // Duplicate currency when filtered.
+    assert!(matches!(
+        two_asked.decode(&with_groups(json!([
+            { "balance_type": "spendable", "balances": [root_amt, root_amt] }
+        ]))),
+        Err(Error::BadResponse { .. })
+    ));
+    assert!(matches!(
+        api.account_all_balances(BOB, None, std::slice::from_ref(&root))
+            .unwrap()
+            .decode(&with_groups(json!([
+                { "balance_type": "spendable", "balances": [root_amt, root_amt] }
+            ]))),
+        Err(Error::BadResponse { .. })
+    ));
+    // Duplicate currency or missing ROOT when unfiltered.
+    let unfiltered = api.account_all_balances(BOB, None, &[]).unwrap();
+    for bad in [
+        json!([{ "balance_type": "spendable", "balances": [root_amt, root_amt] }]),
+        json!([{ "balance_type": "spendable", "balances": [root_amt, gold_amt, gold_amt] }]),
+        json!([{ "balance_type": "spendable", "balances": [gold_amt] }]),
+        json!([{ "balance_type": "spendable", "balances": [] }]),
+        // Empty account_balances list or missing spendable group.
+        json!([]),
+        json!([{ "balance_type": "locked_as_sender", "balances": [gold_amt] }]),
+        // Duplicate balance_type groups.
+        json!([
+            { "balance_type": "spendable", "balances": [root_amt] },
+            { "balance_type": "spendable", "balances": [root_amt] }
+        ]),
+        json!([
+            { "balance_type": "spendable", "balances": [root_amt] },
+            { "balance_type": "locked_as_sender", "balances": [gold_amt] },
+            { "balance_type": "locked_as_sender", "balances": [silver_amt] }
+        ]),
+        // Duplicate asset inside a locked group.
+        json!([
+            { "balance_type": "spendable", "balances": [root_amt] },
+            { "balance_type": "locked_as_sender", "balances": [gold_amt, gold_amt] }
+        ]),
+    ] {
+        assert!(
+            matches!(
+                unfiltered.decode(&with_groups(bad.clone())),
+                Err(Error::BadResponse { .. })
+            ),
+            "expected BadResponse for {bad}"
+        );
+    }
 }

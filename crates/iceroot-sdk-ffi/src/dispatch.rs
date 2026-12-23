@@ -188,14 +188,18 @@ impl Session {
                 v, "text"
             )?)?))),
             "vote" => {
+                let operation = text(v, "operation")?;
                 let result = b::vote::vote_call(
-                    text(v, "operation")?,
+                    operation,
                     text(v, "first")?,
                     text(v, "second")?,
                     text(v, "third")?,
                 )?;
                 if result.is_empty() {
                     Ok(Value::Null)
+                } else if operation == "voter" {
+                    // One word (`validator` or `ordinary`), not JSON.
+                    Ok(json!(result))
                 } else {
                     parsed(result)
                 }

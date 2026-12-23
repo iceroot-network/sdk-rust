@@ -508,3 +508,319 @@ fn the_handle_refuses_what_it_was_not_asked_for() {
     let mut wait = FinalityWait::new(TX).unwrap();
     assert_eq!(fails(wait.request(&unchecked)).code(), "RelayNotChecked");
 }
+
+#[test]
+fn a_wait_negotiates_the_indexer_and_relay_separately() {
+    let relay = session();
+    let index = indexer();
+    let search = value("sealed-v1/search.sealed.json");
+    let tx = search["transactions"][0]["transaction"]["transaction_identifier"]["hash"]
+        .as_str()
+        .unwrap();
+    let mut wait = FinalityWait::new(tx).unwrap();
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            404,
+            "error-transaction-not-found.answer.json"
+        ),
+        ask("locate")
+    );
+    let request = json_of(&wait.request_locate(&index).unwrap());
+    assert!(
+        json_of(request["body"].as_str().unwrap())
+            .get("history_version")
+            .is_none()
+    );
+    let feed = |wait: &mut FinalityWait, status, name| {
+        json_of(&wait.feed(status, "", fixture(name).as_bytes()).unwrap())
+    };
+    assert_eq!(
+        feed(
+            &mut wait,
+            400,
+            "sealed-v1/error-search-history-version-required.json"
+        ),
+        ask("locate")
+    );
+    assert_eq!(
+        json_of(&wait.request_locate(&index).unwrap())["target"],
+        "/network/options"
+    );
+    assert_eq!(
+        feed(&mut wait, 200, "sealed-v1/options.history.indexer.json"),
+        ask("locate")
+    );
+    let request = json_of(&wait.request_locate(&index).unwrap());
+    assert_eq!(
+        json_of(request["body"].as_str().unwrap())["history_version"],
+        1
+    );
+    let block = search["block_identifier"].clone();
+    let ask_block = in_block(block.clone());
+    assert_eq!(
+        feed(&mut wait, 200, "sealed-v1/search.sealed.json"),
+        ask_block
+    );
+    assert!(
+        body_of(&mut wait, &relay)
+            .1
+            .get("history_version")
+            .is_none()
+    );
+
+    // The individual block read in the same index snapshot covers a different transaction.
+    let row = value("sealed-v1/block-transaction.sealed-unknown-size.json");
+    let tx = row["transaction"]["transaction_identifier"]["hash"]
+        .as_str()
+        .unwrap();
+    let mut wait = FinalityWait::in_block_of(tx, &block.to_string()).unwrap();
+    assert!(
+        body_of(&mut wait, &relay)
+            .1
+            .get("history_version")
+            .is_none()
+    );
+    assert_eq!(
+        feed(
+            &mut wait,
+            400,
+            "sealed-v1/error-history-version-required.json"
+        ),
+        ask_block
+    );
+    assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+    assert_eq!(
+        feed(&mut wait, 200, "sealed-v1/options.history.relay.json"),
+        ask_block
+    );
+    let (path, body) = body_of(&mut wait, &relay);
+    assert_eq!(path, "/block/transaction");
+    assert_eq!(body["history_version"], 1);
+    assert_eq!(
+        feed(
+            &mut wait,
+            200,
+            "sealed-v1/block-transaction.sealed-unknown-size.json"
+        ),
+        json!({"next":"final", "block":block})
+    );
+}
+
+#[test]
+fn a_wait_stops_on_unsupported_options_bad_answers_or_a_second_refusal() {
+    for (options, last) in [
+        ("sealed-v1/options.unconfigured.relay.json", None),
+        ("sealed-v1/block.sealed.json", None),
+        (
+            "sealed-v1/options.history.relay.json",
+            Some("sealed-v1/error-history-version-required.json"),
+        ),
+        (
+            "sealed-v1/options.history.relay.json",
+            Some("sealed-v1/error-unknown-field.json"),
+        ),
+    ] {
+        let relay = session();
+        let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+        answer(
+            &mut wait,
+            &relay,
+            400,
+            "sealed-v1/error-history-version-required.json",
+        );
+        assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+        let mut result = answer(&mut wait, &relay, 200, options);
+        if let Some(file) = last {
+            assert_eq!(body_of(&mut wait, &relay).1["history_version"], 1);
+            result = answer(&mut wait, &relay, 400, file);
+        }
+        assert_eq!(result["reason"], "failed");
+        if result["error"]["code"] == "Node" {
+            assert_eq!(result["error"]["details"]["field"], "history_version");
+        } else {
+            assert_eq!(result["error"]["code"], "BadResponse");
+        }
+        assert!(wait.request(&relay).is_err());
+    }
+}
+
+#[test]
+fn a_rate_limit_during_options_refresh_keeps_retry_after_seconds() {
+    let relay = session();
+    let index = indexer();
+
+    // Relay path (`InBlock` -> options refresh -> 429 with body wait).
+    let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            400,
+            "sealed-v1/error-history-version-required.json"
+        ),
+        in_block(tip())
+    );
+    assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+    let limited = json_of(
+        &wait
+            .feed(429, "", fixture("rate-limited.answer.json").as_bytes())
+            .unwrap(),
+    );
+    assert_eq!(limited["next"], "ask");
+    assert_eq!(limited["want"], "inBlock");
+    assert_eq!(limited["retryAfterSeconds"], 60);
+
+    // Relay path again, with Retry-After header when the body names no wait.
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            400,
+            "sealed-v1/error-history-version-required.json"
+        ),
+        in_block(tip())
+    );
+    assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+    let by_header = json_of(
+        &wait
+            .feed(
+                429,
+                r#"[["Retry-After","7"]]"#,
+                fixture("error-rate-limited-no-wait.answer.json").as_bytes(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(by_header["next"], "ask");
+    assert_eq!(by_header["want"], "inBlock");
+    assert_eq!(by_header["retryAfterSeconds"], 7);
+
+    // Indexer path (`Locate` -> options refresh -> 429 with body wait).
+    let mut wait = FinalityWait::new(TX).unwrap();
+    assert_eq!(
+        answer(
+            &mut wait,
+            &relay,
+            404,
+            "error-transaction-not-found.answer.json"
+        ),
+        ask("locate")
+    );
+    let _ = wait.request_locate(&index).unwrap();
+    assert_eq!(
+        json_of(
+            &wait
+                .feed(
+                    400,
+                    "",
+                    fixture("sealed-v1/error-search-history-version-required.json").as_bytes(),
+                )
+                .unwrap()
+        ),
+        ask("locate")
+    );
+    assert_eq!(
+        json_of(&wait.request_locate(&index).unwrap())["target"],
+        "/network/options"
+    );
+    let locate_limited = json_of(
+        &wait
+            .feed(429, "", fixture("rate-limited.answer.json").as_bytes())
+            .unwrap(),
+    );
+    assert_eq!(locate_limited["next"], "ask");
+    assert_eq!(locate_limited["want"], "locate");
+    assert_eq!(locate_limited["retryAfterSeconds"], 60);
+}
+
+#[test]
+fn proxy_502_to_504_pages_keep_the_wait_asking_and_other_bad_answers_stop_it() {
+    let relay = session();
+    let index = indexer();
+    let html = b"<html><body>502 Bad Gateway</body></html>";
+
+    for status in [502, 503, 504] {
+        // Pool -> Locate -> InBlock -> Status -> Options refresh all ask again on proxy 502..=504.
+        let mut wait = FinalityWait::new(TX).unwrap();
+        let _ = wait.request(&relay).unwrap();
+        assert_eq!(json_of(&wait.feed(status, "", html).unwrap()), ask("pool"));
+
+        assert_eq!(
+            answer(
+                &mut wait,
+                &relay,
+                404,
+                "error-transaction-not-found.answer.json"
+            ),
+            ask("locate")
+        );
+        let _ = wait.request_locate(&index).unwrap();
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            ask("locate")
+        );
+
+        let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+        let _ = wait.request(&relay).unwrap();
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            in_block(tip())
+        );
+
+        // Pending::Options refresh meeting a proxy 502..=504 also asks again.
+        assert_eq!(
+            answer(
+                &mut wait,
+                &relay,
+                400,
+                "sealed-v1/error-history-version-required.json"
+            ),
+            in_block(tip())
+        );
+        assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            in_block(tip())
+        );
+
+        // Status phase asks again on proxy 502..=504.
+        assert_eq!(
+            answer(
+                &mut wait,
+                &relay,
+                200,
+                "block-transaction.pending.answer.json"
+            ),
+            ask("status")
+        );
+        let _ = wait.request(&relay).unwrap();
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            ask("status")
+        );
+    }
+
+    // A 500 proxy page or a contradictory node error on 503 still stops the wait.
+    let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+    let _ = wait.request(&relay).unwrap();
+    let stopped = json_of(&wait.feed(500, "", html).unwrap());
+    assert_eq!(stopped["next"], "stop");
+    assert_eq!(stopped["reason"], "failed");
+    assert_eq!(stopped["error"]["code"], "BadResponse");
+
+    let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+    let _ = wait.request(&relay).unwrap();
+    let mismatch = json_of(
+        &wait
+            .feed(
+                503,
+                "",
+                fixture("error-invalid-request.answer.json").as_bytes(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(mismatch["next"], "stop");
+    assert_eq!(mismatch["reason"], "failed");
+    assert_eq!(mismatch["error"]["code"], "BadResponse");
+}

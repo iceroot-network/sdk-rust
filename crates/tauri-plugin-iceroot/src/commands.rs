@@ -31,16 +31,20 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|error| Error::argument(format!("the call did not complete: {error}")))?
 }
 
-fn profile(json: &str) -> Result<Profile> {
-    Ok(profiles::from_json(json)?)
-}
-
 /// The profile `named` stands for: its JSON, or (with a [`crate::ProfileSource`]) the id of a
 /// profile the application saved.
 fn resolve<R: Runtime>(state: &Iceroot, webview: &Webview<R>, named: &str) -> Result<Profile> {
     use tauri::Manager;
     let dir = webview.path().app_data_dir().ok();
     state.resolve(dir.as_deref(), named)
+}
+
+/// The profile `named` describes, for a command that only inspects it: a saved profile id when a
+/// [`crate::ProfileSource`] knows it, or the profile's JSON otherwise.
+fn described<R: Runtime>(state: &Iceroot, webview: &Webview<R>, named: &str) -> Result<Profile> {
+    use tauri::Manager;
+    let dir = webview.path().app_data_dir().ok();
+    state.described(dir.as_deref(), named)
 }
 
 /// The page `webview` shows now, recorded with the window it is in.
@@ -87,13 +91,19 @@ pub(crate) fn platform_capabilities(mut names: Vec<String>, desktop: bool) -> Ve
     names
 }
 
-/// The capabilities of a profile (JSON), by name, as this build can use them: the validator's own
-/// functions (`validator-registration`, `validator-resignation`, `share-declare`) are listed on the
-/// desktop only. The voting capability is on every platform.
+/// The capabilities of a profile (JSON, or the id of a saved profile when a
+/// [`crate::ProfileSource`] is registered), by name, as this build can use them: the validator's
+/// own functions (`validator-registration`, `validator-resignation`, `share-declare`) are listed
+/// on the desktop only. The voting capability is on every platform.
 #[command]
-pub(crate) async fn profile_capabilities(profile: String) -> Result<Vec<String>> {
+pub(crate) async fn profile_capabilities<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+) -> Result<Vec<String>> {
+    let profile = described(&state, &webview, &profile)?;
     Ok(platform_capabilities(
-        profiles::capabilities(&self::profile(&profile)?),
+        profiles::capabilities(&profile),
         cfg!(desktop),
     ))
 }
@@ -926,7 +936,8 @@ pub(crate) async fn id_name_authorization_sign<R: Runtime>(
     id::sign_name_authorization(&state, &page, draft)
 }
 
-/// Signs a draft after its preview was confirmed. The signature stays in the plugin.
+/// Signs a draft after its preview was confirmed. The signature stays in the plugin. When the
+/// table of signed transactions is full, nothing is signed and the draft stays held.
 #[command]
 pub(crate) async fn id_draft_sign<R: Runtime>(
     webview: Webview<R>,

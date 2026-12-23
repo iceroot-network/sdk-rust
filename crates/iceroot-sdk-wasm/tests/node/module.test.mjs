@@ -103,6 +103,14 @@ test("a typed phrase and a password are overwritten in the caller's own arrays",
   const wrong = enc("not the password!");
   assert.throws(() => glue.walletUnlock(PROFILE, sealed.keystore, wrong, 1), (e) => e.name === "WrongPasswordOrCorrupt");
   assert.ok(wrong.every((byte) => byte === 0));
+  // A number that is refused before the keystore is opened leaves no copy either.
+  for (const refused of [1.5, -1, "one", undefined]) {
+    const unlock = enc(PASSWORD);
+    const reveal = enc(PASSWORD);
+    assert.throws(() => glue.walletUnlock(PROFILE, sealed.keystore, unlock, refused));
+    assert.throws(() => glue.walletReveal(PROFILE, sealed.keystore, reveal, refused, ADDRESS0));
+    assert.ok([...unlock, ...reveal].every((byte) => byte === 0), `${refused} is refused and the password is wiped`);
+  }
   // 11 characters: refused on seal.
   assert.throws(() => glue.walletSealTyped(PROFILE, enc(PHRASE), enc("elevenchars")), (e) => e.name === "InvalidPassword");
   glue.lock();
@@ -312,4 +320,28 @@ test("a refusal of a check has its own named problem code through the glue", () 
   assert.equal(expired.details.problem, "offer-expired");
   assert.equal(expired.details.expiry, 100);
   assert.equal(expired.details.height, "100");
+});
+
+test("walletAbi is 8 and links and fee schedules can be released through the glue", () => {
+  assert.equal(glue.walletAbi(), 8);
+  const link = glue.linkNew(PROFILE, "devnet");
+  const cfg = JSON.parse(glue.linkConfiguration(link)).call;
+  glue.linkAccept(link, 200, "[]", enc(data("configuration.json")));
+  glue.callRelease(cfg);
+  const options = JSON.parse(glue.linkPrepare(link, "networkOptions", "{}"));
+  assert.equal(options.request.path, "/network/options");
+  glue.callRelease(options.call);
+  const feesCall = JSON.parse(glue.linkPrepare(link, "networkFees", "{}")).call;
+  const decodedFees = glue.callDecode(feesCall, 200, "[]", enc(data("fees.json")));
+  glue.callRelease(feesCall);
+  const fees = glue.feesNew(decodedFees);
+  glue.feesRelease(fees);
+  glue.feesRelease(fees);
+  glue.linkRelease(link);
+  glue.linkRelease(link);
+  assert.throws(() => glue.linkPin(link), (e) => e.name === "KeyReleased");
+  const fresh = glue.linkNew(PROFILE, "devnet");
+  assert.ok(fresh > link);
+  glue.linkRelease(fresh);
+  glue.lock();
 });

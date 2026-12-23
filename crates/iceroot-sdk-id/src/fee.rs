@@ -27,6 +27,49 @@ use crate::error::FeeProblem;
 /// The largest surcharge the configuration allows: 2^40 bytes.
 pub const MAX_ADDON_BYTES: u64 = 1 << 40;
 
+/// The two facts beyond an operation's kind that decide its fee floor
+/// ([`FeeSchedule::floor_detailed`]).
+///
+/// The floor of an operation is decided by its kind alone, except for two: a `BURN` is free when
+/// the asset is ROOT and pays the size term alone when it is any other asset, and a
+/// `TIME_LOCK_TRANSFER` pays its surcharge once per entry (`docs/spec/assets.md`, sections 2
+/// and 8). The default is what the kind-only [`FeeSchedule::floor`] assumes: a ROOT burn and one
+/// entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloorDetail {
+    /// For a `BURN`: whether the burned asset is ROOT. Ignored for every other kind.
+    pub burns_root: bool,
+    /// For a `TIME_LOCK_TRANSFER`: its number of entries (0 counts as 1). Ignored for every other
+    /// kind.
+    pub entries: u32,
+}
+
+impl Default for FloorDetail {
+    fn default() -> FloorDetail {
+        FloorDetail {
+            burns_root: true,
+            entries: 1,
+        }
+    }
+}
+
+impl FloorDetail {
+    /// The facts of `operation`.
+    pub fn of(operation: &Operation) -> FloorDetail {
+        match operation {
+            Operation::Burn(burn) => FloorDetail {
+                burns_root: burn.asset_id == ROOT_ASSET,
+                ..FloorDetail::default()
+            },
+            Operation::TimeLockTransfer(transfer) => FloorDetail {
+                entries: transfer.units(),
+                ..FloorDetail::default()
+            },
+            _ => FloorDetail::default(),
+        }
+    }
+}
+
 /// The values the fee floor is computed from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeeSchedule {
@@ -151,25 +194,43 @@ impl FeeSchedule {
     /// operation and not only its kind decides. A `BURN` of an asset other than ROOT pays the
     /// size term alone (its surcharge is 0), where a ROOT `BURN` has a floor of 0, and a
     /// `TIME_LOCK_TRANSFER` pays its surcharge once per entry
-    /// (`docs/spec/assets.md`, sections 2 and 8).
+    /// (`docs/spec/assets.md`, sections 2 and 8). This is the floor the node judges by.
     pub fn floor_of(
         &self,
         operation: &Operation,
         length: usize,
         signatures: usize,
     ) -> Result<u128, FeeProblem> {
-        let (addon, times) = match operation {
-            Operation::Burn(burn) if burn.asset_id != ROOT_ASSET => (0, 1),
-            Operation::TimeLockTransfer(transfer) => (
+        self.floor_detailed(
+            operation.kind(),
+            &FloorDetail::of(operation),
+            length,
+            signatures,
+        )
+    }
+
+    /// The least fee in base units of a transaction of `kind` that is `length` bytes long with
+    /// `signatures` signatures, where `detail` states the two facts that decide the floor beyond
+    /// the kind (see [`FloorDetail`]). It is [`FeeSchedule::floor_of`] for a caller that has the
+    /// kind and the facts but not the operation, such as a wallet that asks before it builds.
+    pub fn floor_detailed(
+        &self,
+        kind: OperationKind,
+        detail: &FloorDetail,
+        length: usize,
+        signatures: usize,
+    ) -> Result<u128, FeeProblem> {
+        let (addon, times) = match kind {
+            OperationKind::Burn if !detail.burns_root => (0, 1),
+            OperationKind::TimeLockTransfer => (
                 u128::from(self.addon_bytes(OperationKind::TimeLockTransfer)),
-                u128::from(transfer.units().max(1)),
+                u128::from(detail.entries.max(1)),
             ),
             other => {
-                let kind = other.kind();
-                if addon_key(kind).is_none() {
+                if addon_key(other).is_none() {
                     return Ok(0);
                 }
-                (u128::from(self.addon_bytes(kind)), 1)
+                (u128::from(self.addon_bytes(other)), 1)
             }
         };
         fee_floor_times(
@@ -187,7 +248,15 @@ impl FeeSchedule {
     }
 
     /// The least fee in base units of a transaction of `kind` that is `length` bytes long with
-    /// `signatures` signatures. It is 0 for a ROOT burn and a validator resignation.
+    /// `signatures` signatures, by the kind alone. It is 0 for a ROOT burn and a validator
+    /// resignation.
+    ///
+    /// This is not the floor of every transaction of its kind: for a `BURN` it is the ROOT burn's
+    /// floor (0), though a burn of any other asset pays the size term, and for a
+    /// `TIME_LOCK_TRANSFER` it counts one entry, though the surcharge is paid once per entry. A
+    /// caller that reserves or sets a fee for either operation uses [`FeeSchedule::floor_of`] (with
+    /// the operation) or [`FeeSchedule::floor_detailed`] (with the facts): they never understate
+    /// it.
     pub fn floor(
         &self,
         kind: OperationKind,

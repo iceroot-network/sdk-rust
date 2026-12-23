@@ -82,7 +82,7 @@ pub use crate::build::{
 pub use crate::ceremony::IdCeremony;
 pub use crate::chain::IdChain;
 pub use crate::error::{BuildProblem, ChainProblem, Error, FeeProblem};
-pub use crate::fee::FeeSchedule;
+pub use crate::fee::{FeeSchedule, FloorDetail};
 pub use crate::key::MlDsaKey;
 pub use crate::names::{NameAuthorization, NameRules};
 pub use crate::offer::{IdOffer, IdSignedOffer};

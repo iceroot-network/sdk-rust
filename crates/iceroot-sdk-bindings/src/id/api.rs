@@ -22,10 +22,10 @@
 //! |---|---|---|
 //! | `networkStatus`, `networkOptions`, `networkConfiguration` | | `Status`, `Options`, `Configuration` |
 //! | `networkFees` | `estimates?`: `[{ operation, size, signatures, units? }]` (`units`: the entries of a `TIME_LOCK_TRANSFER`, only where the asset release is in force) | `Fees` |
-//! | `block` | `block?`: `{ index?, hash? }`, `includeRaw?` | `BlockAnswer` |
-//! | `blockTransaction` | `block`: `{ index, hash }`, `transaction` (hash), `includeRaw?` | `TransactionAnswer` |
-//! | `mempool` | `page?`: `{ offset, limit }` | `MempoolPage` |
-//! | `mempoolTransaction` | `transaction`, `includeRaw?` | `TransactionAnswer` |
+//! | `block` | `block?`: `{ index?, hash? }`, `includeRaw?`, `historyVersion?` | `BlockAnswer` |
+//! | `blockTransaction` | `block`: `{ index, hash }`, `transaction` (hash), `includeRaw?`, `historyVersion?` | `TransactionAnswer` |
+//! | `mempool` | `page?`: `{ offset?, limit? }` (defaults `0` and `100`) | `MempoolPage` |
+//! | `mempoolTransaction` | `transaction`, `includeRaw?`, `historyVersion?` | `TransactionAnswer` |
 //! | `accountBalance`, `accountAllBalances` | `address`, `block?`, `currencies?`: `["ROOT"]` | `AccountBalance`, `AllBalances` |
 //! | `accountDetails` | `address`, `includeKeys?` | `AccountDetails` |
 //! | `submit` | `transactions`: `[hex]` of 1 to 40 signed transactions | `SubmitAnswer` |
@@ -40,6 +40,13 @@
 //! | `finalityStatus`, `finalityStall`, `finalityConfiguration` | | `FinalityStatus`, `FinalityStall`, `FinalityConfiguration` |
 //! | `finalityValidator` | `name` or `address` | `FinalityValidator` |
 //! | `finalityElection` | `page?` | `FinalityElection` |
+//!
+//! Decode `networkOptions` on each session separately. Block reads and transaction searches
+//! then use version 1 when advertised. The optional `historyVersion` (or `history_version`) must
+//! be 1 and cannot enable an unadvertised version. Pool reads accept the argument for callers
+//! sharing transaction options but never send it. On `history_version_required` for
+//! `history_version`, refresh options and prepare the read again once if advertised.
+//! An `unknown_field` for this version clears it and ends the call.
 //!
 //! The finality routes are the relay's (the indexer answers them `not_supported`). Their answers,
 //! and the `finalized` member of a block and of a transaction and the `finalized_height` member of
@@ -67,7 +74,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::build::kind_from_text;
-use super::chain::{FeeScheduleHandle, IdChainHandle};
+use super::chain::{FeeScheduleHandle, IdChainHandle, floor_detail};
 use super::{decimal_u64, hex_decode, only};
 use crate::api::{request_json, response};
 use crate::error::{BindingError, Result};
@@ -434,6 +441,7 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
     only(&args, arguments(operation)?, "the arguments")?;
     let page = || paging(&args);
     let include_raw = flag(&args, "includeRaw")?;
+    let version = history_version(api, &args)?;
     let include_keys = flag(&args, "includeKeys")?;
     let text = |key: &str| json::string(&args, key);
     Ok(match operation {
@@ -441,7 +449,7 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
         "networkOptions" => erase(api.options()),
         "networkConfiguration" => erase(api.configuration()),
         "networkFees" => erase(api.fees(&estimates(&args)?)?),
-        "block" => erase(api.block(partial_block(&args)?, include_raw)),
+        "block" => erase(api.block_with_history(partial_block(&args)?, include_raw, version)),
         "blockTransaction" => {
             let block = json::object(json::member(&args, "block")?, "block")?;
             only(block, &["index", "hash"], "block")?;
@@ -449,7 +457,12 @@ pub(super) fn prepare_relay(api: &Api, operation: &str, args: &str) -> Result<Pr
                 index: height(json::member(block, "index")?)?,
                 hash: hash(json::string(block, "hash")?)?,
             };
-            erase(api.block_transaction(identifier, hash(text("transaction")?)?, include_raw))
+            erase(api.block_transaction_with_history(
+                identifier,
+                hash(text("transaction")?)?,
+                include_raw,
+                version,
+            ))
         }
         "mempool" => erase(api.mempool(page()?)),
         "mempoolTransaction" => {
@@ -516,14 +529,25 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
     Ok(match operation {
         "networkStatus" | "networkOptions" | "networkConfiguration" => &[],
         "networkFees" => &["estimates"],
-        "block" => &["block", "includeRaw"],
-        "blockTransaction" => &["block", "transaction", "includeRaw"],
+        "block" => &["block", "includeRaw", "historyVersion", "history_version"],
+        "blockTransaction" => &[
+            "block",
+            "transaction",
+            "includeRaw",
+            "historyVersion",
+            "history_version",
+        ],
         "mempool" => &["page"],
         "assetList" => &["page", "creator", "symbol"],
         "assetExits" => &["assetId", "page"],
         "lock" => &["lockId"],
         "accountLocks" => &["address", "role", "kind", "page"],
-        "mempoolTransaction" => &["transaction", "includeRaw"],
+        "mempoolTransaction" => &[
+            "transaction",
+            "includeRaw",
+            "historyVersion",
+            "history_version",
+        ],
         "accountBalance" | "accountAllBalances" => &["address", "block", "currencies"],
         "accountDetails" => &["address", "includeKeys"],
         "submit" => &["transactions"],
@@ -561,6 +585,10 @@ fn unchecked() -> BindingError {
 /// `details` is the `accountDetails` answer; `pending` a JSON array of the account's transactions
 /// read with `mempoolTransaction` (the highest nonce among them counts as well, since a node's
 /// pool nonce is local to the node that answered); `fees` the schedule to sign against.
+///
+/// The floor is the kind-only one ([`FeeScheduleHandle::floor`]): for `burn` it is a ROOT burn's
+/// floor (0) and for `time-lock-transfer` it counts one entry, which understates a burn of
+/// another asset and a transfer of several entries. For those two kinds use [`signing_facts_for`].
 pub fn signing_facts(
     details: &str,
     pending: &str,
@@ -569,17 +597,35 @@ pub fn signing_facts(
     length: u32,
     signatures: u32,
 ) -> Result<String> {
+    signing_facts_for(details, pending, fees, kind, length, signatures, None)
+}
+
+/// [`signing_facts`] with the two facts that decide the floor beyond the kind, as the JSON
+/// object `{ burnsRoot?, entries? }` ([`FeeScheduleHandle::floor_detailed`]): without it the
+/// floor of a `burn` is a ROOT burn's (0) and that of a `time-lock-transfer` counts one entry,
+/// which a burn of another asset and a transfer of several entries understate. With it `feeFloor`
+/// is the floor the node judges by.
+pub fn signing_facts_for(
+    details: &str,
+    pending: &str,
+    fees: &FeeScheduleHandle,
+    kind: &str,
+    length: u32,
+    signatures: u32,
+    detail: Option<&str>,
+) -> Result<String> {
     let details: AccountDetails = serde_json::from_str(details).map_err(|error| {
         BindingError::argument(format!("the details are not an answer: {error}"))
     })?;
     let pending: Vec<Transaction> = serde_json::from_str(pending).map_err(|error| {
         BindingError::argument(format!("the pending transactions are not answers: {error}"))
     })?;
-    let facts = relay::signing_facts(
+    let facts = relay::signing_facts_for(
         &details,
         &pending,
         fees.schedule(),
         kind_from_text(kind)?,
+        &floor_detail(detail)?,
         usize::try_from(length).unwrap_or(usize::MAX),
         usize::try_from(signatures).unwrap_or(usize::MAX),
     )?;
@@ -590,6 +636,16 @@ pub fn signing_facts(
         "feeFloor": facts.fee_floor.to_string(),
     })
     .to_string())
+}
+
+pub(super) fn history_version(api: &Api, args: &Map<String, Value>) -> Result<Option<u32>> {
+    match (args.get("historyVersion"), args.get("history_version")) {
+        (None, None) => Ok(api.history_version()),
+        (Some(version), None) | (None, Some(version)) if version.as_u64() == Some(1) => Ok(Some(1)),
+        _ => Err(BindingError::argument(
+            "specify historyVersion once as the number 1",
+        )),
+    }
 }
 
 pub(super) fn flag(args: &Map<String, Value>, key: &str) -> Result<bool> {
@@ -615,17 +671,26 @@ pub(super) fn hash(text: &str) -> Result<Hash32> {
     Hash32::from_hex(text).ok_or_else(|| BindingError::argument("a hash is 64 hexadecimal digits"))
 }
 
+/// Reads the optional `page` object (`{ offset?, limit? }`). Omitted or `null` `offset` defaults
+/// to `0` and omitted or `null` `limit` defaults to [`Paging::MAX_LIMIT`] (`100`); an explicit
+/// `limit` of `0` is still refused by [`Paging::new`].
 pub(super) fn paging(args: &Map<String, Value>) -> Result<Paging> {
     let Some(page) = json::optional(args, "page") else {
         return Ok(Paging::first());
     };
     let page = json::object(page, "page")?;
     only(page, &["offset", "limit"], "page")?;
-    let number = |key: &str| {
+    let number = |key: &str, default: u32| -> Result<u32> {
+        if json::optional(page, key).is_none() {
+            return Ok(default);
+        }
         u32::try_from(json::unsigned(page, key, u64::from(u32::MAX))?)
             .map_err(|_| BindingError::argument(format!("{key} is out of range")))
     };
-    Ok(Paging::new(number("offset")?, number("limit")?)?)
+    Ok(Paging::new(
+        number("offset", 0)?,
+        number("limit", Paging::MAX_LIMIT)?,
+    )?)
 }
 
 fn partial_block(args: &Map<String, Value>) -> Result<PartialBlockIdentifier> {

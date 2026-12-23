@@ -65,30 +65,77 @@ const REFUSED: [(u32, u32); 25] = [
 /// categories.
 fn character_ok(character: char) -> bool {
     let code = u32::from(character);
-    code == 0x20
-        || REFUSED
-            .binary_search_by(|&(first, last)| {
-                if last < code {
-                    core::cmp::Ordering::Less
-                } else if first > code {
-                    core::cmp::Ordering::Greater
-                } else {
-                    core::cmp::Ordering::Equal
-                }
-            })
-            .is_err()
+    code == 0x20 || !in_ranges(&REFUSED, code)
 }
 
-/// A text safe to show: every character of the categories a declaration refuses (control,
-/// format, line and paragraph separators, space separators other than U+0020) is written as
-/// `\u{XXXX}`, and a backslash as `\\`. A display shows a memo, or any text a validator chose,
-/// through this and never as it came.
+/// The code points that are drawn as nothing, or as a blank, in addition to the refused categories:
+/// the table of the asset specification (`assets.md`, section 3, 22 ranges, 4,245 code points) as
+/// inclusive ranges in order. It holds the controls, every code point of the Unicode 15.1 property
+/// `Default_Ignorable_Code_Point` (the bidirectional controls, the zero-width characters, the
+/// variation selectors, the Hangul fillers, the tag characters and the rest), the line and
+/// paragraph separators, the interlinear annotation characters and the braille blank U+2800. It is
+/// written out here and never taken from a Unicode library, so a later Unicode version changes
+/// nothing. It only widens what a display writes out: what a declaration may hold is `REFUSED`.
+const HIDDEN: [(u32, u32); 22] = [
+    (0x0000, 0x001f),
+    (0x007f, 0x009f),
+    (0x00ad, 0x00ad),
+    (0x034f, 0x034f),
+    (0x061c, 0x061c),
+    (0x115f, 0x1160),
+    (0x17b4, 0x17b5),
+    (0x180b, 0x180f),
+    (0x200b, 0x200f),
+    (0x2028, 0x2029),
+    (0x202a, 0x202e),
+    (0x2060, 0x206f),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xfe00, 0xfe0f),
+    (0xfeff, 0xfeff),
+    (0xffa0, 0xffa0),
+    (0xfff0, 0xfff8),
+    (0xfff9, 0xfffb),
+    (0x1_bca0, 0x1_bca3),
+    (0x1_d173, 0x1_d17a),
+    (0xe_0000, 0xe_0fff),
+];
+
+/// Whether `code` lies in one of the inclusive `ranges`, which are in order.
+fn in_ranges(ranges: &[(u32, u32)], code: u32) -> bool {
+    ranges
+        .binary_search_by(|&(first, last)| {
+            if last < code {
+                core::cmp::Ordering::Less
+            } else if first > code {
+                core::cmp::Ordering::Greater
+            } else {
+                core::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// Whether a display shows this character as it is: it is U+0020, or it is in neither the refused
+/// categories nor the table of code points that are drawn as nothing or as a blank.
+fn character_shown(character: char) -> bool {
+    let code = u32::from(character);
+    code == 0x20 || !(in_ranges(&REFUSED, code) || in_ranges(&HIDDEN, code))
+}
+
+/// A text safe to show: every character that a reader could not see is written as `\u{XXXX}`, and a
+/// backslash as `\\`. That is every character of the categories a declaration refuses (control,
+/// format, line and paragraph separators, space separators other than U+0020), every code point
+/// of the Unicode 15.1 property `Default_Ignorable_Code_Point` (the variation selectors, the Hangul
+/// fillers, the combining grapheme joiner, the tag characters and the rest) and the braille
+/// blank U+2800. A display shows a memo, or any text a validator chose, through this and never as
+/// it came.
 pub fn escape_for_display(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for character in text.chars() {
         if character == '\\' {
             shown.push_str("\\\\");
-        } else if character_ok(character) {
+        } else if character_shown(character) {
             shown.push(character);
         } else {
             shown.push_str(&format!("\\u{{{:04X}}}", u32::from(character)));
@@ -379,5 +426,33 @@ mod tests {
         assert!(!character_ok('\u{202e}'));
         assert!(character_ok('\u{e0}'));
         assert!(character_ok('\u{10ffff}'));
+    }
+
+    #[test]
+    fn the_hidden_ranges_are_ordered_apart_and_the_table_of_the_specification() {
+        assert!(HIDDEN.windows(2).all(|pair| matches!(
+            pair,
+            [(_, first_last), (second_first, _)] if first_last < second_first
+        )));
+        assert!(HIDDEN.iter().all(|&(first, last)| first <= last));
+        assert_eq!(HIDDEN.len(), 22);
+        let points: u32 = HIDDEN.iter().map(|&(first, last)| last - first + 1).sum();
+        assert_eq!(points, 4245);
+        // Every refused character is hidden or a space separator: a display never shows less than a declaration refuses.
+        for (first, last) in REFUSED {
+            for code in first..=last {
+                let character = char::from_u32(code).unwrap();
+                assert!(!character_shown(character), "{code:04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_declaration_may_hold_is_unchanged_by_the_wider_display() {
+        // The rules of the indexer are the refused categories only: the Hangul filler is a value the indexer accepts.
+        assert!(character_ok('\u{3164}'));
+        assert!(!character_shown('\u{3164}'));
+        assert!(character_ok('\u{2800}'));
+        assert!(!character_shown('\u{2800}'));
     }
 }

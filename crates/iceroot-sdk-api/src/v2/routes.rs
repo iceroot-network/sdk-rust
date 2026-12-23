@@ -1,6 +1,8 @@
 //! The requests of the relay's routes and the readers of their answers.
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -10,9 +12,9 @@ use super::finality_routes::{block_ok, pool_transaction_ok, status_ok};
 use super::records::Asked;
 use super::scalar::Hash32;
 use super::types::{
-    AccountBalance, AccountDetails, AllBalances, BLOCKCHAIN, BlockAnswer, BlockIdentifier,
-    Configuration, Currency, FeeQuery, Fees, MempoolPage, NetworkList, Options,
-    PartialBlockIdentifier, Status, Transaction, TransactionAnswer, TransactionMetadata,
+    AccountBalance, AccountDetails, AllBalances, Amount, BLOCKCHAIN, BlockAnswer, BlockIdentifier,
+    Configuration, Currency, FeeQuery, Fees, MempoolPage, NetworkList, PartialBlockIdentifier,
+    Status, Transaction, TransactionAnswer, TransactionMetadata,
 };
 use crate::call::check_size;
 use crate::error::{ApiError, node_text};
@@ -178,6 +180,7 @@ impl Currency {
 /// What a reader may need besides the response.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Context {
+    pub(super) history: Option<Arc<AtomicBool>>,
     pub(super) pin: ChainPin,
     pub(super) network: String,
     pub(super) hrp: String,
@@ -202,7 +205,7 @@ type Reader<T> = fn(&Response, &Context) -> Result<T, Error>;
 /// connection and no clock, and can be sent again after a rate limit.
 pub struct Call<T> {
     request: Request,
-    context: Context,
+    pub(super) context: Context,
     reader: Reader<T>,
 }
 
@@ -245,7 +248,9 @@ impl<T> Call<T> {
             }
             return Err(Error::bad(status, &detail));
         }
-        (self.reader)(response, &self.context)
+        (self.reader)(response, &self.context).inspect_err(|error| {
+            self.context.forget_unknown_version(&self.request, error);
+        })
     }
 }
 
@@ -365,6 +370,7 @@ impl Unchecked {
             genesis_hash: Some(configuration.genesis_hash),
         };
         Ok(Api {
+            history: Arc::default(),
             pin,
             network: self.network.clone(),
             hrp: configuration.hrp.clone(),
@@ -427,12 +433,22 @@ fn check_configuration(
 }
 
 /// The client of a relay whose configuration was checked against the pinned chain.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Api {
+    pub(super) history: Arc<AtomicBool>,
     pub(super) pin: ChainPin,
     pub(super) network: String,
     pub(super) hrp: String,
 }
+
+// The negotiated capability can change without changing the identity of a checked client.
+impl PartialEq for Api {
+    fn eq(&self, other: &Self) -> bool {
+        self.pin == other.pin && self.network == other.network && self.hrp == other.hrp
+    }
+}
+
+impl Eq for Api {}
 
 impl Api {
     /// The chain the relay was found to serve: both parts are known now. A first contact keeps
@@ -453,6 +469,7 @@ impl Api {
 
     pub(super) fn context(&self) -> Context {
         Context {
+            history: Some(Arc::clone(&self.history)),
             pin: self.pin,
             network: self.network.clone(),
             hrp: self.hrp.clone(),
@@ -513,18 +530,6 @@ impl Api {
         )
     }
 
-    /// `/network/options`: the formats and operations a signer reads online.
-    pub fn options(&self) -> Call<Options> {
-        let body = Value::Object(self.common());
-        Call::new("/network/options", &body, self.context(), |response, _| {
-            let options: Options = read(response)?;
-            if options.version.api_version != "2" {
-                return Err(Error::bad(response.status(), "the API version is not 2"));
-            }
-            Ok(options)
-        })
-    }
-
     /// `/network/fees`: the fee parameters for the next block, with an estimate for each of up
     /// to 20 `estimates`.
     pub fn fees(&self, estimates: &[FeeQuery]) -> Result<Call<Fees>, Error> {
@@ -575,11 +580,23 @@ impl Api {
     }
 
     /// `/block`: the block named by `block` (`PartialBlockIdentifier::default()` is the tip).
-    /// With `include_raw`, each transaction carries its bytes.
+    /// With `include_raw`, full transactions carry their bytes. Sealed rows never do.
     pub fn block(&self, block: PartialBlockIdentifier, include_raw: bool) -> Call<BlockAnswer> {
+        self.block_with_history(block, include_raw, self.history_version())
+    }
+
+    /// As [block](Self::block), requesting a specific version only if advertised.
+    /// Pass `None` to omit the version.
+    pub fn block_with_history(
+        &self,
+        block: PartialBlockIdentifier,
+        include_raw: bool,
+        history_version: Option<u32>,
+    ) -> Call<BlockAnswer> {
         let mut body = self.common();
         body.insert("block_identifier".to_owned(), json!(block));
         raw_flag(&mut body, include_raw);
+        self.history_field(&mut body, history_version);
         let context = Context {
             block,
             ..self.context()
@@ -616,6 +633,18 @@ impl Api {
         transaction: Hash32,
         include_raw: bool,
     ) -> Call<TransactionAnswer> {
+        self.block_transaction_with_history(block, transaction, include_raw, self.history_version())
+    }
+
+    /// As [block_transaction](Self::block_transaction), requesting a specific version only
+    /// if advertised. Pass `None` to omit the version.
+    pub fn block_transaction_with_history(
+        &self,
+        block: BlockIdentifier,
+        transaction: Hash32,
+        include_raw: bool,
+        history_version: Option<u32>,
+    ) -> Call<TransactionAnswer> {
         let mut body = self.common();
         body.insert("block_identifier".to_owned(), json!(block));
         body.insert(
@@ -623,6 +652,7 @@ impl Api {
             json!({ "hash": transaction }),
         );
         raw_flag(&mut body, include_raw);
+        self.history_field(&mut body, history_version);
         self.transaction_call("/block/transaction", body, transaction, false)
     }
 
@@ -717,7 +747,7 @@ impl Api {
 
     /// `/account/balance`: the balances of an account, at the tip or at `block` (the relay keeps
     /// no history and refuses another block than the tip). With `currencies`, exactly those, in
-    /// order; without, ROOT and every other asset the account holds.
+    /// order; without, ROOT first and every other asset the account holds, each once.
     pub fn account_balance(
         &self,
         address: &str,
@@ -732,14 +762,7 @@ impl Api {
             |response, context| {
                 let answer: AccountBalance = read(response)?;
                 check_stamp(context, &answer.block_identifier)?;
-                let held = answer.balances.iter().map(|b| b.currency.metadata.asset_id);
-                let listed = if context.currencies.is_empty() {
-                    answer.balances.first().is_some_and(|first| {
-                        first.currency.metadata.asset_id == Hash32::from_bytes([0; 32])
-                    })
-                } else {
-                    held.eq(context.currencies.iter().copied())
-                };
+                let listed = spendable_listed(&answer.balances, &context.currencies);
                 let credit = answer
                     .balances
                     .iter()
@@ -752,7 +775,10 @@ impl Api {
         ))
     }
 
-    /// `/account/all-balances`: the balances of an account by kind.
+    /// `/account/all-balances`: the balances of an account by kind (`spendable` first, followed by
+    /// `locked_as_sender` and `locked_as_recipient` where locks are in force). With `currencies`,
+    /// `spendable` holds exactly those in order; without, ROOT first and every other asset held,
+    /// each once. Lock groups hold one entry per locked asset and are not filtered by `currencies`.
     pub fn account_all_balances(
         &self,
         address: &str,
@@ -772,11 +798,28 @@ impl Api {
                     .iter()
                     .flat_map(|group| &group.balances)
                     .all(|b| b.value.non_negative().is_some());
-                if credit {
-                    Ok(answer)
-                } else {
-                    Err(Error::bad(200, "a balance is negative"))
+                if !credit {
+                    return Err(Error::bad(200, "a balance is negative"));
                 }
+                let mut kinds = BTreeSet::new();
+                let groups_ok = answer
+                    .account_balances
+                    .first()
+                    .is_some_and(|first| first.balance_type == "spendable")
+                    && answer.account_balances.iter().all(|group| {
+                        if !kinds.insert(group.balance_type.as_str()) {
+                            return false;
+                        }
+                        if group.balance_type == "spendable" {
+                            spendable_listed(&group.balances, &context.currencies)
+                        } else {
+                            unique_assets(&group.balances)
+                        }
+                    });
+                if !groups_ok {
+                    return Err(Error::bad(200, "the balances are not the ones asked for"));
+                }
+                Ok(answer)
             },
         ))
     }
@@ -812,6 +855,27 @@ impl Api {
     }
 }
 
+fn unique_assets(balances: &[Amount]) -> bool {
+    let mut seen = BTreeSet::new();
+    balances
+        .iter()
+        .all(|b| seen.insert(b.currency.metadata.asset_id))
+}
+
+fn spendable_listed(balances: &[Amount], asked: &[Hash32]) -> bool {
+    if asked.is_empty() {
+        balances
+            .first()
+            .is_some_and(|first| first.currency.metadata.asset_id == Hash32::from_bytes([0; 32]))
+            && unique_assets(balances)
+    } else {
+        balances
+            .iter()
+            .map(|b| b.currency.metadata.asset_id)
+            .eq(asked.iter().copied())
+    }
+}
+
 /// The Bech32 characters of the data part of an address.
 const BECH32_CHARSET: &str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
@@ -824,9 +888,41 @@ pub(super) fn address_shape(hrp: &str, text: &str) -> bool {
         .is_some_and(|data| data.len() > 6 && data.chars().all(|c| BECH32_CHARSET.contains(c)))
 }
 
-/// A page follows the paging rules: at most `limit` entries, `next_offset` present exactly when
-/// entries remain and equal to the offset plus the entries returned, and a page that says more
-/// remain holds at least one entry (so paging ends).
+/// Whether two lower-case addresses with prefix `hrp` are strictly ordered by their decoded
+/// address bytes, as `/validator/voters` breaks equal-weight ties. Compares the 5-bit Bech32 data
+/// symbols before the 6-character checksum without allocating.
+pub(super) fn address_bytes_less(hrp: &str, left: &str, right: &str) -> bool {
+    fn payload<'a>(hrp: &str, text: &'a str) -> Option<&'a [u8]> {
+        let rest = text.strip_prefix(hrp)?.strip_prefix('1')?;
+        let bytes = rest.as_bytes();
+        let data_len = bytes.len().checked_sub(6)?;
+        if data_len == 0
+            || !bytes
+                .iter()
+                .all(|byte| BECH32_CHARSET.as_bytes().contains(byte))
+        {
+            return None;
+        }
+        bytes.get(..data_len)
+    }
+    let (Some(left), Some(right)) = (payload(hrp, left), payload(hrp, right)) else {
+        return false;
+    };
+    let symbol = |byte: &u8| {
+        BECH32_CHARSET
+            .as_bytes()
+            .iter()
+            .position(|candidate| candidate == byte)
+    };
+    left.iter()
+        .map(symbol)
+        .cmp(right.iter().map(symbol))
+        .is_lt()
+}
+
+/// A page follows the paging rules: at most `limit` entries, any non-empty page lies within
+/// `total`, `next_offset` is present exactly when entries remain and equals the offset plus the
+/// entries returned, and a page that says more remain holds at least one entry (so paging ends).
 pub(super) fn check_page(
     asked: Paging,
     count: usize,
@@ -840,7 +936,11 @@ pub(super) fn check_page(
         Some(next) => continues && next == end,
         None => !continues,
     };
-    if count > u64::from(asked.limit) || !next_ok || (continues && count == 0) {
+    if count > u64::from(asked.limit)
+        || (count > 0 && end > total)
+        || !next_ok
+        || (continues && count == 0)
+    {
         return Err(Error::bad(200, "the page does not follow the paging rules"));
     }
     Ok(())

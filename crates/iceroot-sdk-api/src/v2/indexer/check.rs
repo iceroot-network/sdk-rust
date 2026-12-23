@@ -11,7 +11,7 @@ use super::models::{
 };
 use crate::request::Response;
 use crate::v2::error::{ChainMismatch, Error};
-use crate::v2::records::{ValidatorId, lower_hex, name_ok};
+use crate::v2::records::{ValidatorId, lower_hex, name_ok, resignation_ok};
 use crate::v2::routes::{Context, Paging, address_shape, check_page, check_stamp, read};
 use crate::v2::scalar::Hash32;
 use crate::v2::types::{BlockIdentifier, Operation, TransactionMetadata};
@@ -80,15 +80,9 @@ fn within(value: u64, low: Option<u64>, high: Option<u64>) -> bool {
     low.is_none_or(|low| value >= low) && high.is_none_or(|high| value <= high)
 }
 
-/// The paging rules, and the entries of the page lie within the total of the selection.
+/// The paging rules, including that a non-empty page lies within the total of the selection.
 fn page_ok(context: &Context, count: usize, total: u64, next: Option<u64>) -> Result<(), Error> {
     let asked = context.paging.unwrap_or_else(Paging::first);
-    let end = u64::from(asked.offset()).saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-    // An offset past the end gives an empty page; a page with entries lies within the total.
-    ensure(
-        count == 0 || end <= total,
-        "the page holds more than the total says",
-    )?;
     check_page(asked, count, total, next)
 }
 
@@ -483,14 +477,18 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
     for row in &answer.rows {
         entry_ok(context, &answer.block_identifier, &row.block_identifier)?;
         let kind_ok = if asked.kinds.is_empty() {
-            row.kind.is_transaction_borne()
+            row.kind.is_transaction_borne() || matches!(row.kind, ReceivedKind::Other(_))
         } else {
             asked.kinds.contains(&row.kind)
         };
-        // Only a transfer has a sending account; a block-level row names the block as its
-        // transaction; ROOT is the currency of every block-level row.
-        let sender_ok = match row.kind {
-            ReceivedKind::Transfer => row
+        // Every known transaction-borne kind except `issue` has a sending account; `issue`,
+        // `donation` and `reward` have none; a future kind's sender is validated when present.
+        let sender_ok = match &row.kind {
+            ReceivedKind::Other(_) => row
+                .sender
+                .as_ref()
+                .is_none_or(|sender| address_ok(context, sender)),
+            kind if kind.has_sender() => row
                 .sender
                 .as_ref()
                 .is_some_and(|sender| address_ok(context, sender)),
@@ -498,10 +496,11 @@ pub(super) fn received(response: &Response, context: &Context) -> Result<Receive
         };
         // `issue` rows come from the genesis block alone; every other kind begins at height 2.
         let height_ok = (row.kind == ReceivedKind::Issue) == (row.block_identifier.index == 1);
-        let tx_ok = row.kind.is_transaction_borne()
-            || row.transaction_identifier.hash == row.block_identifier.hash;
-        let root_ok = row.kind.is_transaction_borne()
-            || row.amount.currency.metadata.asset_id == Hash32::from_bytes([0; 32]);
+        let block_level = matches!(row.kind, ReceivedKind::Donation | ReceivedKind::Reward);
+        // A block-level row names the block as its transaction and is always in ROOT.
+        let tx_ok = !block_level || row.transaction_identifier.hash == row.block_identifier.hash;
+        let root_ok =
+            !block_level || row.amount.currency.metadata.asset_id == Hash32::from_bytes([0; 32]);
         let currency_ok = context.currencies.is_empty()
             || context
                 .currencies
@@ -620,6 +619,13 @@ pub(super) fn rounds(response: &Response, context: &Context) -> Result<RoundHist
         ensure(
             round.round >= 1
                 && round.rank >= 1
+                && round
+                    .within_cutoff
+                    .is_none_or(|within| within == round.seated)
+                && round
+                    .ranking_rank
+                    .is_none_or(|ranking_rank| ranking_rank == round.rank)
+                && (round.consensus_key_id.is_none() || round.ranking_rank.is_some())
                 && (round.vote_weight == 0 || round.voters > 0)
                 && (round.round != 1 || round.snapshot_block_identifier.index == 1)
                 && ms_of(asked.epoch_unix, round.snapshot_time_seconds)
@@ -1087,6 +1093,7 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
             name_ok(&validator.name)
                 && address_ok(context, &validator.address)
                 && validator.registration_height >= 1
+                && resignation_ok(validator.status, validator.resignation.as_ref())
                 && validator.rank != Some(0)
                 && validator.seated_seconds <= window_seconds
                 && (validator.vote_weight == 0 || validator.voters > 0)
@@ -1104,6 +1111,11 @@ pub(super) fn snapshot(response: &Response, context: &Context) -> Result<Snapsho
             .all(|pair| matches!(pair, [a, b] if a.name < b.name)),
         "the validators are not ordered by name",
     )?;
+    let mut ranks: Vec<u32> = answer.validators.iter().filter_map(|v| v.rank).collect();
+    let ranked = ranks.len();
+    ranks.sort_unstable();
+    ranks.dedup();
+    ensure(ranks.len() == ranked, "two validators share a rank")?;
     Ok(answer)
 }
 

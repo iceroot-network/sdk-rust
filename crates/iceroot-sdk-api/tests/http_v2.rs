@@ -486,3 +486,158 @@ async fn the_extra_headers_are_sent_and_their_values_are_never_shown() {
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn unconfigured_history_preserves_the_exact_request_bodies() {
+    let capture = |n| {
+        fixture(&format!("sealed-v1/unchanged-off/api-{n}"))
+            .split_once('\n')
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (200, capture(1)),
+        (200, capture(7)),
+        (200, capture(8)),
+    ])
+    .await;
+    let (client, relay) = client(&url, 1);
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let options = client.send_v2(&checked, |api| api.options()).await.unwrap();
+    assert_eq!(options.history_versions, None);
+    let at = iceroot_sdk_api::v2::PartialBlockIdentifier {
+        index: Some(2),
+        hash: None,
+    };
+    let block = client
+        .send_v2(&checked, |api| api.block_with_history(at, true, Some(1)))
+        .await
+        .unwrap()
+        .block;
+    let tx = block.transactions[0].transaction_identifier.hash;
+    let found = client
+        .send_v2(&checked, |api| {
+            api.block_transaction(block.block_identifier, tx, true)
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.transaction, block.transactions[0]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    let prefix = r#"{"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"}"#;
+    assert_eq!(parts(&seen[1]).1, format!("{prefix}}}"));
+    assert_eq!(
+        parts(&seen[2]).1,
+        format!(r#"{prefix},"block_identifier":{{"index":2}},"include_raw":true}}"#)
+    );
+    assert_eq!(
+        parts(&seen[3]).1,
+        format!(
+            r#"{prefix},"block_identifier":{{"index":2,"hash":"{}"}},"transaction_identifier":{{"hash":"{}"}},"include_raw":true}}"#,
+            block.block_identifier.hash.to_hex(),
+            tx.to_hex()
+        )
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn history_refresh_is_scoped_to_the_server_and_unknown_field_clears_without_retry() {
+    let (url, seen) = server(vec![
+        (200, fixture("network-configuration.answer.json")),
+        (
+            400,
+            fixture("sealed-v1/error-history-version-required.json"),
+        ),
+        (200, fixture("sealed-v1/options.history.relay.json")),
+        (200, fixture("sealed-v1/block.sealed.json")),
+        (200, fixture("sealed-v1/block-transaction.sealed.json")),
+        (400, fixture("sealed-v1/error-unknown-field.json")),
+        (200, fixture("block-two.answer.json")),
+    ])
+    .await;
+    let (client, relay) = client(&url, 2);
+    let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+    let at = iceroot_sdk_api::v2::PartialBlockIdentifier {
+        index: Some(2),
+        hash: None,
+    };
+    let block = client
+        .send_v2(&checked, |api| api.block(at, true))
+        .await
+        .unwrap()
+        .block;
+    let tx = block.transactions[0].transaction_identifier.hash;
+    let read = client
+        .send_v2(&checked.clone(), |api| {
+            api.block_transaction(block.block_identifier, tx, true)
+        })
+        .await
+        .unwrap();
+    assert_eq!(read.transaction, block.transactions[0]);
+    let err = client
+        .send_v2(&checked, |api| api.block(at, false))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, V2SendError::Answer(Error::Node(node)) if node.is_unknown_field() && node.field.as_deref() == Some("history_version"))
+    );
+    assert_eq!(checked.api().history_version(), None);
+    client
+        .send_v2(&checked, |api| api.block(at, false))
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 7);
+    assert!(seen[2].starts_with("POST /api/network/options "));
+    for (i, request) in seen.iter().enumerate() {
+        let body: Value = serde_json::from_str(parts(request).1).unwrap();
+        assert_eq!(
+            body.get("history_version"),
+            (3..=5).contains(&i).then_some(&Value::from(1))
+        );
+    }
+    assert_eq!(
+        parts(&seen[3]).1,
+        parts(&seen[1]).1.replace(
+            r#""include_raw":true"#,
+            r#""include_raw":true,"history_version":1"#
+        )
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn history_and_rate_limits_share_one_retry_and_other_refusals_are_terminal() {
+    let required = (
+        400,
+        fixture("sealed-v1/error-history-version-required.json"),
+    );
+    let enabled = (200, fixture("sealed-v1/options.history.relay.json"));
+    let disabled = (200, fixture("sealed-v1/options.unconfigured.relay.json"));
+    let limited = (429, fixture("error-rate-limited-no-wait.answer.json"));
+    for responses in [
+        vec![required.clone(), enabled.clone(), required.clone()],
+        vec![required.clone(), enabled.clone(), limited.clone()],
+        vec![limited, required.clone()],
+        vec![required, disabled],
+        vec![(400, fixture("error-invalid-request.answer.json"))],
+    ] {
+        let count = 1 + responses.len();
+        let mut script = vec![(200, fixture("network-configuration.answer.json"))];
+        script.extend(responses);
+        script.push((200, fixture("block-two.answer.json")));
+        let (url, seen) = server(script).await;
+        let (client, relay) = client(&url, 3);
+        let checked = client.connect_v2(&relay, &unchecked()).await.unwrap();
+        let err = client
+            .send_v2(&checked, |api| api.block(Default::default(), false))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            V2SendError::Answer(Error::Node(_) | Error::RateLimited { .. })
+        ));
+        assert_eq!(seen.lock().unwrap().len(), count);
+    }
+}

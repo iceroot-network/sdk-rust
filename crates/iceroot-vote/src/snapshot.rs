@@ -21,7 +21,8 @@ const SECONDS_PER_DAY: u64 = 86_400;
 /// Where a snapshot's data comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SnapshotSource {
-    /// An indexer that keeps windowed production, penalties, declarations and measured payouts.
+    /// An indexer that supplies windowed production, declarations and measured payouts, and
+    /// penalty records where provided.
     Indexer,
     /// A node's relay API, which has only lifetime counters: production comes from the lifetime
     /// produced and missed block counts and, for a validator seated now, seated days from the
@@ -196,7 +197,7 @@ pub struct ValidatorRecord {
     pub voters: u32,
     /// Production over the window, or `None` when unknown.
     pub production: Option<Production>,
-    /// Penalties, or `None` when the source keeps no penalty record.
+    /// Penalties, or `None` when the snapshot carries no penalty record.
     pub penalties: Option<Penalties>,
     /// Declarations, or `None` when the validator declared nothing or the source has none.
     pub declarations: Option<Declarations>,
@@ -205,6 +206,10 @@ pub struct ValidatorRecord {
     /// The share of the vote weight, in basis points, from accounts funded directly by the
     /// validator's account, or `None` when unknown. Shown on the review screen.
     pub self_funded_weight_bp: Option<u16>,
+    /// Whether the relay that will receive the vote would refuse one naming this validator
+    /// because its node has not been seen running (`vote_offline` on `/validator` and
+    /// `/validator/list`), or `None` when the source does not report it.
+    pub vote_offline: Option<bool>,
 }
 
 impl ValidatorRecord {
@@ -263,7 +268,7 @@ pub enum SnapshotError {
         /// The name.
         name: String,
     },
-    /// Two records have the same address.
+    /// Two records have the same address (ignoring ASCII letter case).
     DuplicateAddress {
         /// The address.
         address: String,
@@ -339,7 +344,7 @@ impl SnapshotError {
     /// The structured details of the error, as a JSON object: `reason` ([`SnapshotError::as_str`])
     /// and the problem's values, `days`, `name`, `address`, `count` and `maximum` for too many
     /// records, or `name` and `field` for an inconsistent record, where `field` is the record's field as the TypeScript SDK names it
-    /// (`production`, `seatedDaysInWindow`, `registeredHeight` or `selfFundedWeightBp`).
+    /// (`rank`, `production`, `seatedDaysInWindow`, `registeredHeight` or `selfFundedWeightBp`).
     /// The keys of each reason are part of the API.
     pub fn details(&self) -> Value {
         let reason = self.as_str();
@@ -370,10 +375,11 @@ impl SnapshotError {
 
 impl VoteSnapshot {
     /// Check that the snapshot can be used: a 30-day window, seats and a block time, at most
-    /// [`MAX_RECORDS`] records, unique valid names and unique addresses, and consistent records
-    /// (forged at most assigned, and assigned at most 2^53 - 1; seated days within the window,
-    /// registration not after the snapshot, shares at most 10,000 basis points). A resignation
-    /// can precede the change that removes a validator from the roster.
+    /// [`MAX_RECORDS`] records, unique valid names and unique addresses (ignoring ASCII letter
+    /// case), positive unique ranks when present, and consistent records (forged at most assigned,
+    /// and assigned at most 2^53 - 1; seated days within the window, registration not after the
+    /// snapshot, shares at most 10,000 basis points). Seat membership stays independent of rank,
+    /// and a resignation can precede the change that removes a validator from the roster.
     pub fn validate(&self) -> Result<(), SnapshotError> {
         if self.records.len() > MAX_RECORDS {
             return Err(SnapshotError::TooManyRecords {
@@ -394,6 +400,7 @@ impl VoteSnapshot {
         }
         let mut names: Vec<&str> = Vec::with_capacity(self.records.len());
         let mut addresses: Vec<&str> = Vec::with_capacity(self.records.len());
+        let mut ranks: Vec<(u32, &str)> = Vec::with_capacity(self.records.len());
         for record in &self.records {
             if !is_solar_compatible_name(&record.name) {
                 return Err(SnapshotError::InvalidName {
@@ -404,6 +411,9 @@ impl VoteSnapshot {
                 name: record.name.clone(),
                 field,
             };
+            if record.rank == Some(0) {
+                return Err(inconsistent("rank"));
+            }
             // Counts above 2^53 - 1 exist on no chain, and would not cross into JavaScript
             // exactly: the same data would be judged differently there.
             if record
@@ -429,6 +439,9 @@ impl VoteSnapshot {
             }
             names.push(&record.name);
             addresses.push(&record.address);
+            if let Some(rank) = record.rank {
+                ranks.push((rank, &record.name));
+            }
         }
         names.sort_unstable();
         if let Some(name) = first_repeat(&names) {
@@ -436,10 +449,23 @@ impl VoteSnapshot {
                 name: name.to_owned(),
             });
         }
-        addresses.sort_unstable();
-        if let Some(address) = first_repeat(&addresses) {
+        addresses.sort_by(|a, b| cmp_ascii_case(a, b));
+        if let Some(address) = addresses.windows(2).find_map(|pair| match pair {
+            [a, b] if a.eq_ignore_ascii_case(b) => Some(*a),
+            _ => None,
+        }) {
             return Err(SnapshotError::DuplicateAddress {
                 address: address.to_owned(),
+            });
+        }
+        ranks.sort_by_key(|(rank, _)| *rank);
+        if let Some(name) = ranks.windows(2).find_map(|pair| match pair {
+            [(a, _), (b, name)] if a == b => Some(*name),
+            _ => None,
+        }) {
+            return Err(SnapshotError::Inconsistent {
+                name: name.to_owned(),
+                field: "rank",
             });
         }
         Ok(())
@@ -451,10 +477,12 @@ impl VoteSnapshot {
     }
 
     /// Whether an account may vote: [`Voter::Validator`] when the address belongs to a validator
-    /// that has not resigned for good, else [`Voter::Ordinary`].
+    /// that has not resigned for good, else [`Voter::Ordinary`]. Addresses are compared without
+    /// regard to ASCII letter case.
     pub fn voter(&self, address: &str) -> Voter {
         let is_validator = self.records.iter().any(|record| {
-            record.address == address && record.status != ValidatorStatus::ResignedPermanent
+            record.address.eq_ignore_ascii_case(address)
+                && record.status != ValidatorStatus::ResignedPermanent
         });
         if is_validator {
             Voter::Validator
@@ -484,7 +512,8 @@ impl VoteSnapshot {
     /// Build a snapshot from a node's relay data, marked [`SnapshotSource::RelayApproximate`].
     ///
     /// Production is the lifetime produced blocks against produced plus missed; the status follows
-    /// the resignation and current roster. Seated days are approximated only for a validator
+    /// the resignation and current roster, and `vote_offline` is kept as the relay reports it.
+    /// Seated days are approximated only for a validator
     /// seated now, as the days since its first forged block, at most the window, and zero for a
     /// validator that never forged. A validator not seated now that forged at some time has
     /// unknown seated days, since relay data keeps no seat history: one seat held for a single
@@ -555,6 +584,7 @@ impl VoteSnapshot {
                 declarations: None,
                 payouts: None,
                 self_funded_weight_bp: None,
+                vote_offline: validator.vote_offline,
             });
         }
         snapshot
@@ -631,7 +661,8 @@ impl VoteSnapshot {
     /// seconds (the part of a day not completed does not count); a measured payout is the
     /// payout per weight in parts per billion, and a validator whose payout per weight the
     /// indexer leaves out (no weight-days, or a value above 2^53 - 1) has no measured payouts
-    /// here. The indexer keeps no penalty record before finality, so there are no penalties.
+    /// here. The indexer's `/validator/snapshot` route does not include penalty records, so
+    /// `penalties` is left `None` here.
     ///
     /// The snapshot is checked ([`VoteSnapshot::validate`]) before it is returned; a count too
     /// large for its field is [`SnapshotError::Inconsistent`].
@@ -685,6 +716,7 @@ impl VoteSnapshot {
                 declarations: validator.declarations.clone(),
                 payouts,
                 self_funded_weight_bp: Some(self_funded),
+                vote_offline: None,
             });
         }
         let snapshot = VoteSnapshot {
@@ -706,6 +738,13 @@ fn first_repeat<'a>(sorted: &[&'a str]) -> Option<&'a str> {
         [a, b] if a == b => Some(*a),
         _ => None,
     })
+}
+
+/// Compare two strings without regard to ASCII letter case.
+fn cmp_ascii_case(a: &str, b: &str) -> core::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 /// Whether an account may cast a vote under the rules that forbid validator accounts to vote.
@@ -755,6 +794,10 @@ pub struct RelayValidator {
     /// The height of the first block the validator forged, or `None` when not looked up or
     /// when it never forged.
     pub first_forged_height: Option<u64>,
+    /// Whether the relay would refuse a vote naming this validator because its node has not been
+    /// seen running (`vote_offline` on `/validator/list`), or `None` when the relay does not
+    /// report it.
+    pub vote_offline: Option<bool>,
 }
 
 /// A node's relay data at one height.
@@ -793,6 +836,7 @@ mod tests {
             declarations: None,
             payouts: None,
             self_funded_weight_bp: None,
+            vote_offline: None,
         }
     }
 
@@ -809,7 +853,9 @@ mod tests {
 
     #[test]
     fn validation() {
-        assert_eq!(snapshot(vec![record("a"), record("b")]).validate(), Ok(()));
+        let mut second = record("b");
+        second.rank = Some(2);
+        assert_eq!(snapshot(vec![record("a"), second]).validate(), Ok(()));
         let mut bad = snapshot(vec![record("a"), record("a")]);
         assert!(matches!(
             bad.validate(),
@@ -846,7 +892,17 @@ mod tests {
                 format!("v{}{}{}", letter(676), letter(26), letter(1))
             })
             .collect();
-        let many = snapshot(names.iter().map(|name| record(name)).collect());
+        let ranked = |names: &[String]| {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| ValidatorRecord {
+                    rank: Some(u32::try_from(i + 1).unwrap()),
+                    ..record(name)
+                })
+                .collect()
+        };
+        let many = snapshot(ranked(&names));
         assert_eq!(
             many.validate(),
             Err(SnapshotError::TooManyRecords {
@@ -858,12 +914,7 @@ mod tests {
             many.validate().unwrap_err().details(),
             json!({ "reason": "too-many-records", "count": MAX_RECORDS + 1, "maximum": MAX_RECORDS })
         );
-        let most = snapshot(
-            names[..MAX_RECORDS]
-                .iter()
-                .map(|name| record(name))
-                .collect(),
-        );
+        let most = snapshot(ranked(&names[..MAX_RECORDS]));
         assert_eq!(most.validate(), Ok(()));
         // Counts beyond 2^53 - 1 do not cross into JavaScript exactly, so the same data would
         // be judged differently there.

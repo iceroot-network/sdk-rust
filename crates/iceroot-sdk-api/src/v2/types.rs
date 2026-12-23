@@ -256,6 +256,38 @@ pub struct WitnessEntry {
     pub key_id: Option<Hash32>,
 }
 
+/// Whether the node still holds the original witnesses of a history entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WitnessStatus {
+    /// The original witness entries are available.
+    Full,
+    /// Only a digest of the witnesses and any carried key remain.
+    Sealed,
+}
+
+/// Per-asset totals of a block or transaction when the asset layer is in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetTotal {
+    /// The asset's currency.
+    pub currency: Currency,
+    /// Units issued by an `ASSET_CREATE` (the new asset's total supply).
+    #[serde(with = "dec")]
+    pub issued: u128,
+    /// Units burned by a `BURN`.
+    #[serde(with = "dec")]
+    pub burned: u128,
+    /// Units exited by an `ASSET_EXIT`.
+    #[serde(with = "dec")]
+    pub exited: u128,
+    /// Units that left an account's balance for escrow or a swap.
+    #[serde(with = "dec")]
+    pub outflow: u128,
+    /// Units credited to an account by creation, claim, refund, or swap.
+    #[serde(with = "dec")]
+    pub inflow: u128,
+}
+
 /// The description of a transaction submitted by an account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransactionDetails {
@@ -281,12 +313,26 @@ pub struct TransactionDetails {
     pub fee: u128,
     /// The memo text, which a client displays escaped and never interprets.
     pub memo: String,
-    /// The length of the whole transaction in bytes.
-    pub size: u64,
+    /// Original length in bytes, absent when sealing leaves it ambiguous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// The operation's body in the view form.
     pub body: Value,
-    /// The witness entries.
-    pub witness: Vec<WitnessEntry>,
+    /// Witness entries, absent on sealed transactions. An empty list is a known empty witness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness: Option<Vec<WitnessEntry>>,
+    /// How the node stores this transaction, present with history v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_status: Option<WitnessStatus>,
+    /// Unsigned transaction in hexadecimal. Never pass this to a signed transaction decoder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsigned: Option<String>,
+    /// Digest of the original witness bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_digest: Option<Hash32>,
+    /// Public key in hexadecimal when the first send carried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_key: Option<String>,
     /// `tip - height + 1`; absent in the pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<u64>,
@@ -294,9 +340,54 @@ pub struct TransactionDetails {
     /// finalized height of the answering process. Absent in the pool and on every other network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finalized: Option<bool>,
-    /// The whole transaction in hexadecimal, only when asked for.
+    /// The whole transaction in hexadecimal, only when requested and still available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// Per-asset totals of this transaction, ordered by asset id, when the asset layer is in
+    /// force; absent before activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_totals: Option<Vec<AssetTotal>>,
+}
+
+impl TransactionDetails {
+    /// Whether the original signed bytes have been discarded.
+    pub fn is_sealed(&self) -> bool {
+        self.witness_status == Some(WitnessStatus::Sealed)
+    }
+}
+
+// Preserve the required fields of a legacy or full answer. A sealed projection must never
+// expose purported signed bytes, even when the caller requested raw transactions.
+fn transaction_details<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Box<TransactionDetails>, D::Error> {
+    use serde::de::Error;
+    let details = Box::<TransactionDetails>::deserialize(deserializer)?;
+    if details.is_sealed() {
+        if details.witness.is_some() || details.raw.is_some() {
+            return Err(D::Error::custom(
+                "sealed transaction contains witnesses or raw bytes",
+            ));
+        }
+    } else if details.witness.is_none() || details.size.is_none() {
+        return Err(D::Error::custom("transaction lacks witnesses or size"));
+    }
+    let hex = |text: &str| !text.is_empty() && super::records::lower_hex(text);
+    if details.witness_status.is_some()
+        && (!details.unsigned.as_deref().is_some_and(hex)
+            || details.witness_digest.is_none()
+            || details.carried_key.as_deref().is_some_and(|key| !hex(key)))
+    {
+        return Err(D::Error::custom("invalid transaction history fields"));
+    }
+    if let Some(totals) = &details.asset_totals
+        && !totals.windows(2).all(|pair| {
+            matches!(pair, [a, b] if a.currency.metadata.asset_id < b.currency.metadata.asset_id)
+        })
+    {
+        return Err(D::Error::custom("asset_totals are not ordered by asset id"));
+    }
+    Ok(details)
 }
 
 /// The block-level transaction's metadata.
@@ -311,8 +402,8 @@ pub struct BlockLevel {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum TransactionMetadata {
     /// A transaction of an account.
-    Transaction(Box<TransactionDetails>),
-    /// The block-level transaction (rewards and donations).
+    Transaction(#[serde(deserialize_with = "transaction_details")] Box<TransactionDetails>),
+    /// The block-level transaction (rewards and protocol-level funding, `DONATION`).
     Block(BlockLevel),
 }
 
@@ -433,18 +524,44 @@ pub struct Peer {
     pub metadata: Map<String, Value>,
 }
 
-/// Whether a node is catching up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// The sync stage of a node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum SyncStage {
     /// Not catching up.
     Idle,
     /// Catching up.
     Syncing,
+    /// Holding below an activation the node's software does not know.
+    UpgradeRequired,
+    /// A stage a later release adds.
+    Other(String),
+}
+
+impl From<String> for SyncStage {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "idle" => SyncStage::Idle,
+            "syncing" => SyncStage::Syncing,
+            "upgrade_required" => SyncStage::UpgradeRequired,
+            _ => SyncStage::Other(name),
+        }
+    }
+}
+
+impl From<SyncStage> for String {
+    fn from(stage: SyncStage) -> String {
+        match stage {
+            SyncStage::Idle => "idle".to_owned(),
+            SyncStage::Syncing => "syncing".to_owned(),
+            SyncStage::UpgradeRequired => "upgrade_required".to_owned(),
+            SyncStage::Other(name) => name,
+        }
+    }
 }
 
 /// The sync state of a node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncStatus {
     /// The height of the last applied block.
     pub current_index: u64,
@@ -453,7 +570,8 @@ pub struct SyncStatus {
     pub target_index: Option<u64>,
     /// The stage.
     pub stage: SyncStage,
-    /// True when `current_index` is not below `target_index`.
+    /// True when `current_index` is not below `target_index`, the node's tip is current, and it
+    /// is not holding for an upgrade.
     pub synced: bool,
 }
 
@@ -607,6 +725,9 @@ pub struct Options {
     pub allow: Allow,
     /// The formats and operations at the next height.
     pub metadata: OptionsMetadata,
+    /// History versions this server accepts on block reads and transaction searches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_versions: Option<Vec<u32>>,
 }
 
 /// The token of a network.
@@ -810,7 +931,7 @@ pub struct AccountBalance {
 pub struct BalanceGroup {
     /// The balances of this kind.
     pub balances: Vec<Amount>,
-    /// `spendable` today.
+    /// `spendable`, and where locks are in force `locked_as_sender` or `locked_as_recipient`.
     pub balance_type: String,
     /// Fields per kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]

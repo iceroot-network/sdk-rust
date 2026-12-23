@@ -31,7 +31,8 @@
 //! [`Indexer::events_blocks`](super::Indexer) or a search and carries on from the stream.
 //!
 //! The request always carries `epoch` (empty on the first connection), so the indexer's `hello`
-//! lets the client keep the file's epoch and detect a file that was built again.
+//! lets the client keep the file's epoch and detect a file that was built again. In-place
+//! history conversion keeps the epoch. A rebuilt index uses the same reset path as any new file.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -585,8 +586,8 @@ impl StreamRequest {
 /// What to do when a connection of the stream ended or failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconnect {
-    /// Milliseconds to wait before the request: the indexer's last `retry`, or
-    /// [`DEFAULT_RETRY_MS`], at most [`MAX_RETRY_MS`].
+    /// Milliseconds to wait before the request: the wait of a refused [`EventStream::open`],
+    /// else the indexer's last `retry`, or [`DEFAULT_RETRY_MS`], at most [`MAX_RETRY_MS`].
     pub delay_ms: u64,
     /// Where the next connection resumes.
     pub cursor: StreamCursor,
@@ -629,6 +630,7 @@ pub struct EventStream {
     request: StreamRequest,
     parser: SseParser,
     cursor: StreamCursor,
+    refused_ms: Option<u64>,
     expected_next: Option<u64>,
     hello_seen: bool,
     reset_seen: bool,
@@ -652,6 +654,7 @@ impl EventStream {
             parser: SseParser::new(),
             expected_next: cursor.last_id.and_then(|id| id.checked_add(1)),
             cursor,
+            refused_ms: None,
             hello_seen: false,
             reset_seen: false,
             id_seen: false,
@@ -680,7 +683,8 @@ impl EventStream {
     /// answer is read here and never pushed.
     ///
     /// A `Retry-After` of the answer (or the `retry_after_seconds` of a rate limit) becomes the
-    /// delay of the next [`reconnect`](EventStream::reconnect), at most [`MAX_RETRY_MS`].
+    /// delay of the next [`reconnect`](EventStream::reconnect) only, at most [`MAX_RETRY_MS`]; it
+    /// is not stored in [`StreamCursor`], which keeps only the indexer's own `retry`.
     ///
     /// # Errors
     ///
@@ -698,16 +702,16 @@ impl EventStream {
                     .header("Retry-After")
                     .and_then(|text| text.trim().parse::<u64>().ok()),
             };
-            if let Some(seconds) = wait {
-                self.cursor.retry_ms = Some(seconds.saturating_mul(1_000).min(MAX_RETRY_MS));
-            }
+            self.refused_ms = wait.map(|seconds| seconds.saturating_mul(1_000).min(MAX_RETRY_MS));
             Err(error)
         } else if response
             .header("Content-Type")
             .is_some_and(event_stream_type)
         {
+            self.refused_ms = None;
             Ok(())
         } else {
+            self.refused_ms = None;
             Err(Error::bad(
                 status,
                 "the answer is not an event stream (Content-Type text/event-stream)",
@@ -732,8 +736,8 @@ impl EventStream {
     /// delay is at least [`DEFAULT_RETRY_MS`] after a failure.
     pub fn reconnect(&self) -> Reconnect {
         let advised = self
-            .cursor
-            .retry_ms
+            .refused_ms
+            .or(self.cursor.retry_ms)
             .unwrap_or(DEFAULT_RETRY_MS)
             .clamp(MIN_RETRY_MS, MAX_RETRY_MS);
         Reconnect {

@@ -176,6 +176,7 @@ fn seated_seconds_count_whole_days() {
 #[test]
 fn a_payout_the_indexer_leaves_without_a_per_weight_figure_is_not_a_measured_payout() {
     let mut none = validator("none");
+    none.rank = Some(2);
     none.payouts = Some(IndexerPayouts {
         intervals: 2,
         per_weight_ppb: None,
@@ -272,6 +273,7 @@ fn relay_of(validators: &[IndexerValidator]) -> RelaySnapshot {
                 missed_blocks: Some(v.production.assigned - v.production.forged),
                 registered_height: Some(v.registration_height),
                 first_forged_height: None,
+                vote_offline: None,
             })
             .collect(),
     }

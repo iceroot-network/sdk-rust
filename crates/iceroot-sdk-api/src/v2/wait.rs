@@ -15,6 +15,11 @@
 //! | `InBlock(block)` | [`Api::block_transaction`](super::Api::block_transaction) with `block` | [`WaitFinal::in_block`] |
 //! | `Status` | [`Api::status`](super::Api::status) | [`WaitFinal::status`] |
 //!
+//! Decode options on the indexer and relay separately. Both history reads use the version
+//! advertised by the corresponding client. A sans-IO host can use
+//! [Call::history_retry](super::Call::history_retry) before handing the result to the machine.
+//! Pass the final result, including any refusal or decoding error, to the step that asked.
+//!
 //! A host that already knows the block starts with [`WaitFinal::in_block_of`]. A host with an
 //! event stream feeds a `block.finalized` notice to [`WaitFinal::finalized_block`] and
 //! `/finality/stall` answers to [`WaitFinal::stall`]; neither is needed.
@@ -44,7 +49,7 @@
 //! it as `true`.
 
 use super::TransactionSearchAnswer;
-use super::error::{Error, ErrorCode};
+use super::error::{Error, ErrorCode, NOT_A_NODE_ERROR};
 use super::finality::{FinalityStall, StallState};
 use super::scalar::Hash32;
 use super::types::{BlockIdentifier, Status, TransactionAnswer, TransactionMetadata};
@@ -173,17 +178,26 @@ impl WaitFinal {
         self.phase = Phase::Stopped(Stop::Failed(error.clone()));
     }
 
-    /// Whether `error` is one repeating the request may mend, as the node marks it (a rate limit,
-    /// a node that is syncing, `unavailable`, an indexer that is behind).
+    /// Whether `error` is one repeating the request may mend: a rate limit, an error the node
+    /// marks retriable (`node_syncing`, `unavailable`, `indexer_behind`), or a non-node-error
+    /// HTTP 502, 503 or 504 answer from a web server in front of the relay (following the same
+    /// rules as the node's own 503). A node error that contradicts its HTTP status or message is
+    /// not transient and still stops the wait.
     fn transient(error: &Error) -> bool {
-        error.is_retryable()
+        match error {
+            Error::BadResponse { status, detail } => {
+                matches!(status, 502..=504) && detail == NOT_A_NODE_ERROR
+            }
+            error => error.is_retryable(),
+        }
     }
 
     fn is_not_found(error: &Error) -> bool {
         matches!(
             error,
             Error::Node(node)
-                if matches!(node.code, ErrorCode::TransactionNotFound | ErrorCode::BlockNotFound)
+                if node.status == 404
+                    && matches!(node.code, ErrorCode::TransactionNotFound | ErrorCode::BlockNotFound)
         )
     }
 
@@ -207,7 +221,8 @@ impl WaitFinal {
 
     /// The answer to [`Want::Locate`]. A search that finds the transaction names its block; one
     /// that does not (the index may not have reached it yet, or it was dropped) sends the machine
-    /// back to the pool.
+    /// back to the pool. Even a finalized search row only locates the block. The relay's
+    /// transaction read must confirm finality.
     pub fn located(&mut self, answer: &Result<TransactionSearchAnswer, Error>) -> Next {
         if self.phase == Phase::Locate {
             match answer {
@@ -230,8 +245,9 @@ impl WaitFinal {
 
     /// The answer to [`Want::InBlock`]: the transaction as its block shows it.
     ///
-    /// `finalized: true` ends the wait. `false` waits for the finalized height to reach the
-    /// block. No member at all is a network that does not enforce finality
+    /// Only the row's own `finalized: true` ends the wait as final, including for a sealed
+    /// transaction whose original signed bytes are unavailable. `false` waits for the finalized
+    /// height to reach the block. No member at all is a network that does not enforce finality
     /// ([`Stop::NotEnforced`]). A block or a transaction that is not found means the block is
     /// gone: the machine looks for the transaction again, from the pool.
     pub fn in_block(&mut self, answer: &Result<TransactionAnswer, Error>) -> Next {
@@ -266,7 +282,9 @@ impl WaitFinal {
     ///
     /// The machine reads the transaction again once the finalized height has reached its block,
     /// and also when the tip is below its block (the block may have been replaced). An answer
-    /// without `finalized_height` is a network that does not enforce finality.
+    /// without `finalized_height` is a network that does not enforce finality. A relay holding for
+    /// an unknown activation (`SyncStage::UpgradeRequired`) or reporting a future sync stage keeps
+    /// the wait polling `Want::Status` while `finalized_height` stays below the block.
     pub fn status(&mut self, answer: &Result<Status, Error>) -> Next {
         match answer {
             Ok(status) => {

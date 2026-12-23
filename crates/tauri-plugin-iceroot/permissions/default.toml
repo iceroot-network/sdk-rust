@@ -2,10 +2,7 @@
 
 [default]
 description = """
-Every command of the SDK but one, and but the validator's own (`allow-id-draft-validator-resign`, `-register`, `-update` and `allow-id-draft-share-declare`, which a desktop application grants itself): recovery phrases, the vote library, the keystore, ownership
-proofs (in a build with the feature `legacy`) and the ID chain's keys, links, transactions and
-name authorizations. Reading the recovery phrase out of a keystore, which only a backup screen
-needs, is `allow-keystore-decrypt`.
+Every command of the SDK except `allow-keystore-decrypt`, the validator's own (`allow-id-draft-validator-resign`, `-register`, `-update` and `allow-id-draft-share-declare`, which a desktop application grants itself), and the other `wallet_*` commands (`wallet_phrase_*`, `wallet_seal_*`, `wallet_unlock`, `wallet_reveal`, `wallet_export`, `wallet_restore`, which a wallet application grants itself): recovery phrases, the vote library, the keystore, ownership proofs (in a build with the feature `legacy`), locking the webview's wallets (`allow-wallet-lock`), and the ID chain's keys, links, transactions and name authorizations. Reading the recovery phrase out of a keystore, which only a backup screen needs, is `allow-keystore-decrypt`.
 """
 permissions = [
     "allow-version",
@@ -30,6 +27,7 @@ permissions = [
     "allow-id-key-info",
     "allow-id-key-release",
     "allow-id-account-signer",
+    "allow-wallet-lock",
     "allow-id-link-open",
     "allow-id-link-close",
     "allow-id-pending-nonce",

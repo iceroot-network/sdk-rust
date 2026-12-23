@@ -803,6 +803,194 @@ fn account_received_refuses_an_issue_row_with_a_sender_plain_word_edit() {
 }
 
 #[test]
+fn account_received_accepts_asset_group_and_future_kinds_hand_written_from_the_spec() {
+    let indexer = indexer();
+    let gold = json!({
+        "symbol": "GLD",
+        "decimals": 6,
+        "metadata": { "asset_id": "22".repeat(32) }
+    });
+    let root = json!({
+        "symbol": "ROOT",
+        "decimals": 18,
+        "metadata": { "asset_id": "00".repeat(32) }
+    });
+    let block_hash = "a6e1edb0c522f458fa609ad9d1c8afbc3690da80b37ff91f383bbfbf6d48ccbe";
+    let genesis_hash = GENESIS;
+    let row = |height: u64,
+               block: &str,
+               tx: &str,
+               index: u64,
+               kind: &str,
+               sender: Option<&str>,
+               currency: &Value,
+               amount: &str| {
+        let mut entry = json!({
+            "block_identifier": { "index": height, "hash": block },
+            "timestamp": if height == 1 { 1767225600000_u64 } else { 1767225608000_u64 },
+            "transaction_identifier": { "hash": tx },
+            "index": index,
+            "kind": kind,
+            "address": ALICE,
+            "amount": { "value": amount, "currency": currency }
+        });
+        if let Some(sender) = sender {
+            entry["sender"] = json!(sender);
+        }
+        entry
+    };
+
+    // Default query (`kinds` omitted): all five asset-group transaction kinds plus a future kind
+    // and genesis `issue`, newest first (`packages/indexer/src/received.rs`, `assets.rs`).
+    let answer_json = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [
+            row(2, block_hash, &"66".repeat(32), 5, "future_credit", None, &gold, "10"),
+            row(2, block_hash, &"55".repeat(32), 4, "swap", Some(BOB), &root, "25"),
+            row(2, block_hash, &"44".repeat(32), 3, "htlc_refund", Some(ALICE), &gold, "30"),
+            row(2, block_hash, &"33".repeat(32), 2, "htlc_claim", Some(BOB), &gold, "40"),
+            row(2, block_hash, &"22".repeat(32), 1, "time_lock_claim", Some(BOB), &gold, "100"),
+            row(2, block_hash, &"11".repeat(32), 0, "asset_create", Some(BOB), &gold, "200"),
+            row(1, genesis_hash, "11d2fd5720628553308b0008d5b4b746246847f1e2426da7161a0a7887ef266c", 0, "issue", None, &root, "1000"),
+        ],
+        "total_count": 7
+    });
+    let call = indexer
+        .account_received(ALICE, &ReceivedQuery::default(), Paging::first())
+        .unwrap();
+    let decoded = call
+        .decode(&Response::new(200, answer_json.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), answer_json);
+    let kinds: Vec<&ReceivedKind> = decoded.rows.iter().map(|r| &r.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &ReceivedKind::Other("future_credit".to_owned()),
+            &ReceivedKind::Swap,
+            &ReceivedKind::HtlcRefund,
+            &ReceivedKind::HtlcClaim,
+            &ReceivedKind::TimeLockClaim,
+            &ReceivedKind::AssetCreate,
+            &ReceivedKind::Issue,
+        ]
+    );
+    for kind in [
+        ReceivedKind::AssetCreate,
+        ReceivedKind::TimeLockClaim,
+        ReceivedKind::HtlcClaim,
+        ReceivedKind::HtlcRefund,
+        ReceivedKind::Swap,
+    ] {
+        assert!(kind.is_transaction_borne() && kind.has_sender());
+    }
+    assert!(ReceivedKind::Issue.is_transaction_borne() && !ReceivedKind::Issue.has_sender());
+    assert!(!ReceivedKind::Donation.is_transaction_borne() && !ReceivedKind::Donation.has_sender());
+    assert!(!ReceivedKind::Reward.is_transaction_borne() && !ReceivedKind::Reward.has_sender());
+
+    // The five asset-group kinds can be asked for by name.
+    let asset_query = ReceivedQuery {
+        kinds: vec![
+            ReceivedKind::AssetCreate,
+            ReceivedKind::TimeLockClaim,
+            ReceivedKind::HtlcClaim,
+            ReceivedKind::HtlcRefund,
+            ReceivedKind::Swap,
+        ],
+        ..ReceivedQuery::default()
+    };
+    let named_call = indexer
+        .account_received(ALICE, &asset_query, Paging::first())
+        .unwrap();
+    assert_eq!(
+        body_of(&named_call, "/account/received")["kinds"],
+        json!([
+            "asset_create",
+            "time_lock_claim",
+            "htlc_claim",
+            "htlc_refund",
+            "swap"
+        ])
+    );
+    let only_assets = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [
+            row(2, block_hash, &"55".repeat(32), 4, "swap", Some(BOB), &root, "25"),
+            row(2, block_hash, &"44".repeat(32), 3, "htlc_refund", Some(ALICE), &gold, "30"),
+            row(2, block_hash, &"33".repeat(32), 2, "htlc_claim", Some(BOB), &gold, "40"),
+            row(2, block_hash, &"22".repeat(32), 1, "time_lock_claim", Some(BOB), &gold, "100"),
+            row(2, block_hash, &"11".repeat(32), 0, "asset_create", Some(BOB), &gold, "200"),
+        ],
+        "total_count": 5
+    });
+    assert!(
+        named_call
+            .decode(&Response::new(200, only_assets.to_string()))
+            .is_ok()
+    );
+
+    // Every asset-group kind must carry a valid sender address.
+    for kind in [
+        "asset_create",
+        "time_lock_claim",
+        "htlc_claim",
+        "htlc_refund",
+        "swap",
+    ] {
+        let missing_sender = json!({
+            "block_identifier": { "index": 2, "hash": block_hash },
+            "timestamp": 1767225608000_u64,
+            "rows": [row(2, block_hash, &"aa".repeat(32), 0, kind, None, &gold, "50")],
+            "total_count": 1
+        });
+        refused(
+            call.decode(&Response::new(200, missing_sender.to_string())),
+            "conditions asked for",
+        );
+    }
+
+    // A future kind with a sender is accepted if the sender address is valid, and refused if not.
+    let future_with_sender = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [row(2, block_hash, &"66".repeat(32), 0, "future_credit", Some(BOB), &gold, "10")],
+        "total_count": 1
+    });
+    assert!(
+        call.decode(&Response::new(200, future_with_sender.to_string()))
+            .is_ok()
+    );
+    let future_bad_sender = json!({
+        "block_identifier": { "index": 2, "hash": block_hash },
+        "timestamp": 1767225608000_u64,
+        "rows": [row(2, block_hash, &"66".repeat(32), 0, "future_credit", Some("not-an-address"), &gold, "10")],
+        "total_count": 1
+    });
+    refused(
+        call.decode(&Response::new(200, future_bad_sender.to_string())),
+        "conditions asked for",
+    );
+
+    // When specific kinds were requested, an unrequested future kind is still refused.
+    let only_transfer = indexer
+        .account_received(
+            ALICE,
+            &ReceivedQuery {
+                kinds: vec![ReceivedKind::Transfer],
+                ..ReceivedQuery::default()
+            },
+            Paging::first(),
+        )
+        .unwrap();
+    refused(
+        only_transfer.decode(&Response::new(200, future_with_sender.to_string())),
+        "conditions asked for",
+    );
+}
+
+#[test]
 fn account_keys_reads_the_key_history_in_order_hand_written_from_the_spec() {
     let indexer = indexer();
     let call = indexer.account_keys(ALICE, false, Some(1), None).unwrap();
@@ -1316,6 +1504,38 @@ fn validator_snapshot_is_read_for_a_vote_hand_written_from_the_spec() {
             d["validators"][1]["name"] = json!("exampleval");
         },
     )));
+}
+
+#[test]
+fn validator_snapshot_refuses_duplicate_ranks_on_a_page() {
+    let indexer = indexer();
+    let call = indexer.validator_snapshot(None, page(0, 100));
+    bad(call.decode(&plain_value_edit(
+        "indexer-validator-snapshot.two.answer.json",
+        |d| {
+            d["validators"][1]["rank"] = json!(1);
+        },
+    )));
+    // Distinct ranks and multiple unranked validators on the same page remain valid.
+    assert!(
+        call.decode(&plain_value_edit(
+            "indexer-validator-snapshot.two.answer.json",
+            |d| {
+                d["validators"][1]["rank"] = json!(2);
+            },
+        ))
+        .is_ok()
+    );
+    assert!(
+        call.decode(&plain_value_edit(
+            "indexer-validator-snapshot.two.answer.json",
+            |d| {
+                d["validators"][0]["rank"] = Value::Null;
+                d["validators"][1]["rank"] = Value::Null;
+            },
+        ))
+        .is_ok()
+    );
 }
 
 #[test]
@@ -1977,6 +2197,7 @@ fn a_donation_recipients_history_and_a_search_by_block_id_are_read() {
         .unwrap();
     let fixture = "indexer-search-transactions.live-devnet-donation-recipient.answer.json";
     let found: TransactionSearchAnswer = call.decode(&answer(fixture)).unwrap();
+    loses_nothing(fixture, &found);
     assert_eq!(found.transactions.len(), 5);
     assert_eq!(found.next_paging(page(0, 5)).unwrap(), Some(page(5, 5)));
     // A block-level transaction is searched by the id of its block.
@@ -1995,4 +2216,263 @@ fn a_donation_recipients_history_and_a_search_by_block_id_are_read() {
         found.transactions[0].transaction.metadata,
         TransactionMetadata::Block(_)
     ));
+}
+
+#[test]
+fn cleanup_lag_is_distinct_from_an_unavailable_index() {
+    for (file, lag) in [
+        ("sealed-v1/indexer-status.lag.json", 1),
+        ("sealed-v1/indexer-status.sealing.json", 0),
+    ] {
+        let status = status_of_unpinned(file);
+        loses_nothing(file, &status);
+        let progress = status.sealing.unwrap();
+        assert_eq!(progress.lag, lag);
+        assert_eq!(progress.primary_cursor - progress.index_cursor, lag);
+        status.reaches(2).unwrap();
+    }
+    let error = unchecked()
+        .status()
+        .decode(&Response::new(
+            503,
+            bytes("sealed-v1/error-indexer-unavailable.json"),
+        ))
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Node(node) if node.code == ErrorCode::Unavailable && node.retriable)
+    );
+}
+
+#[test]
+fn mixed_history_keeps_full_authority_rows_and_omits_ambiguous_sizes() {
+    let index = indexer();
+    for name in [
+        "sealed-v1/options.unconfigured.indexer.json",
+        "sealed-v1/options.history.indexer.json",
+    ] {
+        loses_nothing(name, &index.api().options().decode(&answer(name)).unwrap());
+    }
+    let search = TransactionSearch {
+        min_block: Some(2),
+        ..Default::default()
+    };
+    let page = index.search_transactions(&search, Paging::first()).unwrap();
+    let block = index.api().block(
+        PartialBlockIdentifier {
+            index: Some(2),
+            hash: None,
+        },
+        true,
+    );
+    let mut results = Vec::new();
+    for (page_name, block_name) in [
+        (
+            "sealed-v1/search.full-negotiated.json",
+            "sealed-v1/block.mixed-full.json",
+        ),
+        ("sealed-v1/search.mixed.json", "sealed-v1/block.mixed.json"),
+    ] {
+        let found = page.decode(&answer(page_name)).unwrap();
+        loses_nothing(page_name, &found);
+        let read = block.decode(&answer(block_name)).unwrap();
+        loses_nothing(block_name, &read);
+        let mut rows = read.block.transactions;
+        for row in &mut rows {
+            let TransactionMetadata::Transaction(details) = &mut row.metadata else {
+                panic!()
+            };
+            assert_eq!(details.raw.take().is_none(), details.is_sealed());
+        }
+        assert_eq!(rows.len(), 4);
+        assert!(
+            found
+                .transactions
+                .iter()
+                .map(|hit| &hit.transaction)
+                .eq(rows.iter().rev())
+        );
+        results.push(rows);
+    }
+    let mut expected = results.remove(0);
+    for (position, row) in expected.iter_mut().enumerate() {
+        let TransactionMetadata::Transaction(details) = &mut row.metadata else {
+            panic!()
+        };
+        if position == 2 {
+            assert_eq!(details.type_name, "SECOND_KEY_REGISTER");
+            continue;
+        }
+        details.witness_status = Some(iceroot_sdk_api::v2::WitnessStatus::Sealed);
+        details.witness = None;
+        if position != 0 {
+            details.size = None;
+        }
+    }
+    assert_eq!(expected, results[0]);
+}
+
+#[test]
+fn indexer_history_does_not_inherit_relay_options_and_retries_the_whole_page() {
+    let relay = indexer();
+    let index = indexer();
+    relay
+        .api()
+        .options()
+        .decode(&answer("sealed-v1/options.history.relay.json"))
+        .unwrap();
+    let search = TransactionSearch {
+        min_block: Some(2),
+        ..Default::default()
+    };
+    let make = || index.search_transactions(&search, Paging::first()).unwrap();
+    let call = make();
+    let legacy = r#"{"network_identifier":{"blockchain":"iceroot","network":"iceroot-devnet"},"min_block":2,"offset":0,"limit":100}"#;
+    assert_eq!(call.request().body(), Some(legacy));
+    let err = call
+        .decode(&Response::new(
+            400,
+            bytes("sealed-v1/error-search-history-version-required.json"),
+        ))
+        .unwrap_err();
+    let refresh = call.history_retry(&err).unwrap();
+    assert_eq!(refresh.options().path(), "/network/options");
+    let retry = refresh
+        .retry(&answer("sealed-v1/options.history.indexer.json"))
+        .unwrap();
+    assert_eq!(&retry, make().request());
+    assert_eq!(
+        body_of(&make(), "/search/transactions")["history_version"],
+        1
+    );
+    assert_eq!(
+        call.decode(&answer("sealed-v1/search.mixed.json"))
+            .unwrap()
+            .transactions
+            .len(),
+        4
+    );
+    let err = make()
+        .decode(&Response::new(
+            400,
+            bytes("sealed-v1/error-search-unknown-field.json"),
+        ))
+        .unwrap_err();
+    assert!(call.history_retry(&err).is_none());
+    assert_eq!(make().request().body(), Some(legacy));
+    assert_eq!(relay.api().history_version(), Some(1));
+}
+
+#[test]
+fn validator_rounds_keep_within_cutoff_ranking_rank_and_consensus_key_id() {
+    let indexer = indexer();
+    let id = ValidatorId::Name("exampleval".into());
+    let key_id = "3c1f6a0e9b7d4852a1c0e6f3d97b2845e0a6c1d7f39b8e24056ad1c7f3e9b802";
+    let call = indexer
+        .validator_rounds(&id, None, None, Paging::first())
+        .unwrap();
+
+    // By-slot rounds: seated entry with key id, unseated entry without key id, and an incumbent
+    // outside the cutoff (`within_cutoff: false`) that still holds a seat key id (`indexer.md` 2.9).
+    let mut doc = value("indexer-validator-rounds.answer.json");
+    let first = doc["rounds"][0].clone();
+    let mut round3 = first.clone();
+    round3["round"] = json!(3);
+    round3["rank"] = json!(1);
+    round3["within_cutoff"] = json!(true);
+    round3["seated"] = json!(true);
+    round3["ranking_rank"] = json!(1);
+    round3["consensus_key_id"] = json!(key_id);
+
+    let mut round2 = first.clone();
+    round2["round"] = json!(2);
+    round2["rank"] = json!(4);
+    round2["within_cutoff"] = json!(false);
+    round2["seated"] = json!(false);
+    round2["ranking_rank"] = json!(4);
+    round2["consensus_key_id"] = json!(key_id);
+
+    let mut round1 = first;
+    round1["round"] = json!(1);
+    round1["rank"] = json!(5);
+    round1["within_cutoff"] = json!(false);
+    round1["seated"] = json!(false);
+    round1["ranking_rank"] = json!(5);
+
+    doc["rounds"] = json!([round3, round2, round1]);
+    doc["total_count"] = json!(3);
+
+    let decoded = call.decode(&Response::new(200, doc.to_string())).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), doc);
+    assert_eq!(decoded.rounds[0].within_cutoff, Some(true));
+    assert_eq!(decoded.rounds[0].ranking_rank, Some(1));
+    assert_eq!(decoded.rounds[0].consensus_key_id, Hash32::from_hex(key_id));
+    assert_eq!(decoded.rounds[1].within_cutoff, Some(false));
+    assert_eq!(decoded.rounds[1].consensus_key_id, Hash32::from_hex(key_id));
+    assert_eq!(decoded.rounds[2].ranking_rank, Some(5));
+    assert_eq!(decoded.rounds[2].consensus_key_id, None);
+
+    // `within_cutoff` must agree with `seated`, `ranking_rank` must match `rank`, and
+    // `consensus_key_id` only appears on by-slot rounds alongside `ranking_rank`.
+    let mismatch_cutoff = plain_value_edit("indexer-validator-rounds.answer.json", |d| {
+        d["rounds"][0]["within_cutoff"] = json!(false);
+    });
+    bad(call.decode(&mismatch_cutoff));
+
+    let mismatch_rank = plain_value_edit("indexer-validator-rounds.answer.json", |d| {
+        d["rounds"][0]["ranking_rank"] = json!(2);
+    });
+    bad(call.decode(&mismatch_rank));
+
+    let key_without_ranking_rank = plain_value_edit("indexer-validator-rounds.answer.json", |d| {
+        d["rounds"][0]["consensus_key_id"] = json!(key_id);
+    });
+    bad(call.decode(&key_without_ranking_rank));
+}
+
+#[test]
+fn validator_snapshot_keeps_resignation_and_checks_its_rules() {
+    let indexer = indexer();
+    let call = indexer.validator_snapshot(None, Paging::first());
+
+    let mut with_height = value("indexer-validator-snapshot.answer.json");
+    with_height["validators"][0]["status"] = json!("resigned_temporary");
+    with_height["validators"][0]["resignation"] = json!({
+        "reason": "inactivity",
+        "height": 100,
+        "last_inactive_round": 25,
+        "earliest_revoke_height": 201
+    });
+    let decoded = call
+        .decode(&Response::new(200, with_height.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), with_height);
+
+    let mut with_null = with_height.clone();
+    with_null["validators"][0]["resignation"]["earliest_revoke_height"] = Value::Null;
+    let decoded_null = call
+        .decode(&Response::new(200, with_null.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded_null).unwrap(), with_null);
+
+    // `resignation` on an active validator or with invalid heights/rounds is refused.
+    let active_resign = plain_value_edit("indexer-validator-snapshot.answer.json", |d| {
+        d["validators"][0]["resignation"] = with_height["validators"][0]["resignation"].clone();
+    });
+    bad(call.decode(&active_resign));
+
+    let mut bad_earliest = with_height;
+    bad_earliest["validators"][0]["resignation"]["earliest_revoke_height"] = json!(100);
+    bad(call.decode(&Response::new(200, bad_earliest.to_string())));
+}
+
+#[test]
+fn indexer_status_keeps_release() {
+    let mut doc = value("indexer-status.answer.json");
+    doc["release"] = json!("v0.2.0-testnet.1");
+    let status = unchecked()
+        .status()
+        .decode(&Response::new(200, doc.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&status).unwrap(), doc);
+    assert_eq!(status.release.as_deref(), Some("v0.2.0-testnet.1"));
 }

@@ -80,6 +80,54 @@ pub(crate) struct HeldPhrase {
 pub(crate) struct HeldSigned {
     pub(crate) signed: Signed,
     pub(crate) link: u64,
+    /// An earlier send ended without a verdict (or stopped mid-send): the node may have the
+    /// transaction.
+    pub(crate) unsettled: bool,
+    /// Sends currently waiting on `/transaction/submit` for this signed transaction.
+    pub(crate) in_flight: usize,
+}
+
+/// Removes a registered send switch from [`Handles::sending`] when the send ends or is dropped.
+pub(crate) struct SendGuard<'a> {
+    state: &'a Iceroot,
+    label: &'a str,
+    send_id: u64,
+}
+
+impl Drop for SendGuard<'_> {
+    fn drop(&mut self) {
+        self.state.end_send(self.label, self.send_id);
+    }
+}
+
+/// Tracks an active `/transaction/submit` call for a signed transaction. If dropped before
+/// [`SubmitFlight::finish`] (for instance when the future is cancelled or aborted mid-request),
+/// the signed transaction is marked unsettled so a later refusal never says `NotSent`.
+pub(crate) struct SubmitFlight<'a> {
+    state: &'a Iceroot,
+    label: &'a str,
+    signed: u64,
+    armed: bool,
+}
+
+impl SubmitFlight<'_> {
+    pub(crate) fn finish(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for SubmitFlight<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.state.with(self.label, |handles| {
+            if let Some(held) = handles.signed.get_mut(&self.signed) {
+                held.in_flight = held.in_flight.saturating_sub(1);
+                held.unsettled = true;
+            }
+        });
+    }
 }
 
 /// The switch that stops a send that is waiting on the relay. A lock (or a page that goes away) turns
@@ -186,6 +234,20 @@ pub struct Iceroot {
 pub(crate) type Signers<'a> = Vec<(u8, &'a IdKey)>;
 
 impl Handles {
+    /// Takes out what a lock drops and moves the lock generation on. Only what is named here stays:
+    /// the page, its window and the links, which hold no secret. A field added later is dropped by
+    /// a lock unless it is named here too.
+    fn lock_page(&mut self) -> Self {
+        let kept = Self {
+            page: self.page,
+            lock: self.lock.saturating_add(1),
+            window: self.window.take(),
+            links: std::mem::take(&mut self.links),
+            ..Self::default()
+        };
+        std::mem::replace(self, kept)
+    }
+
     /// What signs for the number `id`: the account's address (none for a key alone, which is its
     /// own address's) and the (member, key) pairs. `KeyReleased` when the key, or a key the signer
     /// names, is gone.
@@ -205,6 +267,20 @@ impl Handles {
         }
         let key = self.id_keys.get(&id).ok_or_else(Error::key_released)?;
         Ok((None, vec![(0, key)]))
+    }
+
+    /// Whether this webview still shows `page` and no lock has run since it was captured.
+    pub(crate) fn is_current(&self, page: &Page) -> bool {
+        self.page == page.number && self.lock == page.lock
+    }
+
+    /// Refuses when this page already holds as many signed transactions as it may.
+    pub(crate) fn room_for_signed(&self) -> Result<()> {
+        if self.signed.len() >= MOST_HELD {
+            Err(Error::too_many("signed transactions"))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -232,6 +308,29 @@ impl Iceroot {
             })?,
         };
         Ok(iceroot_sdk_bindings::profile::from_json(&json)?)
+    }
+
+    /// The profile described by `named`, for commands that only inspect it: a saved profile id
+    /// when a source knows it, or the profile's JSON otherwise. Without a registered source `named`
+    /// is always JSON; with one, text that is neither a saved id nor a JSON object is refused with
+    /// `InvalidProfile`.
+    pub(crate) fn described(
+        &self,
+        data_dir: Option<&std::path::Path>,
+        named: &str,
+    ) -> Result<iceroot_sdk::Profile> {
+        if let Some(source) = &self.source {
+            if let Some(json) = source.profile(data_dir, named) {
+                return Ok(iceroot_sdk_bindings::profile::from_json(&json)?);
+            }
+            if !named.trim_start().starts_with('{') {
+                return Err(Error::coded(
+                    "InvalidProfile",
+                    "the profile is not one this wallet saved",
+                ));
+            }
+        }
+        Ok(iceroot_sdk_bindings::profile::from_json(named)?)
     }
 
     /// A new number for a handle, never used before in this process.
@@ -301,10 +400,12 @@ impl Iceroot {
         }
     }
 
-    /// Registers a send of the signed transaction `signed` and returns its switch, only if `page`
-    /// is current and still holds it. Registering and the check are one step under the state's
-    /// lock, so a lock either comes first (nothing is registered) or finds the send and stops it.
-    pub(crate) fn begin_send(&self, page: &Page, signed: u64) -> Result<Arc<Cancel>> {
+    /// Registers a send of the signed transaction `signed` and returns its unique send id and
+    /// switch, only if `page` is current and still holds it. Registering and the check are one
+    /// step under the state's lock, so a lock either comes first (nothing is registered) or finds
+    /// every send in flight and stops them all.
+    pub(crate) fn begin_send(&self, page: &Page, signed: u64) -> Result<(u64, Arc<Cancel>)> {
+        let send_id = self.next_id();
         self.with(&page.label, |handles| {
             if handles.page != page.number
                 || handles.lock != page.lock
@@ -313,14 +414,141 @@ impl Iceroot {
                 return Err(Error::key_released());
             }
             let cancel = Arc::new(Cancel::default());
-            handles.sending.0.insert(signed, cancel.clone());
-            Ok(cancel)
+            handles.sending.0.insert(send_id, cancel.clone());
+            Ok((send_id, cancel))
+        })
+    }
+
+    /// Guard that forgets `send_id` from `handles.sending` when the send returns or is dropped.
+    pub(crate) fn send_guard<'a>(&'a self, label: &'a str, send_id: u64) -> SendGuard<'a> {
+        SendGuard {
+            state: self,
+            label,
+            send_id,
+        }
+    }
+
+    /// Marks the start of `/transaction/submit` for `signed` (after `recheck()`). Returns
+    /// `KeyReleased` if the signed transaction was already released before submission began.
+    pub(crate) fn enter_submit<'a>(
+        &'a self,
+        label: &'a str,
+        signed: u64,
+    ) -> Result<SubmitFlight<'a>> {
+        self.with(label, |handles| {
+            let held = handles
+                .signed
+                .get_mut(&signed)
+                .ok_or_else(Error::key_released)?;
+            held.in_flight = held.in_flight.saturating_add(1);
+            Ok(SubmitFlight {
+                state: self,
+                label,
+                signed,
+                armed: true,
+            })
+        })
+    }
+
+    /// Refusal when a signed transaction was dropped (by a lock, a release, or a concurrent send)
+    /// while the relay answered: carries `maybeSent: true`.
+    pub(crate) fn released_while_answering() -> Error {
+        iceroot_sdk_bindings::BindingError::with_details(
+            "KeyReleased",
+            "the signed transaction was released while the relay answered: it may have been received, so look at the activity before sending again",
+            serde_json::json!({ "maybeSent": true }),
+        )
+        .into()
+    }
+
+    /// What a failed `/transaction/submit` says: a refusal is `NotSent` (and a pre-read `Node` or
+    /// `RateLimited` stays as it is) only when no earlier send of the same bytes ended without a
+    /// verdict and no other send of them is in flight. If the signed handle disappeared while the
+    /// relay answered, returns `KeyReleased` with `maybeSent: true`.
+    pub(crate) fn settle_send(&self, label: &str, signed: u64, error: Error) -> Error {
+        let unknown = error.details().get("maybeSent") == Some(&Value::Bool(true))
+            || error.code() == "BadResponse";
+        self.with(label, |handles| {
+            let Some(held) = handles.signed.get_mut(&signed) else {
+                return Self::released_while_answering();
+            };
+            held.in_flight = held.in_flight.saturating_sub(1);
+            if unknown {
+                held.unsettled = true;
+                return error;
+            }
+            if held.unsettled || held.in_flight > 0 {
+                held.unsettled = true;
+                let mut details = error.details().as_object().cloned().unwrap_or_default();
+                details.insert("maybeSent".to_owned(), Value::Bool(true));
+                if error.code() == "NotSent" {
+                    return iceroot_sdk_bindings::BindingError::with_details(
+                        "BadResponse",
+                        "the relay refuses the transaction now, but an earlier send of it got no answer: it may have been received, so look at the activity before sending again",
+                        Value::Object(details),
+                    )
+                    .into();
+                }
+                return iceroot_sdk_bindings::BindingError::with_details(
+                    "NodeUnavailable",
+                    "the relay did not take the retry, but an earlier send of the transaction got no answer: it may have been received, so look at the activity before sending again",
+                    Value::Object(details),
+                )
+                .into();
+            }
+            error
+        })
+    }
+
+    /// What a failed `recheck()` says before `/transaction/submit`: unchanged when no earlier send
+    /// of the same bytes is open or unsettled; when one is, preserves `WrongChain` and `WrongToken`
+    /// with `maybeSent: true` (never claiming nothing was sent) and keeps the outcome unknown for
+    /// any other failure.
+    pub(crate) fn settle_recheck(&self, label: &str, signed: u64, error: Error) -> Error {
+        self.with(label, |handles| {
+            let Some(held) = handles.signed.get(&signed) else {
+                return error;
+            };
+            if !held.unsettled && held.in_flight == 0 {
+                return error;
+            }
+            let mut details = error.details().as_object().cloned().unwrap_or_default();
+            details.insert("maybeSent".to_owned(), Value::Bool(true));
+            let details = Value::Object(details);
+            match error.code() {
+                "WrongChain" => iceroot_sdk_bindings::BindingError::with_details(
+                    "WrongChain",
+                    "the relay is not on the chain the profile pins: this retry was not sent, but an earlier send of the transaction got no answer, so look at the activity before sending again",
+                    details,
+                )
+                .into(),
+                "WrongToken" => iceroot_sdk_bindings::BindingError::with_details(
+                    "WrongToken",
+                    "the relay does not report ROOT with 18 decimals: this retry was not sent, but an earlier send of the transaction got no answer, so look at the activity before sending again",
+                    details,
+                )
+                .into(),
+                "Timeout" | "NodeUnavailable" | "BadResponse" => {
+                    iceroot_sdk_bindings::BindingError::with_details(
+                        error.code(),
+                        error.message().to_owned(),
+                        details,
+                    )
+                    .into()
+                }
+                _ => iceroot_sdk_bindings::BindingError::with_details(
+                    "NodeUnavailable",
+                    "the relay did not take the retry, but an earlier send of the transaction got no answer: it may have been received, so look at the activity before sending again",
+                    details,
+                )
+                .into(),
+            }
         })
     }
 
     /// Forgets the switch of a send that ended.
-    pub(crate) fn end_send(&self, label: &str, signed: u64) {
-        let removed = self.with(label, |handles| handles.sending.0.remove(&signed));
+    pub(crate) fn end_send(&self, label: &str, send_id: u64) {
+        let removed = self.with(label, |handles| handles.sending.0.remove(&send_id));
         drop(removed);
     }
 
@@ -365,20 +593,9 @@ impl Iceroot {
     /// a command that is still working makes afterwards is dropped too. Links stay: they hold no
     /// secret. Returns the new generation.
     pub(crate) fn lock_wallets(&self, label: &str) -> u64 {
-        let (keys, drafts, signed, sending, lock) = self.with(label, |handles| {
-            handles.lock = handles.lock.saturating_add(1);
-            drop(std::mem::take(&mut handles.phrases));
-            drop(std::mem::take(&mut handles.signers));
-            (
-                std::mem::take(&mut handles.id_keys),
-                std::mem::take(&mut handles.drafts),
-                std::mem::take(&mut handles.signed),
-                std::mem::take(&mut handles.sending),
-                handles.lock,
-            )
-        });
+        let (taken, lock) = self.with(label, |handles| (handles.lock_page(), handles.lock));
         // Dropping the switches stops every send that waits on a relay.
-        drop((keys, drafts, signed, sending));
+        drop(taken);
         lock
     }
 
@@ -386,23 +603,7 @@ impl Iceroot {
     /// that is not a webview (the platform's own lifecycle code). Everything is wiped before this
     /// returns. Returns how many webviews were locked.
     pub(crate) fn lock_all(&self) -> usize {
-        let taken: Vec<_> = {
-            let mut webviews = self.lock();
-            webviews
-                .values_mut()
-                .map(|handles| {
-                    handles.lock = handles.lock.saturating_add(1);
-                    drop(std::mem::take(&mut handles.signers));
-                    (
-                        std::mem::take(&mut handles.phrases),
-                        std::mem::take(&mut handles.id_keys),
-                        std::mem::take(&mut handles.drafts),
-                        std::mem::take(&mut handles.signed),
-                        std::mem::take(&mut handles.sending),
-                    )
-                })
-                .collect()
-        };
+        let taken: Vec<_> = self.lock().values_mut().map(Handles::lock_page).collect();
         let count = taken.len();
         // Dropped outside the map's lock; the keys are wiped as they drop.
         drop(taken);
@@ -654,23 +855,6 @@ impl Iceroot {
         )
     }
 
-    /// Holds a signed transaction for `page`.
-    pub(crate) fn add_signed(&self, page: &Page, signed: HeldSigned) -> Result<u64> {
-        self.hold(
-            page,
-            signed,
-            |handles| {
-                if handles.signed.len() >= MOST_HELD {
-                    Err(Error::too_many("signed transactions"))
-                } else {
-                    Ok(())
-                }
-            },
-            |handles, id, signed| drop(handles.signed.insert(id, signed)),
-            Error::key_released,
-        )
-    }
-
     /// Drops the draft `id` of the webview `label`.
     pub(crate) fn release_draft(&self, label: &str, id: u64) {
         let removed = self.with(label, |handles| handles.drafts.remove(&id));
@@ -750,6 +934,34 @@ mod tests {
 
     fn key(text: &str) -> ProofKey {
         ProofKey::from_passphrase(&mut text.as_bytes().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_lock_drops_the_solar_keys_too() {
+        for every_webview in [false, true] {
+            let state = Iceroot::default();
+            let id = state
+                .add_proof_key(&state.page("main", "main"), key("probe passphrase"))
+                .unwrap();
+            assert!(state.with_proof_key("main", id, |_| Ok(())).is_ok());
+            if every_webview {
+                assert_eq!(state.lock_all(), 1);
+            } else {
+                assert_eq!(state.lock_wallets("main"), 1);
+            }
+            assert_eq!(
+                state
+                    .with_proof_key("main", id, |_| Ok(()))
+                    .unwrap_err()
+                    .code(),
+                "KeyReleased"
+            );
+            // The same page holds again from a new command.
+            let again = state
+                .add_proof_key(&state.page("main", "main"), key("another passphrase"))
+                .unwrap();
+            assert!(state.with_proof_key("main", again, |_| Ok(())).is_ok());
+        }
     }
 
     #[test]

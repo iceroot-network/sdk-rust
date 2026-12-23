@@ -82,6 +82,7 @@ error_table! {
     NameNotFound = 2003, "name_not_found", 404, false;
     AssetNotFound = 2004, "asset_not_found", 404, false;
     RoundNotFound = 2005, "round_not_found", 404, false;
+    LockNotFound = 2006, "lock_not_found", 404, false;
     TransactionRefused = 3000, "transaction_refused", 422, false;
     NodeSyncing = 4000, "node_syncing", 503, true;
     IndexerBehind = 4001, "indexer_behind", 503, true;
@@ -100,7 +101,8 @@ pub struct NodeError {
     pub status: u16,
     /// The code.
     pub code: ErrorCode,
-    /// Whether the node says the same request may succeed later.
+    /// Whether the table (or the node, for an unlisted 502, 503 or 504 code) says the same request
+    /// may succeed later.
     pub retriable: bool,
     /// The stable refusal code of the specification (`details.refusal`), bounded and escaped.
     pub refusal: Option<String>,
@@ -111,6 +113,25 @@ pub struct NodeError {
     /// For `not_supported`, the process that serves the route (`details.served_by`), bounded
     /// and escaped.
     pub served_by: Option<String>,
+}
+
+impl NodeError {
+    fn invalid_request(&self, refusal: &str) -> bool {
+        self.status == 400
+            && self.code == ErrorCode::InvalidRequest
+            && self.refusal.as_deref() == Some(refusal)
+    }
+
+    /// The server requires negotiation for this block or search page.
+    pub fn is_history_version_required(&self) -> bool {
+        self.invalid_request("history_version_required")
+            && self.field.as_deref() == Some(super::history::FIELD)
+    }
+
+    /// The server does not accept a field. [field](Self::field) names it.
+    pub fn is_unknown_field(&self) -> bool {
+        self.invalid_request("unknown_field")
+    }
 }
 
 /// What a relay said that does not fit the chain the client is held to.
@@ -213,6 +234,10 @@ pub enum Error {
     },
 }
 
+/// The detail of a non-200 answer that did not parse as a node error, such as an error page from
+/// a web server in front of the relay.
+pub(super) const NOT_A_NODE_ERROR: &str = "the answer is not a node error";
+
 fn retry_hint(retry_after: Option<Duration>) -> String {
     match retry_after {
         Some(wait) => format!(" (retry after {} s)", wait.as_secs()),
@@ -271,29 +296,37 @@ struct WireError {
 
 /// The error an answer with a status other than the route's own carries.
 ///
-/// A 429, or the code 5000, is a rate limit whatever else the body says; its wait comes from
-/// `details.retry_after_seconds`, else from the `Retry-After` header.
+/// HTTP 429 is a rate limit whatever else the body says; its wait comes from
+/// `details.retry_after_seconds` when the body carries code 5000, else from the `Retry-After`
+/// header. Any other answer must parse as a Mesh `Error` whose `message` and HTTP status match the
+/// error table for listed codes, or [`Error::BadResponse`] is returned. For an unlisted code,
+/// `retriable` is kept only on HTTP 502, 503 and 504.
 pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -> Error {
     let parsed = serde_json::from_slice::<WireError>(body).ok();
-    let seconds_in_body = parsed
-        .as_ref()
-        .and_then(|error| error.details.get("retry_after_seconds"))
-        .and_then(Value::as_u64);
-    let limited = status == 429 || parsed.as_ref().is_some_and(|error| error.code == 5000);
-    if limited {
-        let seconds = seconds_in_body.or_else(|| header_wait.and_then(|v| v.trim().parse().ok()));
+    if status == 429 {
+        let seconds = parsed
+            .as_ref()
+            .filter(|error| error.code == ErrorCode::RateLimited.code())
+            .and_then(|error| error.details.get("retry_after_seconds"))
+            .and_then(Value::as_u64)
+            .or_else(|| header_wait.and_then(|v| v.trim().parse().ok()));
         return Error::RateLimited {
             retry_after: seconds.map(Duration::from_secs),
         };
     }
     let Some(error) = parsed else {
-        return Error::bad(status, "the answer is not a node error");
+        return Error::bad(status, NOT_A_NODE_ERROR);
     };
     let code = ErrorCode::from_code(error.code);
     if let Some(message) = code.message()
         && message != error.message
     {
         return Error::bad(status, "the message does not belong to the error code");
+    }
+    if let Some(expected) = code.http_status()
+        && expected != status
+    {
+        return Error::bad(status, "the error code does not belong to the HTTP status");
     }
     let text = |name: &str| {
         error
@@ -305,11 +338,12 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
     Error::Node(NodeError {
         status,
         code,
-        // For a code of the table, the table says whether to try again, not the body.
+        // For a code of the table, the table says whether to try again, not the body. For an
+        // unlisted code, only gateway or unavailable statuses (502, 503, 504) may retry.
         retriable: if code.message().is_some() {
             code.retriable()
         } else {
-            error.retriable
+            error.retriable && matches!(status, 502..=504)
         },
         refusal: text("refusal"),
         field: text("field"),
@@ -327,12 +361,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_table_has_24_codes_and_each_round_trips() {
-        assert_eq!(ErrorCode::LISTED.len(), 24);
+    fn the_table_has_25_codes_and_each_round_trips() {
+        assert_eq!(ErrorCode::LISTED.len(), 25);
         for code in ErrorCode::LISTED {
             assert_eq!(ErrorCode::from_code(code.code()), *code);
             assert!(code.message().is_some() && code.http_status().is_some());
         }
+        assert_eq!(ErrorCode::from_code(2006), ErrorCode::LockNotFound);
+        assert_eq!(ErrorCode::LockNotFound.message(), Some("lock_not_found"));
+        assert_eq!(ErrorCode::LockNotFound.http_status(), Some(404));
+        assert!(!ErrorCode::LockNotFound.retriable());
         assert_eq!(ErrorCode::from_code(7777), ErrorCode::Unlisted(7777));
         assert!(ErrorCode::BlockNotFound.retriable());
         assert!(!ErrorCode::InvalidRequest.retriable());

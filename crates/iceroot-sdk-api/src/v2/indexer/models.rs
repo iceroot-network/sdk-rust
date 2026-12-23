@@ -356,7 +356,7 @@ pub enum ReceivedKind {
     Issue,
     /// An output of a transfer.
     Transfer,
-    /// A donation payout of a block.
+    /// A protocol-level funding payout of a block (`donation` in the API).
     Donation,
     /// A block's forger payout.
     Reward,

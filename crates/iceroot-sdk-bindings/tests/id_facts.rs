@@ -18,7 +18,8 @@ use std::path::PathBuf;
 use iceroot_sdk_bindings::BindingError;
 use iceroot_sdk_bindings::id::facts::{
     declaration_build, declaration_escape, declaration_from_transaction, declaration_parse,
-    name_facts, vote_snapshot_from_indexer,
+    name_facts, vote_snapshot_from_indexer, vote_snapshot_from_indexer_with_overlays,
+    vote_snapshot_from_indexer_with_penalties,
 };
 use iceroot_sdk_bindings::vote::vote_call;
 use serde_json::{Value, json};
@@ -405,4 +406,234 @@ fn pages_that_are_not_the_pages_of_one_read_are_named() {
         fails(vote_snapshot_from_indexer("[1]")).code(),
         "InvalidArgument"
     );
+}
+
+#[test]
+fn vote_snapshot_penalties_and_overlays_round_trip_through_vote_call() {
+    let one_val = value("indexer-validator-snapshot.answer.json");
+    let two_vals = value("indexer-validator-snapshot.two.answer.json");
+    let jailed = value("indexer-validator-penalties.answer.json");
+    let empty = value("indexer-validator-penalties.empty.answer.json");
+
+    // Omitting penalties (None or "null") leaves penalties: null and emits no-penalty-record.
+    let one_pages = json!([one_val]).to_string();
+    let plain = vote_snapshot_from_indexer(&one_pages).unwrap();
+    assert_eq!(
+        vote_snapshot_from_indexer_with_penalties(&one_pages, None).unwrap(),
+        plain
+    );
+    assert_eq!(
+        vote_snapshot_from_indexer_with_penalties(&one_pages, Some("null")).unwrap(),
+        plain
+    );
+    assert_eq!(
+        vote_snapshot_from_indexer_with_overlays(&one_pages, Some("null")).unwrap(),
+        plain
+    );
+    assert_eq!(json_of(&plain)["records"][0]["penalties"], Value::Null);
+    let eval_unknown = json_of(&vote_call("evaluate", &plain, "diversity", "").unwrap());
+    assert_eq!(eval_unknown[0]["eligible"], true);
+    assert!(
+        eval_unknown[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "no-penalty-record")
+    );
+
+    // Known-empty penalty page sets all flags false (distinct from null), while omitted zzval
+    // keeps null.
+    let two_pages = json!([two_vals]).to_string();
+    let clean_penalties = json!([
+        { "validator": { "address": EXAMPLEVAL }, "pages": [empty] }
+    ])
+    .to_string();
+    let clean_snapshot =
+        vote_snapshot_from_indexer_with_penalties(&two_pages, Some(&clean_penalties)).unwrap();
+    vote_call("validateSnapshot", &clean_snapshot, "", "").unwrap();
+    let clean_json = json_of(&clean_snapshot);
+    assert_eq!(
+        clean_json["records"][0]["penalties"],
+        json!({ "jailedInWindow": false, "equivocationInWindow": false, "ever": false })
+    );
+    assert_eq!(clean_json["records"][1]["penalties"], Value::Null);
+    let eval_clean = json_of(&vote_call("evaluate", &clean_snapshot, "diversity", "").unwrap());
+    assert!(
+        eval_clean[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "no-penalties-in-window")
+    );
+    let eval_clean_new =
+        json_of(&vote_call("evaluate", &clean_snapshot, "support-newcomers", "").unwrap());
+    assert!(
+        eval_clean_new[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "no-penalties-ever")
+    );
+
+    // Jailed-in-window validator is excluded in every mode.
+    let jailed_penalties = json!([
+        { "validator": { "name": "exampleval" }, "pages": [jailed] }
+    ])
+    .to_string();
+    let jailed_snapshot =
+        vote_snapshot_from_indexer_with_penalties(&one_pages, Some(&jailed_penalties)).unwrap();
+    vote_call("validateSnapshot", &jailed_snapshot, "", "").unwrap();
+    for mode in [
+        "diversity",
+        "reliability",
+        "maximum-rewards",
+        "support-newcomers",
+    ] {
+        let evaluated = json_of(&vote_call("evaluate", &jailed_snapshot, mode, "").unwrap());
+        assert_eq!(evaluated[0]["eligible"], false, "{mode}");
+        assert!(
+            evaluated[0]["shortfalls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["kind"] == "penalized-in-window"
+                    && s["jailed"] == true
+                    && s["equivocation"] == true),
+            "{mode}: {evaluated}"
+        );
+    }
+
+    // Penalty recorded before the 30-day window counts only as "ever".
+    let day_ms = 86_400_000_u64;
+    let mut old_snap = value("indexer-validator-snapshot.answer.json");
+    let old_ts = value("indexer-validator-penalties.answer.json")["penalties"][0]["timestamp"]
+        .as_u64()
+        .unwrap()
+        + 40 * day_ms;
+    old_snap["timestamp"] = json!(old_ts);
+    let mut old_pen = value("indexer-validator-penalties.answer.json");
+    old_pen["timestamp"] = json!(old_ts);
+    let old_snapshot = vote_snapshot_from_indexer_with_overlays(
+        &json!([old_snap]).to_string(),
+        Some(
+            &json!({
+                "penalties": [{ "validator": { "name": "exampleval" }, "pages": [old_pen] }]
+            })
+            .to_string(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        json_of(&old_snapshot)["records"][0]["penalties"],
+        json!({ "jailedInWindow": false, "equivocationInWindow": false, "ever": true })
+    );
+    let eval_old_div = json_of(&vote_call("evaluate", &old_snapshot, "diversity", "").unwrap());
+    assert_eq!(eval_old_div[0]["eligible"], true);
+    let eval_old_new =
+        json_of(&vote_call("evaluate", &old_snapshot, "support-newcomers", "").unwrap());
+    assert_eq!(eval_old_new[0]["eligible"], false);
+    assert!(
+        eval_old_new[0]["shortfalls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "penalized-ever")
+    );
+
+    // check() through vote_call flags a previously selected pick that gets jailed.
+    let mut big_page = value("indexer-validator-snapshot.answer.json");
+    big_page["seats"] = json!(25);
+    let template = big_page["validators"][0].clone();
+    let validators: Vec<Value> = (0..25u8)
+        .map(|i| {
+            let mut v = template.clone();
+            v["name"] = json!(format!("val{}", char::from(b'a' + i)));
+            v["address"] = json!(format!("tice1addr{:02}", i + 1));
+            v["rank"] = json!(u32::from(i) + 1);
+            v["seated"] = json!(true);
+            v
+        })
+        .collect();
+    big_page["validators"] = Value::Array(validators);
+    big_page["total_count"] = json!(25);
+    let big_pages = json!([big_page]).to_string();
+    let before = vote_snapshot_from_indexer(&big_pages).unwrap();
+    let selection = vote_call(
+        "select",
+        &before,
+        &json!({
+            "mode": "diversity",
+            "account": "tice1holder",
+            "count": 20,
+            "draw": 0,
+            "rules": {
+                "minEntries": 20,
+                "maxEntries": 53,
+                "maxEntryBasisPoints": 500,
+                "maxBytes": 1280,
+                "names": "lowercase-letters",
+                "validatorsMayVote": false
+            }
+        })
+        .to_string(),
+        "",
+    )
+    .unwrap();
+    let picked_name = json_of(&selection)["entries"][0]["validator"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let after = vote_snapshot_from_indexer_with_penalties(
+        &big_pages,
+        Some(
+            &json!([{
+                "validator": { "name": picked_name },
+                "pages": [value("indexer-validator-penalties.answer.json")]
+            }])
+            .to_string(),
+        ),
+    )
+    .unwrap();
+    let findings = json_of(&vote_call("check", &selection, &after, "").unwrap());
+    let flagged: Vec<&Value> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| !f["shortfalls"].as_array().unwrap().is_empty())
+        .collect();
+    assert_eq!(flagged.len(), 1);
+    assert_eq!(flagged[0]["validator"], picked_name);
+    assert!(
+        flagged[0]["shortfalls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "penalized-in-window")
+    );
+
+    // Refusals: SnapshotPages problem "penalties" and InvalidArgument on unknown fields.
+    let unknown_val = fails(vote_snapshot_from_indexer_with_penalties(
+        &one_pages,
+        Some(
+            &json!([{
+                "validator": { "name": "ghost" },
+                "pages": [value("indexer-validator-penalties.empty.answer.json")]
+            }])
+            .to_string(),
+        ),
+    ));
+    assert_eq!(unknown_val.code(), "SnapshotPages");
+    assert_eq!(unknown_val.details()["problem"], "penalties");
+
+    let extra_overlay = fails(vote_snapshot_from_indexer_with_overlays(
+        &one_pages,
+        Some(r#"{"unknown":true}"#),
+    ));
+    assert_eq!(extra_overlay.code(), "InvalidArgument");
+
+    let extra_entry = fails(vote_snapshot_from_indexer_with_penalties(
+        &one_pages,
+        Some(r#"[{"validator":{"name":"exampleval"},"pages":[],"extra":1}]"#),
+    ));
+    assert_eq!(extra_entry.code(), "InvalidArgument");
 }

@@ -25,7 +25,7 @@
 //! | `accountReceived` | `address`, `kinds?` (`issue`, `transfer`, `donation`, `reward`), `currency?`, `minBlock?`, `maxBlock?`, `page?` | `ReceivedAnswer` |
 //! | `accountKeys` | `address`, `includeKeys?`, `minBlock?`, `maxBlock?` | `AccountKeys` |
 //! | `validatorRounds` | `validator`, `minRound?`, `maxRound?`, `page?` | `RoundHistory` |
-//! | `validatorTerms`, `validatorDeclarations` | `validator`, `block?`, `page?` | `TermsTimeline`, `DeclarationsAnswer` |
+//! | `validatorTerms`, `validatorDeclarations`, `validatorPenalties` | `validator`, `block?`, `page?` | `TermsTimeline`, `DeclarationsAnswer`, `PenaltiesAnswer` |
 //! | `validatorSharing` | `validator`, `block?`, `voter?`, `windowDays?` (30, 90, 365), `page?` | `SharingAnswer` |
 //! | `validatorFunding` | `validator`, `block?` | `FundingAnswer` |
 //! | `validatorReliability` | `validator`, `block?`, `windows?` | `ReliabilityAnswer` |
@@ -393,7 +393,9 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
         ],
         "accountKeys" => &["address", "includeKeys", "minBlock", "maxBlock"],
         "validatorRounds" => &["validator", "minRound", "maxRound", "page"],
-        "validatorTerms" | "validatorDeclarations" => &["validator", "block", "page"],
+        "validatorTerms" | "validatorDeclarations" | "validatorPenalties" => {
+            &["validator", "block", "page"]
+        }
         "validatorSharing" => &["validator", "block", "voter", "windowDays", "page"],
         "validatorFunding" => &["validator", "block"],
         "validatorReliability" => &["validator", "block", "windows"],
@@ -486,6 +488,9 @@ fn prepare_own(
         )?),
         "validatorDeclarations" => {
             erase(indexer.validator_declarations(&validator()?, block()?, page()?)?)
+        }
+        "validatorPenalties" => {
+            erase(indexer.validator_penalties(&validator()?, block()?, page()?)?)
         }
         "validatorFunding" => erase(indexer.validator_funding(&validator()?, block()?)?),
         "validatorReliability" => {
@@ -606,7 +611,7 @@ fn windows(args: &Map<String, Value>) -> Result<Vec<u32>> {
 }
 
 /// A validator in the member `validator`: `{ name }` or `{ address }`.
-fn validator_of(value: &Value) -> Result<ValidatorId> {
+pub(super) fn validator_of(value: &Value) -> Result<ValidatorId> {
     let object = json::object(value, "validator")?;
     only(object, &["name", "address"], "validator")?;
     match (
@@ -633,7 +638,7 @@ fn optional_validator(args: &Map<String, Value>) -> Result<Option<ValidatorId>> 
 
 /// The page that follows the one that was asked for, as `{ offset, limit }` JSON, for a host that
 /// reads a listing to its end: `answer` is a paged answer of a route (one with `total_count`:
-/// every search, the rounds, terms, sharing, declarations and snapshot routes) in the node's JSON
+/// every search, the rounds, terms, sharing, declarations, penalties and snapshot routes) in the node's JSON
 /// and `asked` the page it was asked for (`{ offset?, limit? }` as given to `page`, with omitted
 /// fields defaulting to offset 0 and limit 100; empty asks for the first page of 100). `None` when
 /// the list ends.

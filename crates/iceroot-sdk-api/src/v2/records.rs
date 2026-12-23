@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::error::Error;
-use super::routes::{Api, Call, Context, Paging, address_shape, check_page, check_stamp, read};
+use super::routes::{
+    Api, Call, Context, Paging, address_bytes_less, address_shape, check_page, check_stamp, read,
+};
 use super::scalar::{Hash32, dec};
 use super::types::{BlockIdentifier, Currency};
 
@@ -21,6 +23,8 @@ pub(super) struct Asked {
     pub(super) round: Option<u64>,
     pub(super) name: String,
     pub(super) asset: Option<Hash32>,
+    pub(super) asset_creator: Option<String>,
+    pub(super) asset_symbol: Option<String>,
     pub(super) lock: Option<Hash32>,
     pub(super) lock_role: Option<super::locks::LockRole>,
     pub(super) lock_kind: Option<super::locks::LockKind>,
@@ -95,7 +99,12 @@ pub struct ValidatorRanking {
     /// The rank among the active validators at the snapshot; absent if it was not active then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u32>,
-    /// Whether the rank was within the seats.
+    /// Whether the rank was within the seat cutoff (`false` without a rank). Older servers may
+    /// omit this field; when present it must agree with [`seated`](Self::seated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_cutoff: Option<bool>,
+    /// Deprecated alias for [`within_cutoff`](Self::within_cutoff): whether the rank was within
+    /// the seat cutoff.
     pub seated: bool,
     /// The weight at the snapshot.
     #[serde(with = "dec")]
@@ -111,6 +120,25 @@ pub struct ValidatorAttestation {
     pub round: u64,
     /// The software version the validator announced.
     pub software_version: String,
+    /// The exact release tag the validator announced, when present; display this over
+    /// [`software_version`](Self::software_version) when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+}
+
+/// Details of an automatic temporary resignation while it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidatorResignation {
+    /// Why the validator was resigned automatically (for example `inactivity`).
+    pub reason: String,
+    /// The height of the opening block that applied the resignation.
+    pub height: u64,
+    /// The final round of the qualifying run of inactivity.
+    pub last_inactive_round: u64,
+    /// The earliest height at which a revoke can apply (`height + revoke_delay + 1`), or `None`
+    /// (`null` on the wire) when unavailable or beyond the height range.
+    #[serde(default)]
+    pub earliest_revoke_height: Option<u64>,
 }
 
 /// A validator.
@@ -122,6 +150,9 @@ pub struct Validator {
     pub address: String,
     /// Its status.
     pub status: ValidatorStatus,
+    /// Details of an automatic temporary resignation, while it stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resignation: Option<ValidatorResignation>,
     /// The height of its registration.
     pub registration_height: u64,
     /// Its keys.
@@ -134,6 +165,10 @@ pub struct Validator {
     /// Its newest attestation, if the node holds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation: Option<ValidatorAttestation>,
+    /// Whether this relay would refuse a vote naming this validator under its offline rule at the
+    /// reported tip. Absent on older relays and views without a pool record (treat as unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vote_offline: Option<bool>,
 }
 
 /// `/validator/list`.
@@ -187,7 +222,7 @@ pub struct VoterPage {
     pub block_identifier: BlockIdentifier,
     /// Its time.
     pub timestamp: u64,
-    /// The page of voters, by weight descending and then address.
+    /// The page of voters, by weight descending and then address bytes ascending.
     pub voters: Vec<Voter>,
     /// The number of voters, exact.
     pub total_count: u64,
@@ -199,7 +234,7 @@ pub struct VoterPage {
 /// A seated validator of a round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoundSeat {
-    /// The rank, from 1.
+    /// The rank among the seated validators, from 1.
     pub rank: u32,
     /// The validator's name.
     pub name: String,
@@ -209,6 +244,19 @@ pub struct RoundSeat {
     pub forging_position: u32,
     /// The blocks it has produced in the round so far.
     pub blocks_produced: u64,
+    /// On a chain that counts its rounds by slot: the id of the consensus key in force for the
+    /// round. Absent on a chain that counts its rounds by height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consensus_key_id: Option<Hash32>,
+    /// On a chain that counts its rounds by slot: the validator's vote weight at the round's
+    /// start. Absent on a chain that counts its rounds by height.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "dec_option")]
+    pub vote_weight: Option<u128>,
+    /// On a chain that counts its rounds by slot: the rank in the round-start ranking of all
+    /// validators, from 1 (which can differ from [`rank`](Self::rank)). Absent on a chain that
+    /// counts its rounds by height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranking_rank: Option<u32>,
 }
 
 /// `/round/validators`.
@@ -282,7 +330,7 @@ pub struct RootTotals {
     /// Burned fees.
     #[serde(with = "dec")]
     pub burned_fees: u128,
-    /// Donations.
+    /// Payments to the Development and Ecosystem Funds, `donations` in the API.
     #[serde(with = "dec")]
     pub donations: u128,
 }
@@ -361,8 +409,8 @@ mod dec_option {
     ) -> Result<Option<u128>, D::Error> {
         let text: Option<String> = Option::deserialize(deserializer)?;
         text.map(|text| {
-            text.parse::<u128>()
-                .map_err(|_| serde::de::Error::custom("an amount is a decimal string"))
+            super::super::scalar::parse_decimal(&text)
+                .ok_or_else(|| serde::de::Error::custom("an amount is a decimal string"))
         })
         .transpose()
     }
@@ -425,6 +473,24 @@ fn key_ok(key: &ValidatorKey, include_keys: bool, pending: bool) -> bool {
     key_ok && key.active_from_round.is_some() == pending
 }
 
+/// Automatic resignation details may appear only on a `resigned_temporary` validator, with a
+/// non-empty reason, positive decision height and last inactive round, and an earliest revoke
+/// height strictly above the resignation height when present.
+pub(super) fn resignation_ok(
+    status: ValidatorStatus,
+    resignation: Option<&ValidatorResignation>,
+) -> bool {
+    resignation.is_none_or(|resignation| {
+        status == ValidatorStatus::ResignedTemporary
+            && !resignation.reason.is_empty()
+            && resignation.height >= 1
+            && resignation.last_inactive_round >= 1
+            && resignation
+                .earliest_revoke_height
+                .is_none_or(|height| height > resignation.height)
+    })
+}
+
 fn validator_ok(validator: &Validator, context: &Context) -> Result<(), Error> {
     let hrp = context.hrp.as_str();
     let with_keys = context.asked.include_keys;
@@ -440,10 +506,15 @@ fn validator_ok(validator: &Validator, context: &Context) -> Result<(), Error> {
         .as_ref()
         .is_none_or(|terms| address_ok(hrp, &terms.payout_address));
     let ranking = &validator.ranking;
-    let rank_ok = ranking.rank != Some(0) && (!ranking.seated || ranking.rank.is_some());
+    let rank_ok = ranking.rank != Some(0)
+        && (!ranking.seated || ranking.rank.is_some())
+        && ranking
+            .within_cutoff
+            .is_none_or(|within| within == ranking.seated);
     if name_ok(&validator.name)
         && address_ok(hrp, &validator.address)
         && validator.registration_height >= 1
+        && resignation_ok(validator.status, validator.resignation.as_ref())
         && keys_ok
         && terms_ok
         && rank_ok
@@ -454,29 +525,23 @@ fn validator_ok(validator: &Validator, context: &Context) -> Result<(), Error> {
     }
 }
 
-/// Active validators first by rank, then the others by name.
+/// Active validators with a rank in the latest snapshot first by rank, then all others
+/// (resigned validators and unranked active validators) together by name.
 fn validator_order_ok(validators: &[Validator]) -> bool {
-    let mut previous: Option<&Validator> = None;
-    for validator in validators {
-        if let Some(before) = previous {
-            let before_active = before.status == ValidatorStatus::Active;
-            let this_active = validator.status == ValidatorStatus::Active;
-            let ordered = match (before_active, this_active) {
-                (true, true) => match (before.ranking.rank, validator.ranking.rank) {
-                    (Some(a), Some(b)) => a < b,
-                    _ => true,
-                },
-                (true, false) => true,
-                (false, true) => false,
-                (false, false) => before.name < validator.name,
-            };
-            if !ordered {
-                return false;
-            }
-        }
-        previous = Some(validator);
-    }
-    true
+    let rank_of = |validator: &Validator| -> Option<u32> {
+        (validator.status == ValidatorStatus::Active)
+            .then_some(validator.ranking.rank)
+            .flatten()
+    };
+    validators.windows(2).all(|pair| match pair {
+        [before, validator] => match (rank_of(before), rank_of(validator)) {
+            (Some(a), Some(b)) => a < b,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => before.name < validator.name,
+        },
+        _ => true,
+    })
 }
 
 fn asset_ok(asset: &Asset) -> Result<(), Error> {
@@ -500,8 +565,9 @@ fn asset_ok(asset: &Asset) -> Result<(), Error> {
 }
 
 impl Api {
-    /// `/validator/list`: validators by `statuses` (all when empty), a page at a time. The
-    /// public keys come with `include_keys`.
+    /// `/validator/list`: validators by `statuses` (all when empty), a page at a time. Active
+    /// validators with a rank in the latest snapshot come first by rank; resigned and unranked
+    /// active validators follow by name. The public keys come with `include_keys`.
     pub fn validator_list(
         &self,
         statuses: &[ValidatorStatus],
@@ -646,18 +712,20 @@ impl Api {
                 check_stamp(context, &page.block_identifier)?;
                 let asked = context.paging.unwrap_or_else(Paging::first);
                 check_page(asked, page.voters.len(), page.total_count, page.next_offset)?;
-                let weighed = page.voters.windows(2).all(|pair| match pair {
-                    [a, b] => {
-                        a.weight > b.weight || (a.weight == b.weight && a.address < b.address)
-                    }
-                    _ => true,
-                });
                 let plain = page.voters.iter().all(|voter| {
                     address_ok(&context.hrp, &voter.address) && voter.basis_points <= 10_000
                 });
                 if !plain {
                     return Err(disagree("a voter's address or share is not valid"));
                 }
+                let weighed = page.voters.windows(2).all(|pair| match pair {
+                    [a, b] => {
+                        a.weight > b.weight
+                            || (a.weight == b.weight
+                                && address_bytes_less(&context.hrp, &a.address, &b.address))
+                    }
+                    _ => true,
+                });
                 if weighed {
                     Ok(page)
                 } else {
@@ -690,7 +758,10 @@ impl Api {
                 check_stamp(context, &answer.block_identifier)?;
                 let count = u32::try_from(answer.validators.len()).unwrap_or(u32::MAX);
                 let ranked = answer.validators.iter().zip(1u32..).all(|(seat, rank)| {
-                    seat.rank == rank && address_ok(&context.hrp, &seat.address)
+                    let by_slot_ok = seat.ranking_rank != Some(0)
+                        && seat.consensus_key_id.is_some() == seat.vote_weight.is_some()
+                        && seat.vote_weight.is_some() == seat.ranking_rank.is_some();
+                    seat.rank == rank && address_ok(&context.hrp, &seat.address) && by_slot_ok
                 });
                 let in_order = answer
                     .validators
@@ -760,12 +831,13 @@ impl Api {
 
     /// `/asset/list`: the assets by asset id, a page at a time.
     pub fn asset_list(&self, paging: Paging) -> Call<AssetPage> {
-        self.asset_list_with(self.common(), paging)
+        self.asset_list_with(self.common(), paging, None, None)
     }
 
     /// `/asset/list` with the filters of the asset layer: the assets `creator` (an address of the
-    /// network) made, and the assets whose `symbol` (1 to 12 of `A-Z` and `0-9`) it is. A node
-    /// where the layer is not in force refuses a request that carries a filter (`unknown_field`).
+    /// network) made, and the assets whose `symbol` (1 to 12 of `A-Z` and `0-9`) it is. Every
+    /// returned asset is checked against the supplied filters. A node where the layer is not in
+    /// force refuses a request that carries a filter (`unknown_field`).
     pub fn asset_list_filtered(
         &self,
         paging: Paging,
@@ -773,8 +845,8 @@ impl Api {
         symbol: Option<&str>,
     ) -> Result<Call<AssetPage>, Error> {
         let mut body = self.common();
-        if let Some(creator) = creator {
-            let creator = self.address(creator)?;
+        let creator = creator.map(|creator| self.address(creator)).transpose()?;
+        if let Some(creator) = &creator {
             body.insert("creator".to_owned(), json!(creator));
         }
         if let Some(symbol) = symbol {
@@ -789,18 +861,25 @@ impl Api {
             }
             body.insert("symbol".to_owned(), json!(symbol));
         }
-        Ok(self.asset_list_with(body, paging))
+        Ok(self.asset_list_with(body, paging, creator, symbol.map(str::to_owned)))
     }
 
     fn asset_list_with(
         &self,
         mut body: serde_json::Map<String, Value>,
         paging: Paging,
+        asset_creator: Option<String>,
+        asset_symbol: Option<String>,
     ) -> Call<AssetPage> {
         body.insert("offset".to_owned(), json!(paging.offset()));
         body.insert("limit".to_owned(), json!(paging.limit()));
         let context = Context {
             paging: Some(paging),
+            asked: Asked {
+                asset_creator,
+                asset_symbol,
+                ..Asked::default()
+            },
             ..self.context()
         };
         Call::new(
@@ -814,6 +893,20 @@ impl Api {
                 check_page(asked, page.assets.len(), page.total_count, page.next_offset)?;
                 for asset in &page.assets {
                     asset_ok(asset)?;
+                    let creator_ok = context.asked.asset_creator.as_deref().is_none_or(|want| {
+                        asset
+                            .created
+                            .as_ref()
+                            .is_some_and(|created| created.creator.eq_ignore_ascii_case(want))
+                    });
+                    let symbol_ok = context
+                        .asked
+                        .asset_symbol
+                        .as_deref()
+                        .is_none_or(|want| asset.currency.symbol == want);
+                    if !creator_ok || !symbol_ok {
+                        return Err(disagree("an asset does not match the filter asked for"));
+                    }
                 }
                 let ordered = page.assets.windows(2).all(|pair| match pair {
                     [a, b] => a.currency.metadata.asset_id < b.currency.metadata.asset_id,

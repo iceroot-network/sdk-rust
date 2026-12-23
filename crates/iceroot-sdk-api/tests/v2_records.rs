@@ -16,7 +16,7 @@ use std::time::Duration;
 use iceroot_sdk_api::Response;
 use iceroot_sdk_api::v2::{
     Api, Call, ChainPin, Error, ErrorCode, ExcessReason, Hash32, Paging, Refusal, Submission,
-    TransactionIdentifier, Unchecked, ValidatorId, ValidatorStatus,
+    TransactionIdentifier, Unchecked, ValidatorId, ValidatorResignation, ValidatorStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -495,13 +495,17 @@ fn thirteen() -> Vec<Submission> {
         .collect()
 }
 
+fn pair() -> [Submission; 2] {
+    [
+        Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
+        Submission::signed(&[6, 7, 8, 9]).unwrap(),
+    ]
+}
+
 #[test]
 fn a_submission_is_built_and_its_verdict_is_read() {
     let api = api();
-    let pair = [
-        Submission::signed(&[1, 2, 3, 4, 5]).unwrap(),
-        Submission::signed(&[6, 7, 8, 9]).unwrap(),
-    ];
+    let pair = pair();
     let call = api.submit(&pair).unwrap();
     sends(
         &call,
@@ -589,20 +593,18 @@ fn every_refusal_the_specification_lists_is_a_typed_value() {
 #[test]
 fn http_status_and_the_answer_must_agree() {
     let api = api();
+    let two = pair();
     // 422: none was accepted.
     let none = Response::new(422, bytes("transaction-submit.none-accepted.answer.json"));
-    let verdict = api.submit(&thirteen()).unwrap().decode(&none).unwrap();
+    let verdict = api.submit(&two).unwrap().decode(&none).unwrap();
     assert!(!verdict.any_accepted());
     loses_nothing("transaction-submit.none-accepted.answer.json", &verdict);
     assert_eq!(verdict.refusal_at(0), Some(Refusal::AlreadyConfirmed));
     // A 200 with nothing accepted, and a 422 with something accepted, break that rule.
     let wrong_ok = Response::new(200, bytes("transaction-submit.none-accepted.answer.json"));
-    bad(api.submit(&thirteen()).unwrap().decode(&wrong_ok));
+    bad(api.submit(&two).unwrap().decode(&wrong_ok));
     let wrong_unprocessable = Response::new(422, bytes("transaction-submit.answer.json"));
-    bad(api
-        .submit(&thirteen())
-        .unwrap()
-        .decode(&wrong_unprocessable));
+    bad(api.submit(&two).unwrap().decode(&wrong_unprocessable));
     // An index the request did not have (the example refuses the second of two).
     let one = [Submission::signed(&[1]).unwrap()];
     bad(api
@@ -618,11 +620,86 @@ fn http_status_and_the_answer_must_agree() {
     let reason_in_invalid = edited("transaction-submit.answer.json", |document| {
         document["invalid"][0]["error"]["details"]["refusal"] = json!("pool_full");
     });
-    bad(api.submit(&thirteen()).unwrap().decode(&reason_in_invalid));
+    bad(api.submit(&two).unwrap().decode(&reason_in_invalid));
     let ghost = edited("transaction-submit.answer.json", |document| {
         document["broadcast"] = json!([{ "hash": "cc".repeat(32) }]);
     });
-    bad(api.submit(&thirteen()).unwrap().decode(&ghost));
+    bad(api.submit(&two).unwrap().decode(&ghost));
+}
+
+#[test]
+fn a_submission_answer_gives_one_verdict_for_each_transaction() {
+    let api = api();
+    let one = [Submission::signed(&[1]).unwrap()];
+    let two = pair();
+    let pooled = TransactionIdentifier {
+        hash: Hash32::from_hex(POOL_TX).unwrap(),
+    };
+
+    // Two submissions with only one accepted verdict: missing verdict is refused.
+    let missing = json!({
+        "accepted": [{ "hash": POOL_TX }],
+        "broadcast": [{ "hash": POOL_TX }],
+        "excess": [],
+        "invalid": [],
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(200, missing.to_string())));
+
+    // One submission with zero verdicts (empty HTTP 422) is refused.
+    let empty = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [],
+        "invalid": [],
+    });
+    bad(api
+        .submit(&one)
+        .unwrap()
+        .decode(&Response::new(422, empty.to_string())));
+
+    // Two submissions with only one invalid entry: missing verdict is refused.
+    let short_422 = edited("transaction-submit.none-accepted.answer.json", |doc| {
+        doc["excess"] = json!([]);
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(422, short_422.body().to_vec())));
+
+    // The same valid transaction submitted twice while the pool is full gets two excess entries
+    // naming its hash (as the node answers without deduplicating `excess`).
+    let duplicate_excess = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [
+            { "transaction_identifier": { "hash": POOL_TX }, "reason": "pool_full" },
+            { "transaction_identifier": { "hash": POOL_TX }, "reason": "pool_full" },
+        ],
+        "invalid": [],
+    });
+    let verdict = api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(422, duplicate_excess.to_string()))
+        .unwrap();
+    assert_eq!(verdict.excess.len(), 2);
+    assert_eq!(verdict.excess_reason(&pooled), Some(ExcessReason::PoolFull));
+
+    // A duplicate in the same batch can still appear in `accepted` and in `invalid`
+    // (`already_in_pool`).
+    let accepted_and_duplicate = api
+        .submit(&two)
+        .unwrap()
+        .decode(&answer("transaction-submit.answer.json"))
+        .unwrap();
+    assert!(accepted_and_duplicate.is_accepted(&pooled));
+    assert_eq!(
+        accepted_and_duplicate.refusal_at(1),
+        Some(Refusal::AlreadyInPool)
+    );
 }
 
 #[test]
@@ -681,6 +758,7 @@ fn key_records_follow_what_was_asked() {
 #[test]
 fn the_error_inside_a_refusal_is_the_tables() {
     let api = api();
+    let two = pair();
     let mut calls = Vec::new();
     for edit in [
         |document: &mut Value| document["invalid"][0]["error"]["retriable"] = json!(true),
@@ -689,21 +767,24 @@ fn the_error_inside_a_refusal_is_the_tables() {
         calls.push(edited("transaction-submit.answer.json", edit));
     }
     for response in calls {
-        bad(api.submit(&thirteen()).unwrap().decode(&response));
+        bad(api.submit(&two).unwrap().decode(&response));
     }
-    // A 422 that is a node error, not a verdict, keeps the node's code.
-    let edge = json!({ "code": 6001, "message": "unavailable", "retriable": true }).to_string();
+    // A 422 that is a node error matching 422 keeps the node's code; a mismatched code is bad.
+    let refused =
+        json!({ "code": 3000, "message": "transaction_refused", "retriable": false }).to_string();
     let error = node_error(
-        api.submit(&thirteen())
+        api.submit(&two)
             .unwrap()
-            .decode(&Response::new(422, edge)),
+            .decode(&Response::new(422, refused)),
     );
-    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert_eq!(error.code, ErrorCode::TransactionRefused);
+    let edge = json!({ "code": 6001, "message": "unavailable", "retriable": true }).to_string();
+    bad(api.submit(&two).unwrap().decode(&Response::new(422, edge)));
     // An index inside the details that is the entry's own is fine.
     let own = edited("transaction-submit.answer.json", |document| {
         document["invalid"][0]["error"]["details"]["index"] = json!(1);
     });
-    assert!(api.submit(&thirteen()).unwrap().decode(&own).is_ok());
+    assert!(api.submit(&two).unwrap().decode(&own).is_ok());
 }
 
 #[test]
@@ -723,4 +804,344 @@ fn a_round_names_its_current_round_only_when_it_is_not_found() {
         document["validators"][0]["forging_position"] = json!(1);
     });
     bad(api.round_validators(None).unwrap().decode(&beyond));
+}
+
+#[test]
+fn validator_list_orders_ranked_actives_first_and_all_others_by_name() {
+    let api = api();
+    let template = value("validator-list.answer.json")["validators"][0].clone();
+    let make = |name: &str, status: &str, rank: Option<u32>, seated: bool| {
+        let mut entry = template.clone();
+        entry["name"] = json!(name);
+        entry["status"] = json!(status);
+        entry["ranking"]["seated"] = json!(seated);
+        if let Some(rank) = rank {
+            entry["ranking"]["rank"] = json!(rank);
+        } else {
+            entry["ranking"].as_object_mut().unwrap().remove("rank");
+        }
+        entry
+    };
+    let page = |entries: Vec<Value>| {
+        let count = entries.len();
+        edited("validator-list.answer.json", |document| {
+            document["validators"] = Value::Array(entries);
+            document["total_count"] = json!(count);
+        })
+    };
+
+    // Node sort key (`validators.rs`): active with snapshot rank first by rank, then all others
+    // (resigned even if carrying a snapshot rank, and newly active without a rank) together by name.
+    let ranked = make("rankedone", "active", Some(1), true);
+    let resigned_with_rank = make("goneaway", "resigned_temporary", Some(2), true);
+    let unranked_active = make("newcomer", "active", None, false);
+    let resigned_permanent = make("zretired", "resigned_permanent", None, false);
+
+    let valid = page(vec![
+        ranked.clone(),
+        resigned_with_rank.clone(),
+        unranked_active.clone(),
+        resigned_permanent.clone(),
+    ]);
+    let decoded = api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&valid)
+        .unwrap();
+    let names: Vec<&str> = decoded.validators.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["rankedone", "goneaway", "newcomer", "zretired"]);
+
+    // Two unranked actives sort by name; reversing them is refused.
+    let alpha = make("alphaactive", "active", None, false);
+    let beta = make("betaactive", "active", None, false);
+    assert!(
+        api.validator_list(&[], Paging::first(), false)
+            .decode(&page(vec![alpha.clone(), beta.clone()]))
+            .is_ok()
+    );
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![beta, alpha])));
+
+    // Putting an unranked active ahead of a ranked active or reversing unranked names is refused.
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![unranked_active.clone(), ranked.clone()])));
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![
+            ranked.clone(),
+            unranked_active,
+            resigned_with_rank,
+        ])));
+    // Reversing ranked actives is refused.
+    let ranked_two = make("rankedtwo", "active", Some(2), true);
+    bad(api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&page(vec![ranked_two, ranked])));
+}
+
+#[test]
+fn voters_of_equal_weight_are_ordered_by_address_bytes() {
+    let api = api();
+    let id = ValidatorId::Name("exampleval".into());
+    // Real Bech32m addresses whose byte order ('q'=0 < 'w'=14 < 'c'=24 < '7'=30) differs from
+    // ASCII order ('7' < 'c' < 'q' < 'w').
+    let voter_q = "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj";
+    let voter_w = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+    let voter_c = "tice1clkfm76tejny4mk93mwzu7pstkxtc90j6tcnsv0cwkz9tu9kn7nqz9jaye";
+    let voter_7 = VALIDATOR;
+
+    let make_page = |addresses: &[&str], weight: &str| {
+        edited("validator-voters.answer.json", |document| {
+            let voters: Vec<Value> = addresses
+                .iter()
+                .map(|address| {
+                    json!({
+                        "address": address,
+                        "balance": "1000000000000000000000",
+                        "basis_points": 500,
+                        "weight": weight,
+                        "counts": true
+                    })
+                })
+                .collect();
+            document["total_count"] = json!(voters.len());
+            document["voters"] = Value::Array(voters);
+        })
+    };
+
+    // Equal positive weight and equal zero weight both follow byte order.
+    for weight in ["50000000000000000000", "0"] {
+        let valid = make_page(&[voter_q, voter_w, voter_c, voter_7], weight);
+        let decoded = api
+            .validator_voters(&id, Paging::first())
+            .unwrap()
+            .decode(&valid)
+            .unwrap();
+        let addresses: Vec<&str> = decoded.voters.iter().map(|v| v.address.as_str()).collect();
+        assert_eq!(addresses, [voter_q, voter_w, voter_c, voter_7]);
+    }
+
+    // ASCII order ('c' before 'q') disagrees with byte order and is refused.
+    let ascii_order = make_page(&[voter_c, voter_q], "50000000000000000000");
+    bad(api
+        .validator_voters(&id, Paging::first())
+        .unwrap()
+        .decode(&ascii_order));
+
+    // Duplicate equal-weight voter (even with a differing checksum tail) is refused.
+    let dup = make_page(&[voter_q, voter_q], "50000000000000000000");
+    bad(api
+        .validator_voters(&id, Paging::first())
+        .unwrap()
+        .decode(&dup));
+    let same_data_other_checksum = format!("{}pppppp", &voter_q[..voter_q.len() - 6]);
+    let fake_tie = make_page(
+        &[voter_q, &same_data_other_checksum],
+        "50000000000000000000",
+    );
+    bad(api
+        .validator_voters(&id, Paging::first())
+        .unwrap()
+        .decode(&fake_tie));
+}
+
+#[test]
+fn validator_answers_keep_vote_offline_release_resignation_and_within_cutoff() {
+    let api = api();
+    let by_name = ValidatorId::Name("exampleval".into());
+
+    // `/validator` with all four fields populated (`api.md` section 4.14).
+    let mut one_doc = value("validator.answer.json");
+    one_doc["validator"]["ranking"]["within_cutoff"] = json!(true);
+    one_doc["validator"]["attestation"]["release"] = json!("v0.2.0-testnet.1");
+    one_doc["validator"]["vote_offline"] = json!(true);
+    let one = api
+        .validator(&by_name, false)
+        .unwrap()
+        .decode(&Response::new(200, one_doc.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&one).unwrap(), one_doc);
+    assert_eq!(one.validator.ranking.within_cutoff, Some(true));
+    assert_eq!(
+        one.validator
+            .attestation
+            .as_ref()
+            .unwrap()
+            .release
+            .as_deref(),
+        Some("v0.2.0-testnet.1")
+    );
+    assert_eq!(one.validator.vote_offline, Some(true));
+
+    // `/validator/list` with automatic resignations carrying both integer and null
+    // `earliest_revoke_height` (`state_read.rs:add_resignation`).
+    let mut list_doc = value("validator-list.answer.json");
+    list_doc["validators"][0]["ranking"]["within_cutoff"] = json!(true);
+    list_doc["validators"][0]["attestation"]["release"] = json!("v0.2.0-testnet.1");
+    list_doc["validators"][0]["vote_offline"] = json!(false);
+
+    let mut auto_with_height = value("validator.answer.json")["validator"].clone();
+    auto_with_height["name"] = json!("quietone");
+    auto_with_height["status"] = json!("resigned_temporary");
+    auto_with_height["resignation"] = json!({
+        "reason": "inactivity",
+        "height": 50,
+        "last_inactive_round": 12,
+        "earliest_revoke_height": 151
+    });
+    auto_with_height["ranking"] = json!({
+        "round": 12,
+        "within_cutoff": false,
+        "seated": false,
+        "vote_weight": "0",
+        "voters": 0
+    });
+    auto_with_height
+        .as_object_mut()
+        .unwrap()
+        .remove("attestation");
+    auto_with_height["vote_offline"] = json!(true);
+
+    let mut auto_with_null = auto_with_height.clone();
+    auto_with_null["name"] = json!("quiettwo");
+    auto_with_null["resignation"]["earliest_revoke_height"] = Value::Null;
+
+    list_doc["validators"]
+        .as_array_mut()
+        .unwrap()
+        .push(auto_with_height);
+    list_doc["validators"]
+        .as_array_mut()
+        .unwrap()
+        .push(auto_with_null);
+    list_doc["total_count"] = json!(3);
+
+    let list = api
+        .validator_list(&[], Paging::first(), false)
+        .decode(&Response::new(200, list_doc.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&list).unwrap(), list_doc);
+    assert_eq!(
+        list.validators[1].resignation,
+        Some(ValidatorResignation {
+            reason: "inactivity".to_owned(),
+            height: 50,
+            last_inactive_round: 12,
+            earliest_revoke_height: Some(151),
+        })
+    );
+    assert_eq!(
+        list.validators[2].resignation,
+        Some(ValidatorResignation {
+            reason: "inactivity".to_owned(),
+            height: 50,
+            last_inactive_round: 12,
+            earliest_revoke_height: None,
+        })
+    );
+
+    // Legacy answers omitting all four fields still decode and do not invent them.
+    let legacy = api
+        .validator(&by_name, false)
+        .unwrap()
+        .decode(&answer("validator.answer.json"))
+        .unwrap();
+    loses_nothing("validator.answer.json", &legacy);
+
+    // `within_cutoff` must agree with `seated` when both appear.
+    let disagree = edited("validator.answer.json", |doc| {
+        doc["validator"]["ranking"]["within_cutoff"] = json!(false);
+    });
+    bad(api.validator(&by_name, false).unwrap().decode(&disagree));
+
+    // `resignation` requires `resigned_temporary`, non-empty reason, positive height and round,
+    // and `earliest_revoke_height > height` when present.
+    let valid_resign = json!({
+        "reason": "inactivity",
+        "height": 50,
+        "last_inactive_round": 12,
+        "earliest_revoke_height": 151
+    });
+    for edit in [
+        Box::new(|doc: &mut Value| {
+            doc["validator"]["resignation"] = valid_resign.clone();
+        }) as Box<dyn FnOnce(&mut Value)>,
+        Box::new(|doc: &mut Value| {
+            doc["validator"]["status"] = json!("resigned_permanent");
+            doc["validator"]["resignation"] = valid_resign.clone();
+        }),
+        Box::new(|doc: &mut Value| {
+            doc["validator"]["status"] = json!("resigned_temporary");
+            doc["validator"]["resignation"] = valid_resign.clone();
+            doc["validator"]["resignation"]["height"] = json!(0);
+        }),
+        Box::new(|doc: &mut Value| {
+            doc["validator"]["status"] = json!("resigned_temporary");
+            doc["validator"]["resignation"] = valid_resign.clone();
+            doc["validator"]["resignation"]["last_inactive_round"] = json!(0);
+        }),
+        Box::new(|doc: &mut Value| {
+            doc["validator"]["status"] = json!("resigned_temporary");
+            doc["validator"]["resignation"] = valid_resign.clone();
+            doc["validator"]["resignation"]["earliest_revoke_height"] = json!(50);
+        }),
+        Box::new(|doc: &mut Value| {
+            doc["validator"]["status"] = json!("resigned_temporary");
+            doc["validator"]["resignation"] = valid_resign.clone();
+            doc["validator"]["resignation"]["reason"] = json!("");
+        }),
+    ] {
+        bad(api
+            .validator(&by_name, false)
+            .unwrap()
+            .decode(&edited("validator.answer.json", edit)));
+    }
+}
+
+#[test]
+fn round_validators_keep_by_slot_fields() {
+    let api = api();
+    let key_id = "3c1f6a0e9b7d4852a1c0e6f3d97b2845e0a6c1d7f39b8e24056ad1c7f3e9b802";
+    let mut by_slot = value("round-validators.answer.json");
+    by_slot["validators"][0]["consensus_key_id"] = json!(key_id);
+    by_slot["validators"][0]["vote_weight"] = json!("250000000000000000000");
+    // On an enforced by-slot chain, `ranking_rank` can differ from seated `rank` (`round_slots.rs`).
+    by_slot["validators"][0]["ranking_rank"] = json!(4);
+
+    let decoded = api
+        .round_validators(None)
+        .unwrap()
+        .decode(&Response::new(200, by_slot.to_string()))
+        .unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), by_slot);
+    let seat = &decoded.validators[0];
+    assert_eq!(seat.consensus_key_id, Hash32::from_hex(key_id));
+    assert_eq!(seat.vote_weight, Some(250_000_000_000_000_000_000));
+    assert_eq!(seat.ranking_rank, Some(4));
+
+    // `ranking_rank` must be >= 1, and partial by-slot seat fields are refused.
+    let mut zero_rank = by_slot.clone();
+    zero_rank["validators"][0]["ranking_rank"] = json!(0);
+    bad(api
+        .round_validators(None)
+        .unwrap()
+        .decode(&Response::new(200, zero_rank.to_string())));
+
+    let mut partial = by_slot.clone();
+    partial["validators"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("vote_weight");
+    bad(api
+        .round_validators(None)
+        .unwrap()
+        .decode(&Response::new(200, partial.to_string())));
+
+    let mut bad_weight = by_slot;
+    bad_weight["validators"][0]["vote_weight"] = json!("01");
+    bad(api
+        .round_validators(None)
+        .unwrap()
+        .decode(&Response::new(200, bad_weight.to_string())));
 }

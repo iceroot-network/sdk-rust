@@ -16,6 +16,31 @@ fn malformed_requests_fail_with_stable_errors() {
     assert!(session.call(b"{").contains("InvalidArgument"));
 }
 #[test]
+fn a_question_about_a_voter_is_answered_with_its_word() {
+    let snapshot = json!({
+        "height": "1000", "windowDays": 30, "seats": 53, "blockTimeSeconds": 8, "source": "relay-approximate",
+        "records": [{
+            "name": "valone", "address": "addr-valone", "rank": 1, "seated": true, "status": "active",
+            "registeredHeight": "1", "seatedDaysInWindow": null, "voteWeight": "1000", "voters": 1,
+            "production": null, "penalties": null, "declarations": null, "payouts": null,
+            "selfFundedWeightBp": null
+        }]
+    })
+    .to_string();
+    let mut session = Session::default();
+    let mut vote = |operation: &str, second: &str| {
+        call(
+            &mut session,
+            json!({"op":"vote","operation":operation,"first":snapshot,"second":second,"third":""}),
+        )
+    };
+    assert_eq!(vote("voter", "addr-valone"), json!({"result":"validator"}));
+    assert_eq!(vote("voter", "somebody-else"), json!({"result":"ordinary"}));
+    // The other answers stay what they were: JSON, or nothing.
+    assert!(vote("evaluate", "diversity")["result"].is_array());
+    assert_eq!(vote("validateSnapshot", ""), json!({"result":null}));
+}
+#[test]
 fn a_password_change_keeps_to_a_lowered_memory_ceiling() {
     let mut session = Session::default();
     let phrase = hex::encode(

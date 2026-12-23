@@ -752,6 +752,32 @@ fn arguments_are_strict_and_the_indexers_own_limits_are_kept() {
                 .to_string(),
         )
         .unwrap();
+    let asset_kinds = session
+        .prepare(
+            "accountReceived",
+            &json!({
+                "address": ALICE,
+                "kinds": [
+                    "asset_create",
+                    "time_lock_claim",
+                    "htlc_claim",
+                    "htlc_refund",
+                    "swap"
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        body(&asset_kinds)["kinds"],
+        json!([
+            "asset_create",
+            "time_lock_claim",
+            "htlc_claim",
+            "htlc_refund",
+            "swap"
+        ])
+    );
 }
 
 #[test]
@@ -891,7 +917,12 @@ fn the_next_page_follows_next_offset_and_ends_with_it() {
         "InvalidRequest"
     );
     assert_eq!(
-        code(&fails(next_page(&first, r#"{"limit":1}"#))),
+        serde_json::from_str::<Value>(&next_page(&first, r#"{"limit":1}"#).unwrap().unwrap())
+            .unwrap(),
+        json!({ "offset": 1, "limit": 1 })
+    );
+    assert_eq!(
+        code(&fails(next_page(&first, r#"{"limit":"1"}"#))),
         "InvalidArgument"
     );
     assert_eq!(
@@ -1021,5 +1052,35 @@ fn search_uses_only_the_indexers_own_advertised_version() {
         session
             .prepare("searchTransactions", r#"{"historyVersion":2}"#)
             .is_err()
+    );
+}
+
+#[test]
+fn indexer_paging_and_next_page_default_omitted_offset_and_limit() {
+    let session = checked();
+    let call = session
+        .prepare("searchBlocks", r#"{"page":{"offset":100}}"#)
+        .unwrap();
+    assert_eq!(body(&call)["offset"], 100);
+    assert_eq!(body(&call)["limit"], 100);
+
+    let call = session
+        .prepare("searchBlocks", r#"{"page":{"limit":50}}"#)
+        .unwrap();
+    assert_eq!(body(&call)["offset"], 0);
+    assert_eq!(body(&call)["limit"], 50);
+
+    let answer = json!({ "total_count": 250, "next_offset": 200 }).to_string();
+    let next = next_page(&answer, r#"{"offset":100}"#).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&next).unwrap(),
+        json!({ "offset": 200, "limit": 100 })
+    );
+
+    let answer = json!({ "total_count": 250, "next_offset": 50 }).to_string();
+    let next = next_page(&answer, r#"{"limit":50}"#).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&next).unwrap(),
+        json!({ "offset": 50, "limit": 50 })
     );
 }

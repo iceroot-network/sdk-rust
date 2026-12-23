@@ -12,7 +12,7 @@ The module `v2` is the client for the IceRoot chain's own node API: every route 
 | Check a relay | `Unchecked` | one request, `configuration()`; its answer is returned only for the pinned chain id, genesis hash and network name (`Error::WrongChain` otherwise) |
 | Use a relay | `Api` | made by `Unchecked::accept` from the checked configuration; builds `status`, `options`, `fees`, `block`, `block_transaction`, `mempool`, `mempool_transaction`, `account_balance`, `account_all_balances` and `account_details` |
 
-Every request is a `Call<T>`: `call.request()` is the `POST` to send under the relay's base path, `call.decode(&response)` reads the answer. A rate limit is `Error::RateLimited { retry_after }` (the transport waits and sends the same call again); an error of the node's table is `Error::Node` with an `ErrorCode`. `AccountDetails::next_nonce` gives the next nonce (the node's pool count plus one); `iceroot_sdk_id::relay::fee_schedule` reads the fee floor from the configuration.
+Every request is a `Call<T>`: `call.request()` is the `POST` to send under the relay's base path, `call.decode(&response)` reads the answer. A rate limit (HTTP 429) is `Error::RateLimited { retry_after }` (the transport waits and sends the same call again); an error of the node's table is `Error::Node` with an `ErrorCode` whose message and HTTP status match the table (`Error::BadResponse` when either disagrees, and an unlisted code is retriable only on HTTP 502, 503 or 504). `AccountDetails::next_nonce` gives the next nonce (the node's pool count plus one); `iceroot_sdk_id::relay::fee_schedule` reads the fee floor from the configuration.
 
 ## Transaction history v1
 
@@ -107,7 +107,7 @@ loop {
 # }
 ```
 
-Only the transaction's own `finalized` member, read in its block, makes it final; the finalized height only says when to read it again. A block that is gone sends the machine back to look for the transaction; the machine notices it when the finalized height reaches the block, when the tip is below it, or on a `block.finalized` notice, not on a status answer alone, so a replaced block can be reported late (never a wrong answer). A network that does not enforce finality ends the wait with `Stop::NotEnforced`. A `block.finalized` notice of the indexer's event stream can be fed with `finalized_block`, and a `/finality/stall` answer with `stall`.
+Only the transaction's own `finalized` member, read in its block, makes it final; the finalized height only says when to read it again. A block that is gone sends the machine back to look for the transaction; the machine notices it when the finalized height reaches the block, when the tip is below it, or on a `block.finalized` notice, not on a status answer alone, so a replaced block can be reported late (never a wrong answer). A network that does not enforce finality ends the wait with `Stop::NotEnforced`. Non-node-error HTTP 502, 503 or 504 answers from a web server in front of the relay keep the wait asking again under the same rules as the node's own 503, while a node error that contradicts its HTTP status still stops the wait. A `block.finalized` notice of the indexer's event stream can be fed with `finalized_block`, and a `/finality/stall` answer with `stall`.
 
 ## Rate limit
 
@@ -119,7 +119,7 @@ Every transport keeps the same bounds: it reads at most `MAX_RESPONSE_BYTES` (8 
 
 ## Feature `http`
 
-`HttpClient` sends the calls of `v2` with reqwest (rustls) to a relay it has checked: `connect_v2` asks a relay for its configuration and gives a `CheckedRelay` only for the pinned chain, `send_v2` sends a call to the relay it was made for, and a 429 is waited out once. Requests keep to the request budget. An answer is read up to `MAX_RESPONSE_BYTES` and never decompressed, and the client follows no redirect. No proxy is used: one named by `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` in the environment is ignored, and requests go directly to the relay.
+`HttpClient` sends the calls of `v2` with reqwest (rustls) to a relay it has checked: `connect_v2` asks a relay for its configuration and gives a `CheckedRelay` only for the pinned chain, `send_v2` sends a call to the relay it was made for, and a 429 is waited out once. Requests keep to the request budget; `HttpClient::with_options` refuses a zero timeout, a zero request budget, or a rate-limit window shorter than one millisecond. An answer is read up to `MAX_RESPONSE_BYTES` and never decompressed, and the client follows no redirect. No proxy is used: one named by `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` in the environment is ignored, and requests go directly to the relay.
 
 ```rust,no_run
 use iceroot_sdk_api::v2::{ChainPin, Unchecked};

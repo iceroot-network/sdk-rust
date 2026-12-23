@@ -410,6 +410,62 @@ fn the_rate_limit_is_a_typed_value_and_the_nodes_errors_keep_their_table() {
 }
 
 #[test]
+fn a_missing_lock_carries_the_lock_not_found_message() {
+    let lock_id = "22".repeat(32);
+    let call = session()
+        .prepare("lock", &json!({ "lockId": lock_id }).to_string())
+        .unwrap();
+    let body = json!({
+        "code": 2006,
+        "message": "lock_not_found",
+        "retriable": false,
+    })
+    .to_string();
+    let error = call.decode(404, "", body.as_bytes()).unwrap_err();
+    assert_eq!(error.code(), "Node");
+    assert_eq!(error.details()["status"], 404);
+    assert_eq!(error.details()["code"], 2006);
+    assert_eq!(error.details()["message"], "lock_not_found");
+    assert_eq!(error.details()["retriable"], false);
+}
+
+#[test]
+fn validator_and_round_answers_keep_extended_node_fields_through_bindings() {
+    let call = session()
+        .prepare("validator", r#"{"name":"exampleval"}"#)
+        .unwrap();
+    let mut doc: Value = serde_json::from_str(&fixture("validator.answer.json")).unwrap();
+    doc["validator"]["status"] = json!("resigned_temporary");
+    doc["validator"]["resignation"] = json!({
+        "reason": "inactivity",
+        "height": 50,
+        "last_inactive_round": 12,
+        "earliest_revoke_height": null
+    });
+    doc["validator"]["ranking"]["within_cutoff"] = json!(true);
+    doc["validator"]["attestation"]["release"] = json!("v0.2.0-testnet.1");
+    doc["validator"]["vote_offline"] = json!(true);
+    let out: Value =
+        serde_json::from_str(&call.decode(200, "", doc.to_string().as_bytes()).unwrap()).unwrap();
+    assert_eq!(out, doc);
+
+    let round_call = session().prepare("roundValidators", "{}").unwrap();
+    let mut round_doc: Value =
+        serde_json::from_str(&fixture("round-validators.answer.json")).unwrap();
+    round_doc["validators"][0]["consensus_key_id"] =
+        json!("3c1f6a0e9b7d4852a1c0e6f3d97b2845e0a6c1d7f39b8e24056ad1c7f3e9b802");
+    round_doc["validators"][0]["vote_weight"] = json!("250000000000000000000");
+    round_doc["validators"][0]["ranking_rank"] = json!(3);
+    let round_out: Value = serde_json::from_str(
+        &round_call
+            .decode(200, "", round_doc.to_string().as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(round_out, round_doc);
+}
+
+#[test]
 fn a_verdict_of_a_submission_keeps_its_typed_refusals() {
     let call = session()
         .prepare("submit", r#"{"transactions":["0102030405","06070809"]}"#)
@@ -804,5 +860,62 @@ fn the_floor_of_a_burn_and_a_time_lock_is_asked_with_the_facts_that_decide_it() 
             "InvalidArgument",
             "{bad}"
         );
+    }
+}
+
+#[test]
+fn a_page_defaults_omitted_offset_and_limit_while_refusing_zero_limit() {
+    let session = session();
+    let address = "tice1wehryftvx7hd6wgmx846x6u562f4gq6lzeupy0uxvnasz0rnkujqg27fry";
+    let body = |operation: &str, args: Value| -> Value {
+        let call = session.prepare(operation, &args.to_string()).unwrap();
+        serde_json::from_str(request(&call)["body"].as_str().unwrap()).unwrap()
+    };
+
+    for (args, expected_offset, expected_limit) in [
+        (json!({ "page": { "offset": 100 } }), 100, 100),
+        (json!({ "page": { "limit": 50 } }), 0, 50),
+        (json!({ "page": {} }), 0, 100),
+        (
+            json!({ "page": { "offset": 100, "limit": null } }),
+            100,
+            100,
+        ),
+        (json!({ "page": { "offset": null, "limit": 50 } }), 0, 50),
+    ] {
+        let sent = body("mempool", args.clone());
+        assert_eq!(sent["offset"], expected_offset, "{args}");
+        assert_eq!(sent["limit"], expected_limit, "{args}");
+    }
+
+    let locks = body(
+        "accountLocks",
+        json!({ "address": address, "page": { "offset": 100 } }),
+    );
+    assert_eq!(locks["offset"], 100);
+    assert_eq!(locks["limit"], 100);
+
+    // Explicit limit 0 and out-of-range values remain refused with InvalidRequest.
+    for args in [
+        json!({ "page": { "offset": 100, "limit": 0 } }),
+        json!({ "page": { "limit": 0 } }),
+        json!({ "page": { "offset": 1_000_001 } }),
+        json!({ "page": { "limit": 101 } }),
+    ] {
+        let error = session
+            .prepare("mempool", &args.to_string())
+            .expect_err("refused");
+        assert_eq!(error.code(), "InvalidRequest", "{args}: {error:?}");
+    }
+
+    // Wrong field types remain InvalidArgument.
+    for args in [
+        json!({ "page": { "offset": "100" } }),
+        json!({ "page": { "limit": -1 } }),
+    ] {
+        let error = session
+            .prepare("mempool", &args.to_string())
+            .expect_err("refused");
+        assert_eq!(error.code(), "InvalidArgument", "{args}: {error:?}");
     }
 }

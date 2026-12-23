@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::v2::scalar::{Hash32, dec};
 use crate::v2::types::{Amount, Authentication, BlockIdentifier, Currency, Transaction, VoteEntry};
-use crate::v2::{TransactionIdentifier, ValidatorStatus};
+use crate::v2::{TransactionIdentifier, ValidatorResignation, ValidatorStatus};
 
 /// The state of an indexer (`/indexer/status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +76,9 @@ pub struct IndexerStatus {
     pub events: Option<EventRange>,
     /// The indexer's software version.
     pub software_version: String,
+    /// The indexer's exact build stamp, when stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
     /// Cleanup progress when the indexer reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealing: Option<Sealing>,
@@ -353,18 +356,51 @@ pub enum ReceivedKind {
     Issue,
     /// An output of a transfer.
     Transfer,
-    /// A donation payout of a block.
+    /// A protocol-level funding payout of a block (`donation` in the API).
     Donation,
     /// A block's forger payout.
     Reward,
+    /// A distribution entry or creator remainder of an `ASSET_CREATE`.
+    AssetCreate,
+    /// A claimed entry of a `TIME_LOCK_CLAIM`.
+    TimeLockClaim,
+    /// A claimed hash lock of an `HTLC_CLAIM`.
+    HtlcClaim,
+    /// A refunded hash lock of an `HTLC_REFUND`.
+    HtlcRefund,
+    /// A credit leg of a `SWAP`.
+    Swap,
     /// A kind a later release adds.
     Other(String),
 }
 
 impl ReceivedKind {
-    /// Whether the row belongs to a transaction (as opposed to a block).
+    /// Whether the row belongs to a known transaction-borne kind (as opposed to a block-level
+    /// kind).
     pub fn is_transaction_borne(&self) -> bool {
-        matches!(self, ReceivedKind::Issue | ReceivedKind::Transfer)
+        matches!(
+            self,
+            ReceivedKind::Issue
+                | ReceivedKind::Transfer
+                | ReceivedKind::AssetCreate
+                | ReceivedKind::TimeLockClaim
+                | ReceivedKind::HtlcClaim
+                | ReceivedKind::HtlcRefund
+                | ReceivedKind::Swap
+        )
+    }
+
+    /// Whether rows of this known kind carry a `sender` address.
+    pub fn has_sender(&self) -> bool {
+        matches!(
+            self,
+            ReceivedKind::Transfer
+                | ReceivedKind::AssetCreate
+                | ReceivedKind::TimeLockClaim
+                | ReceivedKind::HtlcClaim
+                | ReceivedKind::HtlcRefund
+                | ReceivedKind::Swap
+        )
     }
 }
 
@@ -375,6 +411,11 @@ impl From<String> for ReceivedKind {
             "transfer" => ReceivedKind::Transfer,
             "donation" => ReceivedKind::Donation,
             "reward" => ReceivedKind::Reward,
+            "asset_create" => ReceivedKind::AssetCreate,
+            "time_lock_claim" => ReceivedKind::TimeLockClaim,
+            "htlc_claim" => ReceivedKind::HtlcClaim,
+            "htlc_refund" => ReceivedKind::HtlcRefund,
+            "swap" => ReceivedKind::Swap,
             _ => ReceivedKind::Other(name),
         }
     }
@@ -387,6 +428,11 @@ impl From<ReceivedKind> for String {
             ReceivedKind::Transfer => "transfer".to_owned(),
             ReceivedKind::Donation => "donation".to_owned(),
             ReceivedKind::Reward => "reward".to_owned(),
+            ReceivedKind::AssetCreate => "asset_create".to_owned(),
+            ReceivedKind::TimeLockClaim => "time_lock_claim".to_owned(),
+            ReceivedKind::HtlcClaim => "htlc_claim".to_owned(),
+            ReceivedKind::HtlcRefund => "htlc_refund".to_owned(),
+            ReceivedKind::Swap => "swap".to_owned(),
             ReceivedKind::Other(name) => name,
         }
     }
@@ -414,7 +460,7 @@ pub struct ReceivedRow {
     pub timestamp: u64,
     /// The transaction, or the block id for a block-level kind.
     pub transaction_identifier: TransactionIdentifier,
-    /// The transaction's position in the block for `issue` and `transfer`; the block's number of
+    /// The transaction's position in the block for transaction-borne kinds; the block's number of
     /// transactions for `donation` and `reward`.
     pub index: u64,
     /// The kind.
@@ -533,7 +579,7 @@ pub struct AccountKeys {
     pub events: Vec<KeyEvent>,
 }
 
-/// A validator's seat in one round.
+/// A validator's snapshot entry in one round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidatorRound {
     /// The round.
@@ -546,13 +592,26 @@ pub struct ValidatorRound {
     pub snapshot_time_seconds: u64,
     /// The rank among the active validators at the snapshot.
     pub rank: u32,
-    /// Whether the rank was within the seats.
+    /// Whether the active rank was within the seat cutoff. Older indexers may omit this field;
+    /// when present it must agree with [`seated`](Self::seated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_cutoff: Option<bool>,
+    /// Deprecated alias for [`within_cutoff`](Self::within_cutoff): whether the rank was within
+    /// the seat cutoff.
     pub seated: bool,
     /// The weight at the snapshot.
     #[serde(with = "dec")]
     pub vote_weight: u128,
     /// The accounts that carried weight for the validator.
     pub voters: u64,
+    /// On a chain that counts its rounds by slot: a copy of [`rank`](Self::rank). Absent on a
+    /// chain that counts its rounds by height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranking_rank: Option<u32>,
+    /// On a chain that counts its rounds by slot, and only when the validator held a seat: the id
+    /// of the consensus key of its seat for the round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consensus_key_id: Option<Hash32>,
 }
 
 /// `/validator/rounds`.
@@ -903,6 +962,9 @@ pub struct SnapshotValidator {
     pub address: String,
     /// Its status.
     pub status: ValidatorStatus,
+    /// Details of an automatic temporary resignation, while it stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resignation: Option<ValidatorResignation>,
     /// The height of its registration.
     pub registration_height: u64,
     /// The rank at the latest snapshot; absent when not ranked.

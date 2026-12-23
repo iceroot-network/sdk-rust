@@ -22,7 +22,9 @@
 //! "hash" } }` or `{ "next": "stop", "reason": "notEnforced" }` (the network does not enforce
 //! finality: its answers carry no `finalized` member, so there is nothing to wait for) or `{ "next":
 //! "stop", "reason": "failed", "error": { "code", "message", "details" } }` (an error that
-//! repeating the request does not mend). A transaction is final only when its own view, read in
+//! repeating the request does not mend; a non-node-error HTTP 502, 503 or 504 page from a web
+//! server in front of the relay asks again like the node's own 503, while a node error that
+//! contradicts its HTTP status still stops the wait). A transaction is final only when its own view, read in
 //! its block, says `finalized`; the finalized height only tells the machine when to read it again.
 //!
 //! A missing history version keeps the current step and server. The next request reads that
@@ -236,7 +238,9 @@ impl FinalityWait {
                 else {
                     return Err(over());
                 };
-                let error = match call.decode(&response) {
+                let answer = call.decode(&response);
+                let retry_after = waited(&answer);
+                let error = match answer {
                     Ok(options) if options.history_version().is_some() => {
                         self.history = HistoryStep::Retry;
                         return Ok(self.next());
@@ -249,7 +253,7 @@ impl FinalityWait {
                     Next::Ask(Want::InBlock(_)) => self.machine.in_block(&Err(error)),
                     _ => return Err(over()),
                 };
-                (next, None)
+                (next, retry_after)
             }
             Pending::Locate(call) => {
                 let answer = call.decode(&response);

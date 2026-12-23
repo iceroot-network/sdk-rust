@@ -74,7 +74,8 @@ pub(crate) struct SignedInfo {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SubmitInfo {
     pub(crate) id: String,
-    /// Whether the relay also passed the transaction on to its peers.
+    /// Whether this call also passed the transaction on to peers (`false` when the relay did not
+    /// forward it or already had it in its pool or in the chain).
     pub(crate) broadcast: bool,
 }
 
@@ -1326,30 +1327,44 @@ fn chain_preview(text: &str, link: &Link) -> Result<Value> {
 }
 
 /// Signs the draft with the key it was made for, after the holder confirmed its preview, and
-/// holds the signed transaction. The draft is spent. Refuses (`PreviewMismatch`) when the signed
-/// bytes do not read back as what the preview said, and (`InvalidSignature`) when the signature
-/// does not verify.
+/// holds the signed transaction. The check for room, the removal of the draft and the insertion
+/// of the signed transaction happen as one step: when the table of signed transactions is full,
+/// nothing is signed and the draft stays held. Refuses (`PreviewMismatch`) when the signed bytes
+/// do not read back as what the preview said, and (`InvalidSignature`) when the signature does
+/// not verify.
 pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInfo> {
-    let (signed, link, summary) = state.with(&page.label, |handles| {
+    state.with(&page.label, |handles| {
+        if !handles.is_current(page) {
+            return Err(Error::key_released());
+        }
         let held = handles.drafts.get(&draft).ok_or_else(Error::key_released)?;
         let Pending::Transaction(transaction) = &held.pending else {
             return Err(Error::argument(
                 "this draft is not a transaction: a name authorization is signed by id_name_authorization_sign, an offer by id_offer_sign",
             ));
         };
+        handles.room_for_signed()?;
         let (_, signers) = handles.signing(held.key)?;
         let (signed, read) =
             sign_checked(transaction, &signers, &held.chain, &held.preview).map_err(Error::from)?;
         let link = held.link;
+        let id = signed.id();
+        let number = state.next_id();
         handles.drafts.remove(&draft);
-        Ok::<_, Error>((signed, link, read.to_string()))
-    })?;
-    let id = signed.id();
-    let number = state.add_signed(page, HeldSigned { signed, link })?;
-    Ok(SignedInfo {
-        signed: number,
-        id,
-        summary,
+        drop(handles.signed.insert(
+            number,
+            HeldSigned {
+                signed,
+                link,
+                unsettled: false,
+                in_flight: 0,
+            },
+        ));
+        Ok(SignedInfo {
+            signed: number,
+            id,
+            summary: read.to_string(),
+        })
     })
 }
 
@@ -1411,9 +1426,16 @@ pub(crate) fn sign_name_authorization(
     state.deliver(page, AuthorizationInfo { authorization })
 }
 
-/// Sends the signed transaction to its link's relay. On success the signed transaction is spent;
-/// on any failure it is kept, so the holder can send the same bytes again (a transaction the node
-/// already has is refused, never applied twice).
+/// Sends the signed transaction to its link's relay. On admission, or when the relay answers
+/// `already_in_pool` or `already_confirmed` naming this transaction, the call succeeds
+/// (`broadcast` is `false` when already known) and the signed transaction is spent; on any failure
+/// it is kept, so the holder can send the same bytes again (a transaction the node already has is
+/// never applied twice). Any outcome where the relay may have received the transaction carries
+/// `maybeSent: true` (`Timeout` or `NodeUnavailable` on transport failure, on a node error with
+/// HTTP 500 or above other than `node_syncing` or `not_supported`, or on a retry error after an
+/// earlier send without a verdict; `BadResponse` on an unreadable answer, an answer without a
+/// verdict for this transaction, or a refusal after an earlier send without a verdict;
+/// `KeyReleased` when a lock or release drops the handle while the relay answers).
 pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<SubmitInfo> {
     let (bytes, id, link) = state.with(&page.label, |handles| {
         handles
@@ -1428,24 +1450,27 @@ pub(crate) async fn submit(state: &Iceroot, page: &Page, signed: u64) -> Result<
     // The send holds a switch that a lock turns on, so a lock that runs while the relay is asked, or
     // while a request waits or is retried, stops it: nothing is sent after the lock. The switch is
     // registered together with the check that the signed transaction is still held.
-    let cancel = state.begin_send(page, signed)?;
+    let (send_id, cancel) = state.begin_send(page, signed)?;
+    let _send_guard = state.send_guard(&page.label, send_id);
     let sent = cancel
         .run(async {
-            link.recheck().await?;
-            link.submit(&bytes, &id).await
+            if let Err(error) = link.recheck().await {
+                return Err((false, error));
+            }
+            let flight = match state.enter_submit(&page.label, signed) {
+                Ok(flight) => flight,
+                Err(error) => return Err((false, error)),
+            };
+            let result = link.submit(&bytes, &id).await;
+            flight.finish();
+            result.map_err(|error| (true, error))
         })
         .await;
-    state.end_send(&page.label, signed);
     let broadcast = match sent {
-        Some(result) => result?,
-        None => {
-            return Err(iceroot_sdk_bindings::BindingError::with_details(
-                "KeyReleased",
-                "the wallet was locked while the transaction was being sent: it may have reached the node, so check the activity before sending again",
-                json!({ "maybeSent": true }),
-            )
-            .into());
-        }
+        Some(Ok(broadcast)) => broadcast,
+        Some(Err((false, error))) => return Err(state.settle_recheck(&page.label, signed, error)),
+        Some(Err((true, error))) => return Err(state.settle_send(&page.label, signed, error)),
+        None => return Err(Iceroot::released_while_answering()),
     };
     // A lock that ran after the reply but before this point has released the transaction already.
     state.release_signed(&page.label, signed);

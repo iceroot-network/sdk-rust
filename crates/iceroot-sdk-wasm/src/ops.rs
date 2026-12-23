@@ -128,6 +128,11 @@ struct HeldDraft {
 
 struct HeldSigned {
     signed: Signed,
+    /// Calls prepared for this transaction that have not yet settled as a refusal or pre-read
+    /// error: an earlier unanswered call may have reached the relay.
+    asked: Vec<u32>,
+    /// An earlier send of these bytes ended without a verdict: the relay may have it.
+    unsettled: bool,
     id: String,
 }
 
@@ -141,6 +146,8 @@ struct State {
     drafts: Table<HeldDraft>,
     signed: Table<HeldSigned>,
     calls: Table<PreparedCall>,
+    /// Which signed transaction each submission call was prepared for.
+    submit_calls: HashMap<u32, u32>,
 }
 
 impl State {
@@ -155,6 +162,7 @@ impl State {
             drafts: Table::new(),
             signed: Table::new(),
             calls: Table::new(),
+            submit_calls: HashMap::new(),
         }
     }
 
@@ -214,6 +222,21 @@ fn out_of_range(field: &str, max: u32) -> BindingError {
     )
 }
 
+/// `details` with the member that says the relay may have received the transaction.
+fn maybe_sent(details: &Value) -> Value {
+    let mut details = details.as_object().cloned().unwrap_or_default();
+    details.insert("maybeSent".to_owned(), Value::Bool(true));
+    Value::Object(details)
+}
+
+fn released_while_answering() -> BindingError {
+    BindingError::with_details(
+        released().code(),
+        "the signed transaction was released while the relay answered: it may have been received, so look at the activity before sending again",
+        maybe_sent(&Value::Null),
+    )
+}
+
 fn released() -> BindingError {
     iceroot_sdk::Error::KeyReleased.into()
 }
@@ -230,8 +253,8 @@ fn secret_bytes(bytes: Vec<u8>) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(bytes)
 }
 
-/// The JSON object `{ call, request }` for a prepared call, held under a number.
-fn hold_call(state: &mut State, call: PreparedCall) -> Result<String> {
+/// The handle number and JSON object `{ call, request }` for a prepared call, held under a number.
+fn hold_call_number(state: &mut State, call: PreparedCall) -> Result<(u32, String)> {
     if state.calls.items.len() >= MAX_HELD {
         return Err(full("calls"));
     }
@@ -240,7 +263,15 @@ fn hold_call(state: &mut State, call: PreparedCall) -> Result<String> {
     state.calls.items.insert(number, call);
     let request: Value = serde_json::from_str(&request)
         .map_err(|_| BindingError::new("BadResponse", "the request could not be read"))?;
-    Ok(json!({ "call": number, "request": request }).to_string())
+    Ok((
+        number,
+        json!({ "call": number, "request": request }).to_string(),
+    ))
+}
+
+/// The JSON object `{ call, request }` for a prepared call, held under a number.
+fn hold_call(state: &mut State, call: PreparedCall) -> Result<String> {
+    hold_call_number(state, call).map(|(_, json)| json)
 }
 
 // ---- phrases ------------------------------------------------------------------------------------
@@ -666,6 +697,7 @@ pub fn call_decode(call: u32, status: u16, headers: &str, body: &[u8]) -> Result
 pub fn call_release(call: u32) -> Result<()> {
     with(|state| {
         state.calls.items.remove(&call);
+        state.submit_calls.remove(&call);
         Ok(())
     })
 }
@@ -1934,6 +1966,8 @@ pub fn sign(draft: u32, digest: &str) -> Result<String> {
             number,
             HeldSigned {
                 signed,
+                asked: Vec::new(),
+                unsettled: false,
                 id: id.clone(),
             },
         );
@@ -1963,17 +1997,28 @@ pub fn submit_request(link: u32, signed: u32) -> Result<String> {
             .ok_or_else(released)?
             .session
             .prepare("submit", &args)?;
-        hold_call(state, call)
+        let (number, answer) = hold_call_number(state, call)?;
+        if let Some(held) = state.signed.items.get_mut(&signed) {
+            held.asked.push(number);
+        }
+        state.submit_calls.insert(number, signed);
+        Ok(answer)
     })
 }
 
 /// Reads the relay's answer to a submission of the signed transaction `signed`: JSON `{ id,
 /// broadcast }` when the node admitted it or already has it (`already_in_pool` or
 /// `already_confirmed` naming this transaction, with `broadcast: false`; the signed transaction is
-/// spent), `NoVerdict` when the answer holds no verdict for this transaction (including
-/// `already_in_pool` or `already_confirmed` without its id; the signed transaction is kept), or
-/// `NotSent` with the node's stable refusal code for any other refusal (the signed transaction is
-/// kept, to be sent again: a node admits a transaction once, so it is never applied twice).
+/// spent). Any outcome where the relay may have received the transaction carries
+/// `maybeSent: true` in `details` and keeps the handle: `NoVerdict` for a node error with HTTP
+/// status 500 or above (except `node_syncing` and `not_supported`, which the node returns before
+/// reading the transaction), for an answer with no verdict for this transaction (including
+/// `already_in_pool` or `already_confirmed` without its id), and for any refusal or retry error
+/// after an earlier send without a verdict; `BadResponse` when the relay's answer could not be
+/// read; `KeyReleased` when a lock or release dropped the handle while the relay answered. A
+/// refusal with no earlier send without a verdict is `NotSent` with the node's stable refusal
+/// code (the signed transaction is kept, to be sent again: a node admits a transaction once, so it
+/// is never applied twice).
 pub fn submit_outcome(
     signed: u32,
     call: u32,
@@ -1981,15 +2026,91 @@ pub fn submit_outcome(
     headers: &str,
     body: &[u8],
 ) -> Result<String> {
-    let answer = call_decode(call, status, headers, body)?;
-    let answer: SubmitAnswer = serde_json::from_str(&answer)
-        .map_err(|_| BindingError::new("BadResponse", "the relay's answer could not be read"))?;
     with(|state| {
+        // The request may have been sent before a lock, release, or earlier outcome dropped the
+        // signed transaction or call.
+        if !state.signed.items.contains_key(&signed) || !state.calls.items.contains_key(&call) {
+            return Err(released_while_answering());
+        }
+        if state.submit_calls.get(&call) != Some(&signed) {
+            return Err(BindingError::argument(
+                "this call is not a submission of this signed transaction",
+            ));
+        }
+        let decoded = state
+            .calls
+            .items
+            .get(&call)
+            .ok_or_else(released_while_answering)?
+            .decode(status, headers, body);
+        let answer = match decoded {
+            Ok(answer) => answer,
+            // A server error is no verdict: a relay that waited too long for its own node answers
+            // `unavailable` while the transaction is still queued there. `node_syncing` (4000)
+            // and `not_supported` (5003) are returned before the transaction is read.
+            Err(error)
+                if error.code() == "Node"
+                    && status >= 500
+                    && !matches!(
+                        error.details().get("code").and_then(Value::as_u64),
+                        Some(4000 | 5003)
+                    ) =>
+            {
+                if let Some(held) = state.signed.items.get_mut(&signed) {
+                    held.unsettled = true;
+                }
+                return Err(BindingError::with_details(
+                    "NoVerdict",
+                    "the relay did not finish: it may have received the transaction; send the same signed transaction again, it cannot be applied twice",
+                    maybe_sent(error.details()),
+                ));
+            }
+            Err(error) if error.code() == "BadResponse" => {
+                if let Some(held) = state.signed.items.get_mut(&signed) {
+                    held.unsettled = true;
+                }
+                return Err(BindingError::with_details(
+                    "BadResponse",
+                    "the relay's answer could not be read: it may have received the transaction; send the same signed transaction again, it cannot be applied twice",
+                    maybe_sent(error.details()),
+                ));
+            }
+            Err(error) => {
+                if matches!(error.code(), "Node" | "RateLimited") {
+                    let open = state.signed.items.get_mut(&signed).is_some_and(|held| {
+                        held.asked.retain(|asked| *asked != call);
+                        let open = held.unsettled || !held.asked.is_empty();
+                        if open {
+                            held.unsettled = true;
+                        }
+                        open
+                    });
+                    if open {
+                        return Err(BindingError::with_details(
+                            "NoVerdict",
+                            "the relay did not take the retry, but an earlier send of the transaction got no answer: it may have been received, so look at the activity before sending again",
+                            maybe_sent(error.details()),
+                        ));
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let Ok(answer) = serde_json::from_str::<SubmitAnswer>(&answer) else {
+            if let Some(held) = state.signed.items.get_mut(&signed) {
+                held.unsettled = true;
+            }
+            return Err(BindingError::with_details(
+                "BadResponse",
+                "the relay's answer could not be read: it may have received the transaction; send the same signed transaction again, it cannot be applied twice",
+                maybe_sent(&Value::Null),
+            ));
+        };
         let id = state
             .signed
             .items
             .get(&signed)
-            .ok_or_else(released)?
+            .ok_or_else(released_while_answering)?
             .id
             .clone();
         let ours = |list: &[iceroot_sdk::api::v2::TransactionIdentifier]| {
@@ -2026,16 +2147,24 @@ pub fn submit_outcome(
                     state.signed.items.remove(&signed);
                     return Ok(json!({ "id": id, "broadcast": false }).to_string());
                 }
-                return Err(BindingError::new(
+                if let Some(held) = state.signed.items.get_mut(&signed) {
+                    held.unsettled = true;
+                }
+                return Err(BindingError::with_details(
                     "NoVerdict",
-                    "the relay's answer holds no verdict for this transaction",
+                    "the relay's answer did not say what became of the transaction: it may have been received, so look at the activity before sending again",
+                    maybe_sent(&Value::Null),
                 ));
             }
             let refusal = invalid.map(|entry| entry.refusal().code().to_owned());
             let Some(reason) = excess.clone().or_else(|| refusal.clone()) else {
-                return Err(BindingError::new(
+                if let Some(held) = state.signed.items.get_mut(&signed) {
+                    held.unsettled = true;
+                }
+                return Err(BindingError::with_details(
                     "NoVerdict",
-                    "the relay's answer holds no verdict for this transaction",
+                    "the relay's answer did not say what became of the transaction: it may have been received, so look at the activity before sending again",
+                    maybe_sent(&Value::Null),
                 ));
             };
             let details = match refusal {
@@ -2044,6 +2173,23 @@ pub fn submit_outcome(
                 }
                 _ => json!({ "reason": reason }),
             };
+            // A refusal settles this call only: an earlier unanswered call or unsettled outcome
+            // means the transaction may already have been received.
+            let open = state.signed.items.get_mut(&signed).is_some_and(|held| {
+                held.asked.retain(|asked| *asked != call);
+                let open = held.unsettled || !held.asked.is_empty();
+                if open {
+                    held.unsettled = true;
+                }
+                open
+            });
+            if open {
+                return Err(BindingError::with_details(
+                    "NoVerdict",
+                    "the relay refuses the transaction now, but an earlier send of it got no answer: it may have been received, so look at the activity before sending again",
+                    maybe_sent(&details),
+                ));
+            }
             return Err(BindingError::with_details(
                 "NotSent",
                 "the relay did not take the transaction: it was not sent",

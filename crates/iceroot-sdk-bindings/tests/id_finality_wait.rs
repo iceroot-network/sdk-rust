@@ -733,3 +733,94 @@ fn a_rate_limit_during_options_refresh_keeps_retry_after_seconds() {
     assert_eq!(locate_limited["want"], "locate");
     assert_eq!(locate_limited["retryAfterSeconds"], 60);
 }
+
+#[test]
+fn proxy_502_to_504_pages_keep_the_wait_asking_and_other_bad_answers_stop_it() {
+    let relay = session();
+    let index = indexer();
+    let html = b"<html><body>502 Bad Gateway</body></html>";
+
+    for status in [502, 503, 504] {
+        // Pool -> Locate -> InBlock -> Status -> Options refresh all ask again on proxy 502..=504.
+        let mut wait = FinalityWait::new(TX).unwrap();
+        let _ = wait.request(&relay).unwrap();
+        assert_eq!(json_of(&wait.feed(status, "", html).unwrap()), ask("pool"));
+
+        assert_eq!(
+            answer(
+                &mut wait,
+                &relay,
+                404,
+                "error-transaction-not-found.answer.json"
+            ),
+            ask("locate")
+        );
+        let _ = wait.request_locate(&index).unwrap();
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            ask("locate")
+        );
+
+        let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+        let _ = wait.request(&relay).unwrap();
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            in_block(tip())
+        );
+
+        // Pending::Options refresh meeting a proxy 502..=504 also asks again.
+        assert_eq!(
+            answer(
+                &mut wait,
+                &relay,
+                400,
+                "sealed-v1/error-history-version-required.json"
+            ),
+            in_block(tip())
+        );
+        assert_eq!(body_of(&mut wait, &relay).0, "/network/options");
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            in_block(tip())
+        );
+
+        // Status phase asks again on proxy 502..=504.
+        assert_eq!(
+            answer(
+                &mut wait,
+                &relay,
+                200,
+                "block-transaction.pending.answer.json"
+            ),
+            ask("status")
+        );
+        let _ = wait.request(&relay).unwrap();
+        assert_eq!(
+            json_of(&wait.feed(status, "", html).unwrap()),
+            ask("status")
+        );
+    }
+
+    // A 500 proxy page or a contradictory node error on 503 still stops the wait.
+    let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+    let _ = wait.request(&relay).unwrap();
+    let stopped = json_of(&wait.feed(500, "", html).unwrap());
+    assert_eq!(stopped["next"], "stop");
+    assert_eq!(stopped["reason"], "failed");
+    assert_eq!(stopped["error"]["code"], "BadResponse");
+
+    let mut wait = FinalityWait::in_block_of(TX, &tip().to_string()).unwrap();
+    let _ = wait.request(&relay).unwrap();
+    let mismatch = json_of(
+        &wait
+            .feed(
+                503,
+                "",
+                fixture("error-invalid-request.answer.json").as_bytes(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(mismatch["next"], "stop");
+    assert_eq!(mismatch["reason"], "failed");
+    assert_eq!(mismatch["error"]["code"], "BadResponse");
+}

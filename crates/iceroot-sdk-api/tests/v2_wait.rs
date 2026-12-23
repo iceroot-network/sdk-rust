@@ -694,3 +694,106 @@ fn wait_final_keeps_polling_when_status_reports_upgrade_required() {
     let status = api.status().decode(&Response::new(200, held.to_string()));
     assert_eq!(wait.status(&status), Next::Ask(Want::Status));
 }
+
+#[test]
+fn wait_final_asks_again_on_proxy_502_to_504_and_stops_on_contradictory_or_other_errors() {
+    let api = api();
+    let tx = hash(TX);
+    let block = tip();
+    let in_block_call = api.block_transaction(block, tx, false);
+    let pool_call = api.mempool_transaction(tx, false);
+    let status_call = api.status();
+
+    let page = b"<html><h1>Bad Gateway</h1></html>".to_vec();
+    let bodies = [page.clone(), Vec::new(), br#"{"error":"timeout"}"#.to_vec()];
+
+    // A web server in front of the relay answers 502, 503 or 504 with a non-node-error body:
+    // `WaitFinal` asks the same step again in every phase, repeatedly, as for the node's own 503.
+    for status in [502, 503, 504] {
+        for body in &bodies {
+            let away = Response::new(status, body.clone());
+
+            // InBlock phase (including repeated retries).
+            let mut wait = WaitFinal::in_block_of(tx, block);
+            for _ in 0..3 {
+                assert_eq!(
+                    wait.in_block(&in_block_call.decode(&away)),
+                    Next::Ask(Want::InBlock(block)),
+                    "InBlock HTTP {status}"
+                );
+            }
+
+            // Pool phase, then Locate phase.
+            let mut wait = WaitFinal::new(tx);
+            assert_eq!(
+                wait.pool(&pool_call.decode(&away)),
+                Next::Ask(Want::Pool),
+                "Pool HTTP {status}"
+            );
+            let missing = pool_call.decode(&Response::new(
+                404,
+                bytes("error-transaction-not-found.answer.json"),
+            ));
+            assert_eq!(wait.pool(&missing), Next::Ask(Want::Locate));
+            let locate_err = Err(in_block_call.decode(&away).unwrap_err());
+            assert_eq!(
+                wait.located(&locate_err),
+                Next::Ask(Want::Locate),
+                "Locate HTTP {status}"
+            );
+
+            // Status phase (after seeing finalized: false in the block).
+            let mut wait = WaitFinal::in_block_of(tx, block);
+            let pending = in_block_call.decode(&ok("block-transaction.pending.answer.json"));
+            assert_eq!(wait.in_block(&pending), Next::Ask(Want::Status));
+            assert_eq!(
+                wait.status(&status_call.decode(&away)),
+                Next::Ask(Want::Status),
+                "Status HTTP {status}"
+            );
+        }
+    }
+
+    // Other HTTP statuses with a proxy page still stop the wait.
+    for status in [400, 403, 404, 500, 501] {
+        let mut wait = WaitFinal::in_block_of(tx, block);
+        let result = in_block_call.decode(&Response::new(status, page.clone()));
+        assert!(
+            matches!(wait.in_block(&result), Next::Stop(Stop::Failed(Error::BadResponse { status: got, .. })) if got == status),
+            "HTTP {status} must stop"
+        );
+    }
+
+    // A node error on 502, 503 or 504 that contradicts its HTTP status or message still stops.
+    for (status, body) in [
+        (502, bytes("error-unavailable.answer.json")),
+        (504, bytes("error-unavailable.answer.json")),
+        (503, bytes("error-invalid-request.answer.json")),
+        (
+            503,
+            serde_json::json!({ "code": 6001, "message": "wrong", "retriable": true })
+                .to_string()
+                .into_bytes(),
+        ),
+    ] {
+        let mut wait = WaitFinal::in_block_of(tx, block);
+        let result = in_block_call.decode(&Response::new(status, body));
+        assert!(
+            matches!(wait.in_block(&result), Next::Stop(Stop::Failed(Error::BadResponse { status: got, .. })) if got == status),
+            "contradictory node error on HTTP {status} must stop"
+        );
+    }
+
+    // An unlisted node error marked non-retriable on 502, 503 or 504 still stops.
+    for status in [502, 503, 504] {
+        let body =
+            serde_json::json!({ "code": 7777, "message": "something_new", "retriable": false })
+                .to_string();
+        let mut wait = WaitFinal::in_block_of(tx, block);
+        let result = in_block_call.decode(&Response::new(status, body));
+        assert!(
+            matches!(wait.in_block(&result), Next::Stop(Stop::Failed(Error::Node(node))) if !node.retriable),
+            "non-retriable unlisted error on HTTP {status} must stop"
+        );
+    }
+}

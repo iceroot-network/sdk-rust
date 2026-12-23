@@ -403,7 +403,7 @@ pub struct BlockLevel {
 pub enum TransactionMetadata {
     /// A transaction of an account.
     Transaction(#[serde(deserialize_with = "transaction_details")] Box<TransactionDetails>),
-    /// The block-level transaction (rewards and donations).
+    /// The block-level transaction (rewards and protocol-level funding, `DONATION`).
     Block(BlockLevel),
 }
 

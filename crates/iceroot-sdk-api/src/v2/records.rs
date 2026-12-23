@@ -330,7 +330,7 @@ pub struct RootTotals {
     /// Burned fees.
     #[serde(with = "dec")]
     pub burned_fees: u128,
-    /// Donations.
+    /// Payments to the Development and Ecosystem Funds, `donations` in the API.
     #[serde(with = "dec")]
     pub donations: u128,
 }

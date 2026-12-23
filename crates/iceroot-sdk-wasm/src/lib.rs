@@ -142,7 +142,12 @@ fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
 /// held links and fee schedules without locking, `networkOptions` through `linkPrepare` to
 /// negotiate sealed-history reads (`history_version`), and `submitOutcome` treating
 /// `already_in_pool` and `already_confirmed` naming the transaction as sent (`broadcast: false`,
-/// spending the handle) and omitting the id as `NoVerdict`. No version has a
+/// spending the handle) and omitting the id as `NoVerdict`. `submitOutcome` answers `NoVerdict`
+/// with `maybeSent: true` for a node error with HTTP status 500 or above (except `node_syncing`
+/// and `not_supported`), for an answer without a verdict for this transaction, and for a refusal
+/// or retry error after an earlier send without a verdict; `BadResponse` with `maybeSent: true`
+/// for an unreadable answer; and `KeyReleased` with `maybeSent: true` when a lock or release
+/// dropped the handle while the relay answered. No version has a
 /// validator operation: the browser wallet does not register,
 /// update, resign or revoke a validator, nor declare its reward sharing; those are for the SDKs
 /// and the desktop wallet.
@@ -1073,8 +1078,12 @@ pub fn submit_request(link: u32, signed: u32) -> Result<String, JsValue> {
 
 /// Reads the relay's answer to a submission: JSON `{ id, broadcast }` (including `broadcast: false`
 /// when the relay answers `already_in_pool` or `already_confirmed` naming this transaction, which
-/// spends the handle), `NoVerdict` when the answer holds no verdict for this transaction, or
-/// `NotSent` for another refusal.
+/// spends the handle), `NoVerdict` or `BadResponse` with `maybeSent: true` when the outcome is
+/// unknown (including a server error of HTTP 500 or above other than `node_syncing` or
+/// `not_supported`, an unreadable answer, an answer without a verdict for this transaction, or a
+/// refusal or retry error after an earlier send without a verdict), `KeyReleased` with
+/// `maybeSent: true` when the handle was released while the relay answered, or `NotSent` for a
+/// refusal with no earlier send without a verdict.
 #[wasm_bindgen(js_name = submitOutcome)]
 pub fn submit_outcome(
     signed: u32,

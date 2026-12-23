@@ -103,6 +103,14 @@ test("a typed phrase and a password are overwritten in the caller's own arrays",
   const wrong = enc("not the password!");
   assert.throws(() => glue.walletUnlock(PROFILE, sealed.keystore, wrong, 1), (e) => e.name === "WrongPasswordOrCorrupt");
   assert.ok(wrong.every((byte) => byte === 0));
+  // A number that is refused before the keystore is opened leaves no copy either.
+  for (const refused of [1.5, -1, "one", undefined]) {
+    const unlock = enc(PASSWORD);
+    const reveal = enc(PASSWORD);
+    assert.throws(() => glue.walletUnlock(PROFILE, sealed.keystore, unlock, refused));
+    assert.throws(() => glue.walletReveal(PROFILE, sealed.keystore, reveal, refused, ADDRESS0));
+    assert.ok([...unlock, ...reveal].every((byte) => byte === 0), `${refused} is refused and the password is wiped`);
+  }
   // 11 characters: refused on seal.
   assert.throws(() => glue.walletSealTyped(PROFILE, enc(PHRASE), enc("elevenchars")), (e) => e.name === "InvalidPassword");
   glue.lock();

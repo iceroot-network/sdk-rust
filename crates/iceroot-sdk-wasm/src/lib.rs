@@ -121,6 +121,15 @@ fn whole_number(value: &JsValue, field: &str, max: u32) -> Result<u32, JsValue> 
     .into())
 }
 
+/// Passes on a value that was read before a call that takes a password. When the value is refused the
+/// call is not made, so the password is overwritten here, as the call would have done.
+fn or_wipe<T>(read: Result<T, JsValue>, password: &mut [u8]) -> Result<T, JsValue> {
+    if read.is_err() {
+        password.zeroize();
+    }
+    read
+}
+
 /// A secret's bytes as a new `Uint8Array`, with the module's own copy wiped.
 fn secret_out(mut bytes: zeroize::Zeroizing<Vec<u8>>) -> Uint8Array {
     let out = Uint8Array::from(bytes.as_slice());
@@ -211,7 +220,7 @@ pub fn wallet_unlock(
     password: &mut [u8],
     count: JsValue,
 ) -> Result<String, JsValue> {
-    let count = whole_number(&count, "count", u32::MAX)?;
+    let count = or_wipe(whole_number(&count, "count", u32::MAX), password)?;
     Ok(ops::wallet_unlock(profile, keystore, password, count)?)
 }
 
@@ -225,7 +234,7 @@ pub fn wallet_reveal(
     index: JsValue,
     expected: &str,
 ) -> Result<Uint8Array, JsValue> {
-    let index = whole_number(&index, "index", u32::MAX)?;
+    let index = or_wipe(whole_number(&index, "index", u32::MAX), password)?;
     Ok(secret_out(ops::wallet_reveal(
         profile, keystore, password, index, expected,
     )?))

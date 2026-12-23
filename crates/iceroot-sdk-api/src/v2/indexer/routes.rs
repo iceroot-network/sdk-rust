@@ -6,10 +6,10 @@ use serde_json::{Map, Value, json};
 use super::check;
 use super::models::{
     AccountKeys, BlockEventLog, BlockSearch, BlockSearchAnswer, DeclarationsAnswer, FundingAnswer,
-    IndexerState, IndexerStatus, MissedSlotAnswer, MissedSlotSearch, Operator, ReceivedAnswer,
-    ReceivedKind, ReceivedQuery, ReliabilityAnswer, RoundHistory, SharingAnswer, SharingQuery,
-    SnapshotAnswer, TermsTimeline, TransactionSearch, TransactionSearchAnswer, VoteSearch,
-    VoteSearchAnswer,
+    IndexerState, IndexerStatus, MissedSlotAnswer, MissedSlotSearch, Operator, PenaltiesAnswer,
+    ReceivedAnswer, ReceivedKind, ReceivedQuery, ReliabilityAnswer, RoundHistory, SharingAnswer,
+    SharingQuery, SnapshotAnswer, TermsTimeline, TransactionSearch, TransactionSearchAnswer,
+    VoteSearch, VoteSearchAnswer,
 };
 use super::stream::{EventStream, StreamCursor};
 use crate::v2::error::{ChainMismatch, Error, IndexerProblem};
@@ -713,6 +713,28 @@ impl Indexer {
             &Value::Object(body),
             context,
             check::reliability,
+        ))
+    }
+
+    /// `/validator/penalties`: the finality penalties recorded against a validator, oldest first.
+    ///
+    /// On a network that does not enforce finality, the route returns an empty list (`total_count`
+    /// 0), so check finality enforcement (for example `/finality/configuration`) before treating
+    /// an empty list as a clean record.
+    pub fn validator_penalties(
+        &self,
+        id: &ValidatorId,
+        block: Option<PartialBlockIdentifier>,
+        paging: Paging,
+    ) -> Result<Call<PenaltiesAnswer>, Error> {
+        let (mut body, mut context) = self.validator_call(id, block, Asked::default())?;
+        paged(&mut body, paging);
+        context.paging = Some(paging);
+        Ok(Call::new(
+            "/validator/penalties",
+            &Value::Object(body),
+            context,
+            check::penalties,
         ))
     }
 

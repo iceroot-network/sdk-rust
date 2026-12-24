@@ -192,6 +192,8 @@ pub(super) struct Context {
     pub(super) estimates: Vec<FeeQuery>,
     pub(super) asked: Asked,
     pub(super) submissions: usize,
+    /// How many of the submissions stand in the request more than once.
+    pub(super) repeated: usize,
     pub(super) pool: bool,
     pub(super) indexer: super::indexer::Asked,
 }

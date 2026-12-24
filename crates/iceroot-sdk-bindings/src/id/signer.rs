@@ -3,16 +3,19 @@
 //! An account is not always signed by the key its address came from. After a key rotation the
 //! account key is another key; with a second key every transaction needs both keys; a multisig
 //! account needs a threshold of its members. The node's `accountDetails` answer says which keys
-//! the account has (their ids, in the member numbering); [`plan`] matches them with the keys a
-//! wallet holds and answers the sender and the (member, key) pairs that sign, or refuses
-//! (`BuildRefused`, problem `missing-signers`) when the keys held are not enough. A wallet that
-//! builds with the plan never makes a transaction the node would refuse as `witness_members`, and
-//! a transaction of a rotated account has the account's address as sender, not the address of the
-//! key that signs.
+//! the account has (their ids, in the member numbering). [`plan`] checks the record, refuses
+//! (`InvalidArgument`) if it is malformed or names a member number or key more than once, and
+//! matches it with the keys a wallet holds. It answers the sender and the (member, key) pairs
+//! that sign, or refuses (`BuildRefused`, problem `missing-signers`) when the keys held are not
+//! enough. Against the chain's confirmed record, a wallet that builds with the plan never makes
+//! a transaction the node would refuse as `witness_members`, and a transaction of a rotated
+//! account has the account's address as sender, not the address of the key that signs.
 //!
 //! The record is read at the confirmed height: a key operation still in the pool is not in it, so
 //! a wallet reads the details again once the operation is confirmed before it builds the next
 //! transaction.
+
+use std::collections::BTreeSet;
 
 use iceroot_sdk::profile::Hrp;
 use serde_json::{Value, json};
@@ -69,9 +72,9 @@ fn lower(value: Option<&Value>) -> Option<String> {
 }
 
 /// Matches the `candidates` (a holder and its key each) with the record of an account.
-/// `details` is the decoded `accountDetails` answer: a JSON object with `address` and
-/// `authentication` (the other members are not read). The plan's address is the account's, and
-/// its members the signers for the account's state:
+/// `details` is the decoded `accountDetails` answer: a JSON object with `address`,
+/// `authentication` and optional `nonce` (the other members are not read). The plan's address is
+/// the account's, and its members the signers for the account's state:
 ///
 /// - `none` (no key on record, the account's first transaction): the candidate whose own address
 ///   is the account's, as member 0;
@@ -130,9 +133,16 @@ pub fn plan<H: Copy>(details: &str, hrp: Hrp, candidates: &[(H, &IdKey)]) -> Res
             vec![(0, holder)]
         }
         "key_and_second" => {
-            let account = holder_of(&id_of("key_id")?)
+            let account_id = id_of("key_id")?;
+            let second_id = id_of("second_key_id")?;
+            if account_id == second_id {
+                return Err(BindingError::argument(
+                    "the account key and the second key are the same key",
+                ));
+            }
+            let account = holder_of(&account_id)
                 .ok_or_else(|| missing("the account key and the second key", &state))?;
-            let second = holder_of(&id_of("second_key_id")?)
+            let second = holder_of(&second_id)
                 .ok_or_else(|| missing("the account key and the second key", &state))?;
             vec![(0, account), (1, second)]
         }
@@ -147,6 +157,8 @@ pub fn plan<H: Copy>(details: &str, hrp: Hrp, candidates: &[(H, &IdKey)]) -> Res
                 .get("members")
                 .and_then(Value::as_array)
                 .ok_or_else(|| BindingError::argument("the authentication has no members"))?;
+            let mut seen_members = BTreeSet::new();
+            let mut seen_ids = BTreeSet::new();
             let mut held = Vec::new();
             for entry in listed {
                 let member = entry
@@ -156,12 +168,18 @@ pub fn plan<H: Copy>(details: &str, hrp: Hrp, candidates: &[(H, &IdKey)]) -> Res
                     .ok_or_else(|| BindingError::argument("a member has no number"))?;
                 let id = lower(entry.get("key_id"))
                     .ok_or_else(|| BindingError::argument("a member has no key id"))?;
-                if let Some(holder) = holder_of(&id) {
+                if !seen_members.insert(member) {
+                    return Err(BindingError::argument("a member number appears twice"));
+                }
+                let holder = holder_of(&id);
+                if !seen_ids.insert(id) {
+                    return Err(BindingError::argument("a member key id appears twice"));
+                }
+                if let Some(holder) = holder {
                     held.push((member, holder));
                 }
             }
             held.sort_by_key(|(member, _)| *member);
-            held.dedup_by_key(|(member, _)| *member);
             if held.len() < threshold {
                 return Err(missing(
                     &format!("{threshold} of the members' keys, {} held", held.len()),
@@ -294,6 +312,153 @@ mod tests {
                 &[(1u32, &own)]
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_multisig_record_with_a_repeated_member_number_is_refused() {
+        let keys = [key(4), key(5), key(6), key(7)];
+        let repeated = account(json!({
+            "state": "multisig",
+            "threshold": 2,
+            "members": [
+                { "member": 0, "key_id": id(&keys[0]) },
+                { "member": 1, "key_id": id(&keys[1]) },
+                { "member": 2, "key_id": id(&keys[2]) },
+                { "member": 2, "key_id": id(&keys[3]) },
+            ],
+        }));
+        for held in [
+            &[(12u32, &keys[2])][..],
+            &[(12u32, &keys[2]), (13, &keys[3])],
+            &[(10u32, &keys[0]), (11, &keys[1])],
+            &[(10u32, &keys[0]), (11, &keys[1]), (12, &keys[2])],
+        ] {
+            let err = plan(&repeated, Hrp::Tice, held).unwrap_err();
+            assert_eq!(err.code(), "InvalidArgument");
+        }
+        // A record with distinct member numbers gives the same plan as before.
+        let valid = account(json!({
+            "state": "multisig",
+            "threshold": 2,
+            "members": [
+                { "member": 0, "key_id": id(&keys[0]) },
+                { "member": 1, "key_id": id(&keys[1]) },
+                { "member": 2, "key_id": id(&keys[2]) },
+                { "member": 3, "key_id": id(&keys[3]) },
+            ],
+        }));
+        let expected = plan(
+            &valid,
+            Hrp::Tice,
+            &[(13u32, &keys[3]), (10, &keys[0]), (12, &keys[2])],
+        )
+        .unwrap();
+        assert_eq!(expected.members, vec![(0, 10), (2, 12)]);
+        assert_eq!(
+            expected.signers_option(),
+            Some(json!({ "signers": [0, 2] }))
+        );
+    }
+
+    #[test]
+    fn a_multisig_record_with_a_repeated_member_key_id_is_refused() {
+        let keys = [key(4), key(5), key(6)];
+        let lower_id = id(&keys[0]);
+        let upper_id = lower_id.to_ascii_uppercase();
+        assert_ne!(lower_id, upper_id);
+
+        let mixed_case = account(json!({
+            "state": "multisig",
+            "threshold": 2,
+            "members": [
+                { "member": 0, "key_id": lower_id },
+                { "member": 1, "key_id": upper_id },
+                { "member": 2, "key_id": id(&keys[1]) },
+                { "member": 3, "key_id": id(&keys[2]) },
+            ],
+        }));
+        for held in [
+            &[(10u32, &keys[0])][..],
+            &[(11u32, &keys[1])],
+            &[(11u32, &keys[1]), (12, &keys[2])],
+            &[(10u32, &keys[0]), (11, &keys[1]), (12, &keys[2])],
+        ] {
+            let err = plan(&mixed_case, Hrp::Tice, held).unwrap_err();
+            assert_eq!(err.code(), "InvalidArgument");
+        }
+
+        let exact_lower = account(json!({
+            "state": "multisig",
+            "threshold": 2,
+            "members": [
+                { "member": 0, "key_id": id(&keys[1]) },
+                { "member": 1, "key_id": id(&keys[2]) },
+                { "member": 2, "key_id": id(&keys[0]) },
+                { "member": 3, "key_id": id(&keys[0]) },
+            ],
+        }));
+        for held in [
+            &[(10u32, &keys[0])][..],
+            &[(11u32, &keys[1]), (12, &keys[2])],
+        ] {
+            let err = plan(&exact_lower, Hrp::Tice, held).unwrap_err();
+            assert_eq!(err.code(), "InvalidArgument");
+        }
+
+        // Distinct member key ids, including mixed case, give the same plan as before.
+        let valid = account(json!({
+            "state": "multisig",
+            "threshold": 2,
+            "members": [
+                { "member": 0, "key_id": upper_id },
+                { "member": 1, "key_id": id(&keys[1]) },
+                { "member": 2, "key_id": id(&keys[2]) },
+            ],
+        }));
+        let expected = plan(&valid, Hrp::Tice, &[(12u32, &keys[2]), (10, &keys[0])]).unwrap();
+        assert_eq!(expected.members, vec![(0, 10), (2, 12)]);
+        assert_eq!(
+            expected.signers_option(),
+            Some(json!({ "signers": [0, 2] }))
+        );
+    }
+
+    #[test]
+    fn a_second_key_record_with_one_key_for_both_is_refused() {
+        let (account_key, other) = (key(1), key(3));
+        let lower_id = id(&account_key);
+        let upper_id = lower_id.to_ascii_uppercase();
+        assert_ne!(lower_id, upper_id);
+
+        for second_key_id in [&lower_id, &upper_id] {
+            let repeated = account(json!({
+                "state": "key_and_second",
+                "key_id": lower_id,
+                "second_key_id": second_key_id,
+            }));
+            for held in [
+                &[(1u32, &account_key)][..],
+                &[(1u32, &account_key), (2, &other)],
+                &[(2u32, &other)],
+                &[],
+            ] {
+                let err = plan(&repeated, Hrp::Tice, held).unwrap_err();
+                assert_eq!(err.code(), "InvalidArgument");
+            }
+        }
+
+        // Distinct account and second keys, including mixed case, give the same plan as before.
+        let valid = account(json!({
+            "state": "key_and_second",
+            "key_id": lower_id,
+            "second_key_id": id(&other).to_ascii_uppercase(),
+        }));
+        let expected = plan(&valid, Hrp::Tice, &[(2u32, &other), (1, &account_key)]).unwrap();
+        assert_eq!(expected.members, vec![(0, 1), (1, 2)]);
+        assert_eq!(
+            expected.signers_option(),
+            Some(json!({ "signers": [0, 1] }))
         );
     }
 }

@@ -103,7 +103,9 @@ pub fn vote_snapshot_with_roster(
 
 /// [`vote_snapshot_with_roster`] for a live selection: also takes over which validators the relay
 /// reports offline (`vote_offline`). `listed` is every page of the same relay's `/validator/list`,
-/// in order, read at the roster's block and timestamp. Every page must match the roster's block
+/// in order, read at the roster's block and timestamp. Read `/validator/list` without a status
+/// filter (an empty slice), because the snapshot keeps resigned validators and a filtered list
+/// fails with [`SnapshotProblem::Roster`]. Every page must match the roster's block
 /// and timestamp and share one `total_count`, cover every validator once without gaps or
 /// out-of-order paging, and name the exact same validators (by address and name) as the indexer
 /// snapshot. The indexer does not know live offline status, so without this a mode can name a

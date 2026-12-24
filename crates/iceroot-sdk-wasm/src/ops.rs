@@ -1706,8 +1706,10 @@ pub fn draft_htlc_refund(
     )
 }
 
-/// Builds and previews the swap that takes the maker's offer file `offer_file` (the offer's signatures are checked against the maker's key it carries, or left to the node). Built only where the milestone the relay's checked configuration
-/// states has the operation's switch on. See `draft_with`.
+/// Builds and previews the swap that takes the maker's offer file `offer_file`. The offer's
+/// signatures are not checked here: the node judges them when the swap is submitted, and refuses the
+/// swap when one is wrong. Built only where the milestone the relay's checked configuration states has
+/// the operation's switch on. See `draft_with`.
 pub fn draft_swap(
     link: u32,
     fees: u32,

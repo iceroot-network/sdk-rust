@@ -723,6 +723,7 @@ pub(crate) async fn id_draft_htlc_refund<R: Runtime>(
 }
 
 /// Builds and previews the swap that takes the maker's offer file (as `id_offer_sign` answers it).
+/// The offer's signatures are not checked here: the node judges them when the swap is submitted.
 #[command]
 pub(crate) async fn id_draft_swap<R: Runtime>(
     webview: Webview<R>,

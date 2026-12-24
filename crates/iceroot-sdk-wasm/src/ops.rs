@@ -1985,7 +1985,8 @@ pub fn draft_release(draft: u32) -> Result<()> {
 
 /// The request that submits a signed transaction to the link's relay, held as a call. The signed
 /// bytes are in the request and nowhere else; the host sends it and gives the answer back to
-/// [`submit_outcome`].
+/// [`submit_outcome`]. Each send needs a request of its own, also when the same transaction is sent
+/// again: only then is it known that an earlier send has had no verdict yet.
 pub fn submit_request(link: u32, signed: u32) -> Result<String> {
     with(|state| {
         let held = state.signed.items.get(&signed).ok_or_else(released)?;

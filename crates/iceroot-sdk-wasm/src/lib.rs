@@ -1079,7 +1079,9 @@ pub fn sign_in_sign(
     Ok(ops::sign_in_sign(link, key, message, origin, now_ms)?)
 }
 
-/// The request that submits a signed transaction: JSON `{ call, request }`.
+/// The request that submits a signed transaction: JSON `{ call, request }`. Each send needs a
+/// request of its own, also when the same transaction is sent again: only then does `submitOutcome`
+/// know that an earlier send has had no verdict yet.
 #[wasm_bindgen(js_name = submitRequest)]
 pub fn submit_request(link: u32, signed: u32) -> Result<String, JsValue> {
     Ok(ops::submit_request(link, signed)?)

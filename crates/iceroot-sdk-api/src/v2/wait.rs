@@ -44,6 +44,14 @@
 //! block, says so. A host that wants to know sooner can start the wait again with
 //! [`WaitFinal::new`], which looks for the transaction from the pool.
 //!
+//! # A dropped transaction
+//!
+//! A relay may say that its pool took the transaction out because the tip moved under it
+//! ([`NodeError::dropped`](super::NodeError::dropped): a time lock whose slot passed, a hash lock
+//! whose expiry is final, a swap whose maker's nonce moved). [`WaitFinal::dropped`] then has the
+//! code, and the machine stops with [`Stop::Dropped`] once a search does not find the transaction
+//! in a block either. It is that relay's word about its own chain and pool.
+//!
 //! A network that does not enforce finality never says `finalized`: the machine then stops with
 //! [`Stop::NotEnforced`]. It never reads the missing member as `false` and waits, and never reads
 //! it as `true`.
@@ -74,6 +82,8 @@ pub enum Stop {
     /// The network does not enforce finality: its answers carry no `finalized` member, so there
     /// is nothing to wait for.
     NotEnforced,
+    /// The relay's pool took the transaction out with this refusal code, and no block has it.
+    Dropped(String),
     /// An answer was an error that repeating the request does not mend (another chain, a route the
     /// process does not serve, an answer that is not of the documented shape).
     Failed(Error),
@@ -123,6 +133,7 @@ pub struct WaitFinal {
     phase: Phase,
     finalized_height: Option<u64>,
     stall: Option<StallState>,
+    dropped: Option<String>,
 }
 
 impl WaitFinal {
@@ -134,6 +145,7 @@ impl WaitFinal {
             phase: Phase::Pool,
             finalized_height: None,
             stall: None,
+            dropped: None,
         }
     }
 
@@ -160,6 +172,12 @@ impl WaitFinal {
             finalized_height: self.finalized_height,
             stall: self.stall,
         }
+    }
+
+    /// The refusal code with which the relay's pool took the transaction out, when its last
+    /// answer about the pool named one. A host without an indexer ends its wait on it.
+    pub fn dropped(&self) -> Option<&str> {
+        self.dropped.as_deref()
     }
 
     /// What to ask next, or the end of the wait.
@@ -211,7 +229,13 @@ impl WaitFinal {
                         self.stop(&Error::bad(200, "the transaction is not the one asked for"));
                     }
                 }
-                Err(error) if Self::is_not_found(error) => self.phase = Phase::Locate,
+                Err(error) if Self::is_not_found(error) => {
+                    self.dropped = match error {
+                        Error::Node(node) => node.dropped.as_deref().map(str::to_owned),
+                        _ => None,
+                    };
+                    self.phase = Phase::Locate;
+                }
                 Err(error) if Self::transient(error) => {}
                 Err(error) => self.stop(error),
             }
@@ -221,7 +245,8 @@ impl WaitFinal {
 
     /// The answer to [`Want::Locate`]. A search that finds the transaction names its block; one
     /// that does not (the index may not have reached it yet, or it was dropped) sends the machine
-    /// back to the pool. Even a finalized search row only locates the block. The relay's
+    /// back to the pool, or ends the wait when the pool said why it took the transaction out
+    /// ([`Stop::Dropped`]). Even a finalized search row only locates the block. The relay's
     /// transaction read must confirm finality.
     pub fn located(&mut self, answer: &Result<TransactionSearchAnswer, Error>) -> Next {
         if self.phase == Phase::Locate {
@@ -231,16 +256,26 @@ impl WaitFinal {
                         found.transaction.transaction_identifier.hash == self.transaction
                     });
                     self.phase = match found {
-                        Some(found) => Phase::Read(found.block_identifier),
-                        None => Phase::Pool,
+                        Some(found) => {
+                            self.dropped = None;
+                            Phase::Read(found.block_identifier)
+                        }
+                        None => self.not_located(),
                     };
                 }
-                Err(error) if Self::is_not_found(error) => self.phase = Phase::Pool,
+                Err(error) if Self::is_not_found(error) => self.phase = self.not_located(),
                 Err(error) if Self::transient(error) => {}
                 Err(error) => self.stop(error),
             }
         }
         self.next()
+    }
+
+    fn not_located(&self) -> Phase {
+        match &self.dropped {
+            Some(code) => Phase::Stopped(Stop::Dropped(code.clone())),
+            None => Phase::Pool,
+        }
     }
 
     /// The answer to [`Want::InBlock`]: the transaction as its block shows it.

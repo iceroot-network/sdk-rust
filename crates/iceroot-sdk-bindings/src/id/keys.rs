@@ -22,6 +22,17 @@ pub struct IdKey {
     path: Option<String>,
 }
 
+/// Refuses a BIP39 passphrase of zero bytes only: it is what is left of an array an earlier call has
+/// wiped, and it would quietly give the key of another account. An empty one is no passphrase.
+fn refuse_wiped(passphrase: &str) -> Result<()> {
+    if !passphrase.is_empty() && passphrase.bytes().fold(0, |seen, byte| seen | byte) == 0 {
+        return Err(BindingError::argument(
+            "the passphrase is zero bytes only, as an array is once a call has wiped it; give each call an array of its own",
+        ));
+    }
+    Ok(())
+}
+
 /// What holds the secret: an account of a phrase, or a key of a seed.
 enum Held {
     Account(IdAccount),
@@ -61,7 +72,8 @@ impl IdKey {
 
     /// As [`IdKey::from_phrase_bytes`], with the passphrase as UTF-8 bytes too. Both slices are
     /// overwritten with zeros whatever the outcome, and no text but the one the derivation reads is
-    /// made of the passphrase: a host that cannot wipe a string passes it this way.
+    /// made of the passphrase: a host that cannot wipe a string passes it this way. A passphrase of
+    /// zero bytes only is refused: give each call an array of its own.
     pub fn from_phrase_secrets(
         profile: &Profile,
         phrase: &mut [u8],
@@ -93,7 +105,8 @@ impl IdKey {
     /// that cannot be derived are refused before the keystore is opened, which costs a key
     /// derivation. A keystore that holds no phrase (a payload kind this release does not open) is
     /// `UnsupportedPayload`, a wrong password or a keystore changed after it was written is
-    /// `WrongPasswordOrCorrupt`, and no key is made in either case.
+    /// `WrongPasswordOrCorrupt`, and no key is made in either case. A passphrase of zero bytes only is
+    /// refused before the keystore is opened, as in [`IdKey::from_phrase_secrets`].
     pub fn from_keystore(
         profile: &Profile,
         keystore: &[u8],
@@ -108,6 +121,7 @@ impl IdKey {
             let passphrase = core::str::from_utf8(passphrase)
                 .map(|text| Zeroizing::new(text.to_owned()))
                 .map_err(|_| BindingError::argument("the passphrase is not UTF-8"))?;
+            refuse_wiped(&passphrase)?;
             let mnemonic = keystore_decrypt(keystore, password, max_memory_kib)?;
             IdKey::from_mnemonic(profile, &mnemonic, account, index, &passphrase)
         })();
@@ -135,7 +149,7 @@ impl IdKey {
     }
 
     /// The account of a phrase the caller already holds as a [`Mnemonic`] (one a keystore
-    /// opened, say).
+    /// opened, say). A passphrase of zero bytes only is refused.
     pub fn from_mnemonic(
         profile: &Profile,
         mnemonic: &Mnemonic,
@@ -143,6 +157,7 @@ impl IdKey {
         index: u32,
         passphrase: &str,
     ) -> Result<IdKey> {
+        refuse_wiped(passphrase)?;
         let options = AccountOptions {
             account,
             index,

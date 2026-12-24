@@ -1189,6 +1189,43 @@ fn a_keystore_that_is_not_opened_gives_no_key_and_wipes_what_it_is_given() {
     );
 }
 
+#[test]
+fn a_passphrase_that_a_call_has_wiped_gives_no_other_account() {
+    let profile = the_profile();
+    let phrase = || PHRASE.trim().as_bytes().to_vec();
+    let mut passphrase = b"correct horse battery".to_vec();
+    IdKey::from_phrase_secrets(&profile, &mut phrase(), 0, 0, &mut passphrase).unwrap();
+    assert_eq!(passphrase, [0; 21], "the array of the first call is wiped");
+
+    // Given again, the array would be the passphrase of 21 NUL characters: another account.
+    let mut words = phrase();
+    let again = IdKey::from_phrase_secrets(&profile, &mut words, 0, 0, &mut passphrase);
+    assert!(words.iter().all(|byte| *byte == 0));
+    let text = String::from_utf8(passphrase.clone()).unwrap();
+    // The wrong password shows that the keystore is not opened for it.
+    let stored = stored_phrase("throwaway password");
+    let mut wrong = b"wrong password".to_vec();
+    let from_keystore =
+        IdKey::from_keystore(&profile, &stored, &mut wrong, 0, 0, &mut passphrase, None);
+    assert!(wrong.iter().all(|byte| *byte == 0));
+    let words = PHRASE.trim().to_owned();
+    for refused in [
+        again,
+        from_keystore,
+        IdKey::from_phrase(&profile, words, 0, 0, text.clone()),
+        IdKey::from_phrase_bytes(&profile, &mut phrase(), 0, 0, text),
+        IdKey::from_phrase_secrets(&profile, &mut phrase(), 0, 0, &mut [0]),
+    ] {
+        let refused = refused.err().expect("a wiped passphrase is refused");
+        assert_eq!(refused.code(), "InvalidArgument");
+        assert!(refused.message().contains("zero bytes only"), "{refused:?}");
+    }
+    // No passphrase stays no passphrase, and a NUL among other characters is a character.
+    for mut good in [vec![], b"a\0b".to_vec(), b"\0a".to_vec()] {
+        assert!(IdKey::from_phrase_secrets(&profile, &mut phrase(), 0, 0, &mut good).is_ok());
+    }
+}
+
 /// The members a preview and the transaction signed from the same draft share.
 const SHARED: [&str; 7] = ["id", "kind", "sender", "nonce", "fee", "memo", "operation"];
 

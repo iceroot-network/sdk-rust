@@ -113,6 +113,9 @@ pub struct NodeError {
     /// For `not_supported`, the process that serves the route (`details.served_by`), bounded
     /// and escaped.
     pub served_by: Option<String>,
+    /// For `transaction_not_found` of a pool, the refusal code with which the pool took the
+    /// transaction out when the tip moved under it (`details.dropped`), bounded and escaped. Boxed to keep the error small.
+    pub dropped: Option<Box<str>>,
 }
 
 impl NodeError {
@@ -353,6 +356,9 @@ pub(crate) fn from_answer(status: u16, body: &[u8], header_wait: Option<&str>) -
             .and_then(Value::as_u64)
             .filter(|_| code == ErrorCode::RoundNotFound),
         served_by: text("served_by").filter(|_| code == ErrorCode::NotSupported),
+        dropped: text("dropped")
+            .filter(|_| code == ErrorCode::TransactionNotFound)
+            .map(String::into_boxed_str),
     })
 }
 

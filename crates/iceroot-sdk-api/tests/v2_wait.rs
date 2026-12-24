@@ -115,6 +115,67 @@ fn empty_search() -> TransactionSearchAnswer {
     .unwrap()
 }
 
+/// The pool's answer about a transaction it took out itself (section 4.9 of the node API).
+fn dropped(code: &str) -> Response {
+    let mut error: Value =
+        serde_json::from_slice(&bytes("error-transaction-not-found.answer.json")).unwrap();
+    error["details"] = json!({ "dropped": code });
+    Response::new(404, serde_json::to_vec(&error).unwrap())
+}
+
+#[test]
+fn a_transaction_the_pool_dropped_ends_the_wait_with_the_code_once_no_block_has_it() {
+    let host = Host { api: api() };
+    let mut wait = WaitFinal::new(hash(TX));
+    let answer = dropped("unlock_not_in_future");
+    assert_eq!(host.pool(&mut wait, &answer), Next::Ask(Want::Locate));
+    assert_eq!(wait.dropped(), Some("unlock_not_in_future"));
+    let end = Next::Stop(Stop::Dropped("unlock_not_in_future".to_owned()));
+    assert_eq!(wait.located(&Ok(empty_search())), end);
+    // Over is over, and the code stays.
+    assert_eq!(
+        host.pool(&mut wait, &ok("mempool-transaction.answer.json")),
+        end
+    );
+    assert_eq!(wait.dropped(), Some("unlock_not_in_future"));
+
+    // A block that has it wins over the pool's word, and the word is forgotten.
+    let mut wait = WaitFinal::new(hash(TX));
+    host.pool(&mut wait, &answer);
+    assert_eq!(wait.located(&Ok(found())), Next::Ask(Want::InBlock(tip())));
+    assert_eq!(wait.dropped(), None);
+    let gone = failing("block-not-found", 404);
+    assert_eq!(
+        host.in_block(&mut wait, tip(), &gone),
+        Next::Ask(Want::Pool)
+    );
+
+    // Only the pool's last answer counts: gone without a code is looked for again.
+    let plain = failing("transaction-not-found", 404);
+    assert_eq!(host.pool(&mut wait, &plain), Next::Ask(Want::Locate));
+    assert_eq!(wait.dropped(), None);
+    assert_eq!(wait.located(&Ok(empty_search())), Next::Ask(Want::Pool));
+
+    // A search that fails for now keeps the code and is asked again.
+    host.pool(&mut wait, &answer);
+    let limited = Err(Error::RateLimited { retry_after: None });
+    assert_eq!(wait.located(&limited), Next::Ask(Want::Locate));
+    assert_eq!(wait.located(&Ok(empty_search())), end);
+
+    // A code that is not text is no code, and one that is, is bounded.
+    let mut wait = WaitFinal::new(hash(TX));
+    let odd = br#"{"code":2001,"message":"transaction_not_found","retriable":true,"details":{"dropped":7}}"#;
+    host.pool(&mut wait, &Response::new(404, odd.to_vec()));
+    assert_eq!(wait.dropped(), None);
+    host.pool(
+        &mut WaitFinal::new(hash(TX)),
+        &dropped(&"x".repeat(100_000)),
+    );
+    let mut wait = WaitFinal::new(hash(TX));
+    host.pool(&mut wait, &dropped(&"x".repeat(100_000)));
+    assert!(wait.dropped().unwrap().len() < 2_000);
+}
+
 #[test]
 fn a_transaction_in_the_pool_is_waited_for_and_then_found_in_a_block_until_it_is_final() {
     let host = Host { api: api() };
@@ -394,6 +455,7 @@ fn the_search_for_the_block_names_the_transaction_and_nothing_else() {
         field: None,
         current_round: None,
         served_by: None,
+        dropped: None,
     })));
     assert_eq!(wait.next(), Next::Ask(Want::Locate));
     assert_eq!(wait.located(&Ok(found())), Next::Ask(Want::Pool));

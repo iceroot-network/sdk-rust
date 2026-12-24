@@ -21,6 +21,8 @@
 //! "want": "inBlock", "block": { "index", "hash" } }`, `{ "next": "final", "block": { "index",
 //! "hash" } }` or `{ "next": "stop", "reason": "notEnforced" }` (the network does not enforce
 //! finality: its answers carry no `finalized` member, so there is nothing to wait for) or `{ "next":
+//! "stop", "reason": "dropped", "dropped" }` (the relay's pool took the transaction out with this
+//! refusal code because the tip moved under it, and the search found it in no block) or `{ "next":
 //! "stop", "reason": "failed", "error": { "code", "message", "details" } }` (an error that
 //! repeating the request does not mend; a non-node-error HTTP 502, 503 or 504 page from a web
 //! server in front of the relay asks again like the node's own 503, while a node error that
@@ -36,7 +38,8 @@
 //!
 //! [`FinalityWait::progress`] is `{ "block": { "index", "hash" } | null, "finalizedHeight": number
 //! | null, "stall": null | { "enforced": false } | { "enforced": true, "level", "roundsSinceProgress",
-//! "lastFinalizedAt" } }`. `level` is `ok`, `stalled` or `paused`: the chain's own state, apart from
+//! "lastFinalizedAt" }, "dropped"? }`. `dropped` is there when the pool's last answer named the
+//! code: a host with no indexer ends its wait on it. `level` is `ok`, `stalled` or `paused`: the chain's own state, apart from
 //! the state of any connection.
 
 use iceroot_sdk::api::v2::wait::{Next, Stop, WaitFinal, Want, locate_conditions};
@@ -140,12 +143,15 @@ impl FinalityWait {
                 "lastFinalizedAt": last_finalized_at,
             }),
         });
-        json!({
+        let mut out = json!({
             "block": progress.block,
             "finalizedHeight": progress.finalized_height,
             "stall": stall,
-        })
-        .to_string()
+        });
+        if let (Some(code), Some(out)) = (self.machine.dropped(), out.as_object_mut()) {
+            out.insert("dropped".into(), json!(code));
+        }
+        out.to_string()
     }
 
     /// The request for the step `pool`, `inBlock` or `status`, to send to the relay `session` is
@@ -347,6 +353,10 @@ fn next_json(next: &Next, retry_after: Option<u64>) -> Value {
             out.insert("next".into(), json!("stop"));
             match stop {
                 Stop::NotEnforced => out.insert("reason".into(), json!("notEnforced")),
+                Stop::Dropped(code) => {
+                    out.insert("reason".into(), json!("dropped"));
+                    out.insert("dropped".into(), json!(code))
+                }
                 Stop::Failed(error) => {
                     let error = BindingError::from(error.clone());
                     out.insert("reason".into(), json!("failed"));

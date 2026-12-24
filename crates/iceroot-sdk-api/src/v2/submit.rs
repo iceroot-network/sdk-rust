@@ -196,7 +196,7 @@ impl Invalid {
 }
 
 /// `/transaction/submit`: one verdict per submitted transaction across `accepted`, `excess` and
-/// `invalid`.
+/// `invalid`. A transaction that stands in the request twice has two verdicts, which may differ.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmitAnswer {
     /// The transactions admitted to the pool, in request order.
@@ -235,6 +235,19 @@ impl SubmitAnswer {
             .find(|entry| entry.transaction_identifier == *transaction)
             .map(|entry| entry.reason)
     }
+}
+
+/// How many of `transactions` stand in it more than once. The same transaction once as bytes and
+/// once in its typed form is not recognized as one.
+fn repeated(transactions: &[Submission]) -> usize {
+    transactions
+        .iter()
+        .enumerate()
+        .filter(|(at, one)| {
+            let (before, from_here) = transactions.split_at(*at);
+            !before.contains(one) && from_here.iter().skip(1).any(|other| other == *one)
+        })
+        .count()
 }
 
 fn refusal_shape_ok(entry: &Invalid) -> bool {
@@ -301,10 +314,10 @@ fn read_submit(response: &Response, context: &Context) -> Result<SubmitAnswer, E
         .checked_add(answer.excess.len())
         .and_then(|total| total.checked_add(answer.invalid.len()))
         == Some(submitted);
-    let invalid_ok = answer.invalid.iter().all(|entry| {
-        if !refusal_shape_ok(entry) {
-            return false;
-        }
+    let shapes_ok = answer.invalid.iter().all(refusal_shape_ok);
+    // Whether a refusal agrees with the other verdict on the same transaction, for a transaction
+    // that stands in the request once.
+    let agrees = |entry: &Invalid| {
         let Some(id) = entry.transaction_identifier else {
             return true;
         };
@@ -346,20 +359,34 @@ fn read_submit(response: &Response, context: &Context) -> Result<SubmitAnswer, E
             && pool_full_only
             && non_invalid_before >= 1
             && non_invalid_after >= 1
-    });
+    };
+    // The node goes through the request in order, and each time a transaction stands in it gets a
+    // verdict of its own: `[X, Y, X]` with the nonces 2, 1, 2 gives X a refusal and then an
+    // admission. So as many transactions may have verdicts that do not agree as stand in the
+    // request more than once.
+    let contradicted: BTreeSet<_> = excess_set
+        .iter()
+        .filter(|hash| accepted_pos.contains_key(*hash))
+        .copied()
+        .chain(
+            answer
+                .invalid
+                .iter()
+                .filter(|entry| !agrees(entry))
+                .filter_map(|entry| entry.transaction_identifier.map(|id| id.hash)),
+        )
+        .collect();
     let consistent = (status == 200) == answer.any_accepted()
         && accepted_pos.len() == answer.accepted.len()
         && broadcast_set.len() == answer.broadcast.len()
         && broadcast_set
             .iter()
             .all(|hash| accepted_pos.contains_key(hash))
-        && !excess_set
-            .iter()
-            .any(|hash| accepted_pos.contains_key(hash))
+        && contradicted.len() <= context.repeated
         && indexes.len() == answer.invalid.len()
         && in_range
         && counted
-        && invalid_ok;
+        && shapes_ok;
     if consistent {
         Ok(answer)
     } else {
@@ -376,8 +403,9 @@ impl Api {
     /// The answer holds one verdict for each submitted transaction across
     /// [`SubmitAnswer::accepted`], `excess` (retry later) and `invalid` with the typed [`Refusal`]
     /// of each; an answer whose verdict counts do not add up to the submission count, or whose
-    /// verdicts contradict each other, is rejected as [`Error::BadResponse`]. A node far behind
-    /// its peers refuses the whole request (`node_syncing`, retriable).
+    /// verdicts contradict each other, is rejected as [`Error::BadResponse`]. A transaction that
+    /// stands in `transactions` twice, in the same form, may have two different verdicts. A node
+    /// far behind its peers refuses the whole request (`node_syncing`, retriable).
     pub fn submit(&self, transactions: &[Submission]) -> Result<Call<SubmitAnswer>, Error> {
         if transactions.is_empty() || transactions.len() > MAX_SUBMISSION {
             return Err(Error::invalid("a submission holds 1 to 40 transactions"));
@@ -393,6 +421,7 @@ impl Api {
         }
         let context = Context {
             submissions: transactions.len(),
+            repeated: repeated(transactions),
             ..self.context()
         };
         Ok(Call::with_text(

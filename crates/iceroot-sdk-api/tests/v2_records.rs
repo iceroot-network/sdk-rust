@@ -702,6 +702,72 @@ fn a_submission_answer_gives_one_verdict_for_each_transaction() {
     );
 }
 
+/// `[X, Y, X]`, where X has nonce 2 and Y nonce 1: the node refuses X, admits Y, and then admits X.
+/// Each time a transaction stands in the request it gets a verdict of its own.
+#[test]
+fn a_transaction_given_twice_may_get_two_different_verdicts() {
+    let api = api();
+    let signed = |n: u8| Submission::signed(&[n, 1]).unwrap();
+    let [x, y, z, w] = ["aa", "bb", "cc", "dd"].map(|pair| pair.repeat(32));
+    let refused = |index: u32, hash: &str| {
+        json!({
+            "index": index,
+            "transaction_identifier": { "hash": hash },
+            "error": {
+                "code": 3000,
+                "message": "transaction_refused",
+                "retriable": false,
+                "details": { "refusal": "bad_nonce" },
+            },
+        })
+    };
+    let answer = |accepted: Vec<&str>, excess: Vec<&str>, invalid: Vec<serde_json::Value>| {
+        let ids = |hashes: &[&str]| -> Vec<serde_json::Value> {
+            hashes.iter().map(|hash| json!({ "hash": hash })).collect()
+        };
+        let excess: Vec<_> = excess
+            .iter()
+            .map(
+                |hash| json!({ "transaction_identifier": { "hash": hash }, "reason": "pool_full" }),
+            )
+            .collect();
+        let doc = json!({ "accepted": ids(&accepted), "broadcast": [], "excess": excess, "invalid": invalid });
+        Response::new(200, doc.to_string())
+    };
+    let decode =
+        |request: &[Submission], given: &Response| api.submit(request).unwrap().decode(given);
+
+    let repeated = [signed(0), signed(1), signed(0)];
+    let different = [signed(0), signed(1), signed(2)];
+    let first_refused = answer(vec![&y, &x], vec![], vec![refused(0, &x)]);
+    let verdict = decode(&repeated, &first_refused).unwrap();
+    assert_eq!(verdict.accepted.len(), 2);
+    assert_eq!(verdict.refusal_at(0), Some(Refusal::from_code("bad_nonce")));
+    // The same answer to three different transactions contradicts itself.
+    bad(decode(&different, &first_refused));
+
+    // First without room in the pool, then admitted.
+    let first_excess = answer(vec![&y, &x], vec![&x], vec![]);
+    assert!(decode(&repeated, &first_excess).unwrap().any_accepted());
+    bad(decode(&different, &first_excess));
+
+    // One transaction stands twice, so one may have two verdicts and no second one.
+    let request = [
+        signed(0),
+        signed(1),
+        signed(0),
+        signed(2),
+        signed(3),
+        signed(4),
+    ];
+    let two_of_them = answer(
+        vec![&z, &x, &y, &w],
+        vec![],
+        vec![refused(0, &x), refused(1, &y)],
+    );
+    bad(decode(&request, &two_of_them));
+}
+
 #[test]
 fn a_submission_answer_refuses_contradictory_verdicts_for_the_same_transaction() {
     let api = api();

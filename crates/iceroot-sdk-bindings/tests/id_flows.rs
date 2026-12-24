@@ -1216,7 +1216,7 @@ fn a_passphrase_that_a_call_has_wiped_gives_no_other_account() {
         IdKey::from_phrase_bytes(&profile, &mut phrase(), 0, 0, text),
         IdKey::from_phrase_secrets(&profile, &mut phrase(), 0, 0, &mut [0]),
     ] {
-        let refused = refused.err().expect("a wiped passphrase is refused");
+        let refused = refused.err().unwrap();
         assert_eq!(refused.code(), "InvalidArgument");
         assert!(refused.message().contains("zero bytes only"), "{refused:?}");
     }

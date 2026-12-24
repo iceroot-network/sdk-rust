@@ -75,10 +75,18 @@ pub fn network_json(chain_id: u64, genesis_hash: &str) -> String {
     )
 }
 
-/// The chain of that description, bound to an ID devnet profile.
+/// The chain of that description, bound to an ID devnet profile. Mainnet's chain id is taken with
+/// mainnet's prefix only: its chain is bound to the offline profile.
 pub fn id_chain(chain_id: u64, genesis_hash: &str) -> iceroot_sdk_id::IdChain {
-    let profile = iceroot_sdk_core::Profile::id_devnet(Default::default()).unwrap();
-    iceroot_sdk_id::IdChain::load(&profile, &network_json(chain_id, genesis_hash)).unwrap()
+    use iceroot_sdk_core::profile::{Hrp, Profile};
+    let mut network = network_json(chain_id, genesis_hash);
+    let profile = if chain_id == 7668 {
+        network = network.replace(r#""tice""#, r#""ice""#);
+        Profile::id_offline("7668", genesis_hash, Hrp::Ice)
+    } else {
+        Profile::id_devnet(Default::default())
+    };
+    iceroot_sdk_id::IdChain::load(&profile.unwrap(), &network).unwrap()
 }
 
 /// The key of the vector seed label `label`.

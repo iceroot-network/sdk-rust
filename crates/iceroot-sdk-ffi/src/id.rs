@@ -17,6 +17,7 @@
 //! | `idFinalityWaitRelease` | `wait` | nothing |
 //! | `idProfileFinality` | `profile`, `configuration` | `{ capabilities }`: the profile's capabilities once the relay's `finalityConfiguration` answer is read |
 //! | `idProfileMilestone` | `profile`, `configuration` | `{ capabilities }`: the profile's capabilities once the relay's `networkConfiguration` answer is read: `assets`, `migration-exit`, `time-locks`, `htlc` and `swaps` follow the milestone's switches |
+//! | `idVoteSnapshotFromIndexer` | `pages`, `penalties?`, `roster?`, `listed?` | the vote library's snapshot JSON built from `/validator/snapshot` pages and optional `/validator/penalties`, `/round/validators` and `/validator/list` overlays |
 //!
 //! A request is `{ method, path, query, body, target, headers }` and a step is the JSON of
 //! `iceroot_sdk_bindings::id::wait`. `headers` is a JSON array of `[name, value]` pairs and `body`
@@ -30,6 +31,7 @@ use iceroot_sdk_bindings::id::api::{
     Session as RelaySession, profile_with_finality, profile_with_milestone,
 };
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
+use iceroot_sdk_bindings::id::facts::vote_snapshot_from_indexer_with_overlays;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::id::wait::FinalityWait;
 use iceroot_sdk_bindings::id::{hex_encode, parse_hrp, signin};
@@ -274,6 +276,31 @@ impl IdState {
             "idProfileMilestone" => {
                 let with = profile_with_milestone(&profile(v)?, text(v, "configuration")?)?;
                 Ok(json!({"capabilities": iceroot_sdk_bindings::profile::capabilities(&with)}))
+            }
+            "idVoteSnapshotFromIndexer" => {
+                let object = v
+                    .as_object()
+                    .ok_or_else(|| BindingError::argument("expected a vote snapshot request"))?;
+                iceroot_sdk_bindings::id::only(
+                    object,
+                    &["op", "pages", "penalties", "roster", "listed"],
+                    "vote snapshot",
+                )?;
+                let pages = raw(v, "pages")?;
+                let mut overlays = serde_json::Map::new();
+                for key in ["roster", "listed", "penalties"] {
+                    if let Some(value) = object.get(key)
+                        && !value.is_null()
+                    {
+                        overlays.insert(key.to_owned(), value.clone());
+                    }
+                }
+                let overlay_json =
+                    (!overlays.is_empty()).then(|| Value::Object(overlays).to_string());
+                parsed(vote_snapshot_from_indexer_with_overlays(
+                    &pages,
+                    overlay_json.as_deref(),
+                )?)
             }
             _ => Err(BindingError::argument("unknown operation")),
         }

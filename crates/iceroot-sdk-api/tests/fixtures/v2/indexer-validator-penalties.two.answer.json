@@ -1,0 +1,38 @@
+{
+  "block_identifier": {
+    "index": 238126,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "timestamp": 1769130600000,
+  "penalties": [
+    {
+      "block_identifier": {
+        "index": 12500,
+        "hash": "6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "timestamp": 1767325600000,
+      "transaction_identifier": {
+        "hash": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "kind": "OverlappingVotes",
+      "jail_start_round": 236,
+      "jail_end_round": 432,
+      "withheld_until_round": 364
+    },
+    {
+      "block_identifier": {
+        "index": 30000,
+        "hash": "8888888888888888888888888888888888888888888888888888888888888888"
+      },
+      "timestamp": 1767465600000,
+      "transaction_identifier": {
+        "hash": "9999999999999999999999999999999999999999999999999999999999999999"
+      },
+      "kind": "PrevotedDecreased",
+      "jail_start_round": 567,
+      "jail_end_round": 768,
+      "withheld_until_round": 695
+    }
+  ],
+  "total_count": 2
+}

@@ -11,10 +11,10 @@
 )]
 
 use iceroot_keystore::{
-    ARMOR_PREFIX, Bounds, Error, HEADER_LEN, Header, Malformed, Param, Params, Payload,
-    PayloadKind, Preset, SALT_LEN, TAG_LEN, armor, change_password, change_password_with_bounds,
-    dearmor, decrypt, decrypt_with_bounds, encrypt, encrypt_with_salt_and_nonce, inspect,
-    reencrypt, reencrypt_with_bounds,
+    ARMOR_PREFIX, Bounds, Error, HEADER_LEN, Header, Malformed, Param, Params, PasswordProblem,
+    Payload, PayloadKind, Preset, SALT_LEN, TAG_LEN, armor, change_password,
+    change_password_with_bounds, dearmor, decrypt, decrypt_with_bounds, encrypt,
+    encrypt_with_salt_and_nonce, inspect, reencrypt, reencrypt_with_bounds,
 };
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -92,6 +92,32 @@ fn encrypt_takes_a_preset_or_explicit_parameters() {
             maximum: 512 * 1024,
         }
     );
+}
+
+/// What a password array holds after a call has wiped it: a keystore written under it would open
+/// with zero bytes and not with the holder's password.
+#[test]
+fn a_wiped_password_writes_no_keystore() {
+    let wiped = "\0".repeat(14);
+    let refused = Error::InvalidPassword {
+        problem: PasswordProblem::Wiped,
+    };
+    assert_eq!(encrypt(&entropy(), &wiped, FLOOR).unwrap_err(), refused);
+    assert_eq!(refused.details(), serde_json::json!({ "reason": "wiped" }));
+    let keystore = encrypt(&entropy(), "right password", FLOOR).unwrap();
+    assert_eq!(
+        change_password(&keystore, "right password", &wiped, FLOOR).unwrap_err(),
+        refused
+    );
+    // The same array for `change_password` and then for `reencrypt`: the answer names the cause.
+    assert_eq!(reencrypt(&keystore, &wiped, FLOOR).unwrap_err(), refused);
+    // Opening is as before, and one zero byte among others is a password like any other.
+    assert_eq!(
+        decrypt(&keystore, &wiped).unwrap_err(),
+        Error::WrongPasswordOrCorrupt
+    );
+    let odd = encrypt(&entropy(), "a\0", FLOOR).unwrap();
+    assert_eq!(decrypt(&odd, "a\0").unwrap(), entropy());
 }
 
 #[test]

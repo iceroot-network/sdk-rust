@@ -3,7 +3,7 @@
 //! | Code | Raised for | `details` |
 //! |---|---|---|
 //! | `InvalidPath` | a derivation path | `problem`: `shape`, `step` or `not-hardened` |
-//! | `InvalidSeed` | a seed that is not 32 bytes | `actual` |
+//! | `InvalidSeed` | a seed that is not 32 bytes, or zero bytes only | `actual`; `reason`: `wiped` |
 //! | `DerivationFailed`, `SigningFailed` | the derivation or a signature could not be made | |
 //! | `RandomnessUnavailable` | no random bytes for a new key | |
 //! | `InvalidAddress` | address text | `reason`: `mixed_case`, `bad_format`, `bad_checksum`, `wrong_network`, `bad_length`, `bad_padding` |
@@ -79,6 +79,7 @@ impl From<Error> for BindingError {
             ),
             Error::Core(core) => BindingError::from(core),
             Error::SeedLength { actual } => with("InvalidSeed", json!({ "actual": actual })),
+            Error::WipedSeed => with("InvalidSeed", json!({ "reason": "wiped" })),
             Error::Derivation => with("DerivationFailed", json!({})),
             Error::Randomness => with("RandomnessUnavailable", json!({})),
             Error::Signing => with("SigningFailed", json!({})),

@@ -170,6 +170,13 @@ fn a_released_key_signs_nothing_and_a_seed_of_the_wrong_length_is_refused() {
         "InvalidSeed"
     );
     assert!(short.iter().all(|byte| *byte == 0));
+
+    // The array of a first call, given again: it holds zeros, and the key of zeros is nobody's own.
+    let mut seed = vec![7u8; 32];
+    IdKey::from_seed(&mut seed).unwrap();
+    let again = IdKey::from_seed(&mut seed).err().unwrap();
+    assert_eq!(again.code(), "InvalidSeed");
+    assert_eq!(again.details()["reason"], "wiped");
 }
 
 #[test]

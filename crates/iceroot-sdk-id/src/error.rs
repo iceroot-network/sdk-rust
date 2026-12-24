@@ -283,6 +283,11 @@ pub enum Error {
         /// The length given.
         actual: usize,
     },
+    /// A seed holds zero bytes only, as an array does once a call has wiped it.
+    #[error(
+        "the seed is zero bytes only, as an array is once a call has wiped it; give each call an array of its own"
+    )]
+    WipedSeed,
     /// The key derivation failed.
     #[error("the key derivation failed")]
     Derivation,

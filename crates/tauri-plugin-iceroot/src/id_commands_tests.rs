@@ -2374,6 +2374,241 @@ fn overlapping_or_aborted_sends_never_report_not_sent_and_a_lock_stops_all_of_th
 }
 
 #[test]
+fn concurrent_refusals_clear_once_every_send_is_refused_while_unanswered_stays_unknown() {
+    use std::sync::Barrier;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api", listener.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let submit_mode = Arc::new(Mutex::new(String::from("both-refuse")));
+    let tx_id = Arc::new(Mutex::new(String::new()));
+    let hold_first = Arc::new(Barrier::new(2));
+    let submit_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let s = stop.clone();
+    let mode = submit_mode.clone();
+    let current_id = tx_id.clone();
+    let barrier = hold_first.clone();
+    let seen_count = submit_seen.clone();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        while !s.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let mode = mode.clone();
+            let current_id = current_id.clone();
+            let barrier = barrier.clone();
+            let seen_count = seen_count.clone();
+            std::thread::spawn(move || {
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut data = Vec::new();
+                let mut chunk = [0u8; 8192];
+                while let Ok(read) = stream.read(&mut chunk) {
+                    data.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|n| n.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if rest.len() >= length || read == 0 {
+                            break;
+                        }
+                    } else if read == 0 {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&data);
+                let path = head
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .trim_start_matches("/api")
+                    .to_owned();
+                let refuse_body = |id: &str| {
+                    json!({
+                        "accepted": [],
+                        "broadcast": [],
+                        "excess": [],
+                        "invalid": [{
+                            "index": 0,
+                            "transaction_identifier": { "hash": id },
+                            "error": {
+                                "code": 3000,
+                                "message": "transaction_refused",
+                                "retriable": false,
+                                "details": { "refusal": "bad_nonce" }
+                            }
+                        }]
+                    })
+                    .to_string()
+                };
+                let (status, reply) = match path.as_str() {
+                    "/network/list" => (
+                        200,
+                        json!({"network_identifiers":[{"blockchain":"iceroot","network":"devnet"}]})
+                            .to_string(),
+                    ),
+                    "/network/configuration" => (200, CONFIGURATION.to_owned()),
+                    "/network/fees" => (200, FEES.to_owned()),
+                    "/account/details" => (
+                        200,
+                        json!({
+                            "block_identifier": {"index": 937, "hash": "7ca894f1230e48a7d342b5d96bbc25b7ac11138e5940d6c2c03317943067c7c8"},
+                            "timestamp": 1795949269000_u64,
+                            "address": OTHER,
+                            "exists": true,
+                            "nonce": "4",
+                            "mempool_nonce": "6",
+                            "authentication": {"state": "key", "key_id": "7fda9c98370a1c40b337eba160af804c2597ee9e4b1c6398d00603f9e96bdc17"},
+                            "ever_validator": false
+                        })
+                        .to_string(),
+                    ),
+                    "/transaction/submit" => {
+                        let n = seen_count.fetch_add(1, Ordering::SeqCst);
+                        let current = mode.lock().unwrap().clone();
+                        let id = current_id.lock().unwrap().clone();
+                        match (current.as_str(), n) {
+                            ("both-refuse", 0) => {
+                                barrier.wait();
+                                (422, refuse_body(&id))
+                            }
+                            ("both-refuse", _) => (422, refuse_body(&id)),
+                            ("syncing-and-refuse", 0) => {
+                                barrier.wait();
+                                (422, refuse_body(&id))
+                            }
+                            ("syncing-and-refuse", _) => (
+                                503,
+                                json!({
+                                    "code": 4000,
+                                    "message": "node_syncing",
+                                    "retriable": true
+                                })
+                                .to_string(),
+                            ),
+                            ("unavailable-and-refuse", 0) => {
+                                barrier.wait();
+                                (
+                                    503,
+                                    json!({
+                                        "code": 6001,
+                                        "message": "unavailable",
+                                        "retriable": true
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            ("unavailable-and-refuse", _) => (422, refuse_body(&id)),
+                            _ => (422, refuse_body(&id)),
+                        }
+                    }
+                    _ => (404, "{}".to_owned()),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            });
+        }
+    });
+
+    let profile = Profile::id_devnet(IdDevnetOptions {
+        relays: vec![url],
+        chain_id: Some("27668".to_owned()),
+        genesis_hash: Some(GENESIS.to_owned()),
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    let key = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 0).unwrap();
+    let link = run(link::open(&state, &page, &profile)).unwrap().link;
+
+    // 1. Two concurrent sends both refused with `bad_nonce`: the first to finish sees the other
+    //    still in flight and stays unknown (`maybeSent: true`), and once the second is also
+    //    refused, the outcome becomes `NotSent` (and stays `NotSent` on later refusals).
+    let draft = transfer(&state, &page, link, key.key, Some("both-refuse"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *tx_id.lock().unwrap() = signed.id.clone();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| run(id::submit(&state, &page, signed.signed)).unwrap_err());
+        while submit_seen.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let second = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(second.code(), "BadResponse");
+        assert_eq!(second.details()["maybeSent"], true);
+        hold_first.wait();
+        let first = first.join().unwrap();
+        assert_eq!(first.code(), "NotSent");
+        assert_eq!(first.details()["refusal"], "bad_nonce");
+        assert_ne!(first.details()["maybeSent"], true);
+    });
+    let later = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(later.code(), "NotSent");
+    assert_ne!(later.details()["maybeSent"], true);
+
+    // 2. Concurrent `node_syncing` (pre-read refusal) and `bad_nonce`: once both settle with
+    //    clear refusals, the second returns `NotSent`.
+    *submit_mode.lock().unwrap() = "syncing-and-refuse".to_owned();
+    submit_seen.store(0, Ordering::SeqCst);
+    let draft = transfer(&state, &page, link, key.key, Some("syncing-and-refuse"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *tx_id.lock().unwrap() = signed.id.clone();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| run(id::submit(&state, &page, signed.signed)).unwrap_err());
+        while submit_seen.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let second = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(second.code(), "NodeUnavailable");
+        assert_eq!(second.details()["maybeSent"], true);
+        hold_first.wait();
+        let first = first.join().unwrap();
+        assert_eq!(first.code(), "NotSent");
+        assert_ne!(first.details()["maybeSent"], true);
+    });
+
+    // 3. Safety control: when one concurrent send gets `bad_nonce` while the other ends with
+    //    503 `unavailable` (no verdict), later refusals must stay unknown (`maybeSent: true`).
+    *submit_mode.lock().unwrap() = "unavailable-and-refuse".to_owned();
+    submit_seen.store(0, Ordering::SeqCst);
+    let draft = transfer(&state, &page, link, key.key, Some("unavailable-and-refuse"));
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *tx_id.lock().unwrap() = signed.id.clone();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| run(id::submit(&state, &page, signed.signed)).unwrap_err());
+        while submit_seen.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let second = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+        assert_eq!(second.code(), "BadResponse");
+        assert_eq!(second.details()["maybeSent"], true);
+        hold_first.wait();
+        let first = first.join().unwrap();
+        assert_eq!(first.code(), "NodeUnavailable");
+        assert_eq!(first.details()["maybeSent"], true);
+    });
+    let later = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(later.code(), "BadResponse");
+    assert_eq!(later.details()["maybeSent"], true);
+
+    stop.store(true, Ordering::SeqCst);
+}
+
+#[test]
 fn nothing_is_built_on_a_chain_the_profile_does_not_pin() {
     let relay = Relay::start();
     let state = Iceroot::default();

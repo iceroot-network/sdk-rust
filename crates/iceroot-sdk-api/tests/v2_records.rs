@@ -703,6 +703,443 @@ fn a_submission_answer_gives_one_verdict_for_each_transaction() {
 }
 
 #[test]
+fn a_submission_answer_refuses_contradictory_verdicts_for_the_same_transaction() {
+    let api = api();
+    let two = pair();
+    let three: Vec<Submission> = (0u8..3)
+        .map(|n| Submission::signed(&[n, 1]).unwrap())
+        .collect();
+    let hash_a = "aa".repeat(32);
+    let hash_b = "bb".repeat(32);
+    let hash_c = "cc".repeat(32);
+    let invalid_entry = |index: u32, hash: &str, refusal: &str| {
+        json!({
+            "index": index,
+            "transaction_identifier": { "hash": hash },
+            "error": {
+                "code": 3000,
+                "message": "transaction_refused",
+                "retriable": false,
+                "details": { "refusal": refusal },
+            },
+        })
+    };
+
+    // Accepted and refused at index 0 with `bad_nonce`: one transaction gets two verdicts and
+    // the second transaction gets none.
+    let accepted_and_bad_nonce_at_0 = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [],
+        "invalid": [invalid_entry(0, &hash_a, "bad_nonce")],
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(200, accepted_and_bad_nonce_at_0.to_string())));
+
+    // Accepted and refused at index 1 with any non-duplicate refusal.
+    for refusal in [
+        "bad_nonce",
+        "fee_too_low",
+        "already_confirmed",
+        "holder_pending",
+    ] {
+        let answer = json!({
+            "accepted": [{ "hash": hash_a }],
+            "broadcast": [{ "hash": hash_a }],
+            "excess": [],
+            "invalid": [invalid_entry(1, &hash_a, refusal)],
+        });
+        bad(api
+            .submit(&two)
+            .unwrap()
+            .decode(&Response::new(200, answer.to_string())));
+    }
+
+    // Accepted and `already_in_pool` at index 0: nothing preceded index 0 to admit it first.
+    let dup_at_zero = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [],
+        "invalid": [invalid_entry(0, &hash_a, "already_in_pool")],
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(200, dup_at_zero.to_string())));
+
+    // Three submissions: index 0 is invalid (another tx) and index 1 is `already_in_pool` for X,
+    // leaving only index 2 for X's acceptance (after the duplicate).
+    let dup_before_acceptance = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [],
+        "invalid": [
+            invalid_entry(0, &hash_b, "bad_nonce"),
+            invalid_entry(1, &hash_a, "already_in_pool"),
+        ],
+    });
+    bad(api
+        .submit(&three)
+        .unwrap()
+        .decode(&Response::new(200, dup_before_acceptance.to_string())));
+
+    // Three submissions: `accepted` is `[B, A]` in request order and index 1 is `already_in_pool`
+    // for A, so only index 0 preceded index 1 (not enough slots for both B and A before index 1).
+    let dup_before_second_accepted = json!({
+        "accepted": [{ "hash": hash_b }, { "hash": hash_a }],
+        "broadcast": [{ "hash": hash_b }, { "hash": hash_a }],
+        "excess": [],
+        "invalid": [invalid_entry(1, &hash_a, "already_in_pool")],
+    });
+    bad(api
+        .submit(&three)
+        .unwrap()
+        .decode(&Response::new(200, dup_before_second_accepted.to_string())));
+
+    // Same transaction in both `excess` and `invalid` (`bad_nonce`).
+    let excess_and_bad_nonce = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [{ "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" }],
+        "invalid": [invalid_entry(0, &hash_a, "bad_nonce")],
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(422, excess_and_bad_nonce.to_string())));
+
+    // Same transaction in `excess` and `invalid` (`already_in_pool`) with nothing accepted:
+    // nothing could have admitted and then displaced it in the same batch.
+    let excess_and_dup_none_accepted = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [{ "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" }],
+        "invalid": [invalid_entry(1, &hash_a, "already_in_pool")],
+    });
+    bad(api.submit(&two).unwrap().decode(&Response::new(
+        422,
+        excess_and_dup_none_accepted.to_string(),
+    )));
+
+    // `sender_pool_limit` never evicts an earlier-admitted transaction, so it cannot pair with
+    // `already_in_pool` for the same transaction.
+    let sender_limit_and_dup = json!({
+        "accepted": [{ "hash": hash_b }],
+        "broadcast": [{ "hash": hash_b }],
+        "excess": [{ "transaction_identifier": { "hash": hash_a }, "reason": "sender_pool_limit" }],
+        "invalid": [invalid_entry(1, &hash_a, "already_in_pool")],
+    });
+    bad(api
+        .submit(&three)
+        .unwrap()
+        .decode(&Response::new(200, sender_limit_and_dup.to_string())));
+
+    // Displaced-repeat `already_in_pool` at index 0 (no prior slot to admit) or at index 2 (no
+    // later slot for an accepted transaction to evict it).
+    for bad_index in [0_u32, 2] {
+        let bad_slot = json!({
+            "accepted": [{ "hash": hash_b }],
+            "broadcast": [{ "hash": hash_b }],
+            "excess": [{ "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" }],
+            "invalid": [invalid_entry(bad_index, &hash_a, "already_in_pool")],
+        });
+        bad(api
+            .submit(&three)
+            .unwrap()
+            .decode(&Response::new(200, bad_slot.to_string())));
+    }
+
+    // Same transaction in both `accepted` and `excess`.
+    let accepted_and_excess = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [{ "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" }],
+        "invalid": [],
+    });
+    bad(api
+        .submit(&two)
+        .unwrap()
+        .decode(&Response::new(200, accepted_and_excess.to_string())));
+
+    // Unrelated third hash in `accepted` still works when `invalid` names a different hash.
+    let unrelated_ok = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [],
+        "invalid": [invalid_entry(0, &hash_c, "bad_nonce")],
+    });
+    assert!(
+        api.submit(&two)
+            .unwrap()
+            .decode(&Response::new(200, unrelated_ok.to_string()))
+            .is_ok()
+    );
+}
+
+#[test]
+fn node_answers_for_repeated_transactions_excess_and_partial_refusals_stay_readable() {
+    let api = api();
+    let batch = |n: usize| -> Vec<Submission> {
+        (0..n)
+            .map(|i| Submission::signed(&[u8::try_from(i).unwrap(), 9]).unwrap())
+            .collect()
+    };
+    let hash_a = "aa".repeat(32);
+    let hash_b = "bb".repeat(32);
+    let hash_c = "cc".repeat(32);
+    let id_a = tx("aa");
+    let id_b = tx("bb");
+    let invalid_entry = |index: u32, hash: Option<&str>, refusal: &str| {
+        let mut object = json!({
+            "index": index,
+            "error": {
+                "code": 3000,
+                "message": "transaction_refused",
+                "retriable": false,
+                "details": { "refusal": refusal },
+            },
+        });
+        if let Some(hash) = hash {
+            object["transaction_identifier"] = json!({ "hash": hash });
+        }
+        object
+    };
+
+    // Repeated valid transaction: `[X, X, X]` -> accepted once, `already_in_pool` for each repeat.
+    let triple_repeat = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [],
+        "invalid": [
+            invalid_entry(1, Some(&hash_a), "already_in_pool"),
+            invalid_entry(2, Some(&hash_a), "already_in_pool"),
+        ],
+    });
+    let verdict = api
+        .submit(&batch(3))
+        .unwrap()
+        .decode(&Response::new(200, triple_repeat.to_string()))
+        .unwrap();
+    assert!(verdict.is_accepted(&id_a));
+    assert_eq!(verdict.refusal_at(1), Some(Refusal::AlreadyInPool));
+    assert_eq!(verdict.refusal_at(2), Some(Refusal::AlreadyInPool));
+
+    // Repeated valid transaction preceded by an invalid entry: `[bad, X, X]`.
+    let invalid_then_repeat = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [],
+        "invalid": [
+            invalid_entry(0, None, "bad_hex"),
+            invalid_entry(2, Some(&hash_a), "already_in_pool"),
+        ],
+    });
+    let verdict = api
+        .submit(&batch(3))
+        .unwrap()
+        .decode(&Response::new(200, invalid_then_repeat.to_string()))
+        .unwrap();
+    assert!(verdict.is_accepted(&id_a));
+    assert_eq!(verdict.refusal_at(0), Some(Refusal::Rule("bad_hex".into())));
+    assert_eq!(verdict.refusal_at(2), Some(Refusal::AlreadyInPool));
+
+    // Repeated transaction already in pool, already confirmed, or rule-refused (`[X, X]`, 422).
+    for (first_refusal, second_refusal) in [
+        ("already_in_pool", "already_in_pool"),
+        ("already_confirmed", "already_confirmed"),
+        ("bad_nonce", "bad_nonce"),
+        ("bad_nonce", "view_unavailable"),
+    ] {
+        let repeated_invalid = json!({
+            "accepted": [],
+            "broadcast": [],
+            "excess": [],
+            "invalid": [
+                invalid_entry(0, Some(&hash_a), first_refusal),
+                invalid_entry(1, Some(&hash_a), second_refusal),
+            ],
+        });
+        let verdict = api
+            .submit(&batch(2))
+            .unwrap()
+            .decode(&Response::new(422, repeated_invalid.to_string()))
+            .unwrap();
+        assert!(!verdict.any_accepted());
+        assert_eq!(
+            verdict.refusal_at(0),
+            Some(Refusal::from_code(first_refusal))
+        );
+        assert_eq!(
+            verdict.refusal_at(1),
+            Some(Refusal::from_code(second_refusal))
+        );
+    }
+
+    // Repeated undecodable transaction (`[bad, bad]`, 422, `transaction_identifier` absent).
+    let repeated_undecodable = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [],
+        "invalid": [
+            invalid_entry(0, None, "bad_json"),
+            invalid_entry(1, None, "bad_json"),
+        ],
+    });
+    let verdict = api
+        .submit(&batch(2))
+        .unwrap()
+        .decode(&Response::new(422, repeated_undecodable.to_string()))
+        .unwrap();
+    assert_eq!(verdict.invalid.len(), 2);
+    assert!(
+        verdict
+            .invalid
+            .iter()
+            .all(|e| e.transaction_identifier.is_none())
+    );
+
+    // Repeated valid transaction hitting `sender_pool_limit` (`[X, X]`, 422).
+    let repeated_sender_limit = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [
+            { "transaction_identifier": { "hash": hash_a }, "reason": "sender_pool_limit" },
+            { "transaction_identifier": { "hash": hash_a }, "reason": "sender_pool_limit" },
+        ],
+        "invalid": [],
+    });
+    let verdict = api
+        .submit(&batch(2))
+        .unwrap()
+        .decode(&Response::new(422, repeated_sender_limit.to_string()))
+        .unwrap();
+    assert_eq!(verdict.excess.len(), 2);
+    assert_eq!(
+        verdict.excess_reason(&id_a),
+        Some(ExcessReason::SenderPoolLimit)
+    );
+
+    // Repeated transaction admitted at 0, duplicated as `already_in_pool` at 1, then displaced
+    // for pool room by Y at 2 (`[X, X, Y]`, 200).
+    let repeat_displaced_for_room = json!({
+        "accepted": [{ "hash": hash_b }],
+        "broadcast": [{ "hash": hash_b }],
+        "excess": [{ "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" }],
+        "invalid": [invalid_entry(1, Some(&hash_a), "already_in_pool")],
+    });
+    let verdict = api
+        .submit(&batch(3))
+        .unwrap()
+        .decode(&Response::new(200, repeat_displaced_for_room.to_string()))
+        .unwrap();
+    assert!(verdict.is_accepted(&id_b));
+    assert_eq!(verdict.excess_reason(&id_a), Some(ExcessReason::PoolFull));
+    assert_eq!(verdict.refusal_at(1), Some(Refusal::AlreadyInPool));
+
+    // Repeated transaction admitted at 0, duplicated at 1, then displaced by holder / replacement
+    // at 2 (`[X, X, Y]`, 200): both entries for X end in `invalid`.
+    for cause in ["holder_pending", "nonce_reserved", "escrow_claim_pending"] {
+        let repeat_displaced_invalid = json!({
+            "accepted": [{ "hash": hash_b }],
+            "broadcast": [{ "hash": hash_b }],
+            "excess": [],
+            "invalid": [
+                invalid_entry(0, Some(&hash_a), cause),
+                invalid_entry(1, Some(&hash_a), "already_in_pool"),
+            ],
+        });
+        let verdict = api
+            .submit(&batch(3))
+            .unwrap()
+            .decode(&Response::new(200, repeat_displaced_invalid.to_string()))
+            .unwrap();
+        assert!(verdict.is_accepted(&id_b));
+        assert_eq!(verdict.refusal_at(0), Some(Refusal::from_code(cause)));
+        assert_eq!(verdict.refusal_at(1), Some(Refusal::AlreadyInPool));
+    }
+
+    // Repeated transaction admitted at 0, displaced for room by Y at 1, and sent again at 2
+    // (`[X, Y, X]`, 200): Y accepted, two `pool_full` excess entries for X.
+    let displaced_then_repeated = json!({
+        "accepted": [{ "hash": hash_b }],
+        "broadcast": [{ "hash": hash_b }],
+        "excess": [
+            { "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" },
+            { "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" },
+        ],
+        "invalid": [],
+    });
+    let verdict = api
+        .submit(&batch(3))
+        .unwrap()
+        .decode(&Response::new(200, displaced_then_repeated.to_string()))
+        .unwrap();
+    assert!(verdict.is_accepted(&id_b));
+    assert_eq!(verdict.excess.len(), 2);
+
+    // Distinct transactions: all excess with mixed reasons (422).
+    let all_excess = json!({
+        "accepted": [],
+        "broadcast": [],
+        "excess": [
+            { "transaction_identifier": { "hash": hash_a }, "reason": "pool_full" },
+            { "transaction_identifier": { "hash": hash_b }, "reason": "sender_pool_limit" },
+        ],
+        "invalid": [],
+    });
+    let verdict = api
+        .submit(&batch(2))
+        .unwrap()
+        .decode(&Response::new(422, all_excess.to_string()))
+        .unwrap();
+    assert_eq!(verdict.excess_reason(&id_a), Some(ExcessReason::PoolFull));
+    assert_eq!(
+        verdict.excess_reason(&id_b),
+        Some(ExcessReason::SenderPoolLimit)
+    );
+
+    // Partial refusal: accepted + excess (200), including batch-internal room displacement.
+    let accepted_and_excess = json!({
+        "accepted": [{ "hash": hash_a }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [{ "transaction_identifier": { "hash": hash_b }, "reason": "sender_pool_limit" }],
+        "invalid": [],
+    });
+    let verdict = api
+        .submit(&batch(2))
+        .unwrap()
+        .decode(&Response::new(200, accepted_and_excess.to_string()))
+        .unwrap();
+    assert!(verdict.is_accepted(&id_a));
+    assert_eq!(
+        verdict.excess_reason(&id_b),
+        Some(ExcessReason::SenderPoolLimit)
+    );
+
+    // Partial refusal: accepted (subset broadcast) + excess + undecodable invalid (200).
+    let partial_mixed = json!({
+        "accepted": [{ "hash": hash_a }, { "hash": hash_b }],
+        "broadcast": [{ "hash": hash_a }],
+        "excess": [{ "transaction_identifier": { "hash": hash_c }, "reason": "pool_full" }],
+        "invalid": [invalid_entry(3, None, "bad_json")],
+    });
+    let verdict = api
+        .submit(&batch(4))
+        .unwrap()
+        .decode(&Response::new(200, partial_mixed.to_string()))
+        .unwrap();
+    assert_eq!(verdict.accepted.len(), 2);
+    assert_eq!(verdict.broadcast.len(), 1);
+    assert_eq!(verdict.excess.len(), 1);
+    assert_eq!(
+        verdict.refusal_at(3),
+        Some(Refusal::Rule("bad_json".into()))
+    );
+}
+
+#[test]
 fn a_node_that_is_behind_refuses_the_whole_request() {
     let api = api();
     let behind = Response::new(503, bytes("error-node-syncing.answer.json"));

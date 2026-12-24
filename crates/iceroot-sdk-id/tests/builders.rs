@@ -19,13 +19,15 @@ use heartwood_crypto::transactions::types::{Operation, RotateTarget};
 use heartwood_crypto::transactions::verifier::Authentication;
 use heartwood_primitives::mldsa::{self, CrossCheckPolicy, Sampling};
 use heartwood_primitives::{AnyPublicKey, KeyRole};
+use iceroot_sdk_core::Profile;
 use iceroot_sdk_core::amount::Amount;
+use iceroot_sdk_core::profile::{Capability, Hrp};
 use iceroot_sdk_id::{
-    BuildProblem, Error, Fee, FeeProblem, FeeSchedule, IdAddress, IdBuilder, IdTransaction,
-    MlDsaKey,
+    BuildProblem, Error, Fee, FeeProblem, FeeSchedule, IdAddress, IdBuilder, IdChain,
+    IdTransaction, MlDsaKey, ValidatorKey,
 };
 
-use common::{id_chain, key_of};
+use common::{id_chain, key_of, network_json};
 
 const GENESIS: &str = "5c97bf2648551e10290801149f85a3fdd5c874d9dc2b1522e834152fb2e6b0f5";
 const POLICY: CrossCheckPolicy = CrossCheckPolicy {
@@ -78,6 +80,60 @@ fn as_refs(vote: &[(String, u16)]) -> Vec<(&str, u16)> {
     vote.iter()
         .map(|(name, share)| (name.as_str(), *share))
         .collect()
+}
+
+#[test]
+fn a_builder_makes_only_what_the_profile_is_capable_of() {
+    let alice = key_of("dev/account/0");
+    let bob = key_of("vec/bob").address();
+    // The offline rehearsal: transfers only, with mainnet's form of addresses.
+    let profile = Profile::id_offline("27668", GENESIS, Hrp::Ice).unwrap();
+    let network = network_json(27668, GENESIS).replace(r#""tice""#, r#""ice""#);
+    let chain = IdChain::load(&profile, &network).unwrap();
+    let offline =
+        IdBuilder::new(&chain, FeeSchedule::first_milestone(), alice.address(), 2).unwrap();
+    assert!(offline.transfer(&[(bob, root(1))]).is_ok());
+
+    let drafts = |builder: &IdBuilder| {
+        let new = key_of("vec/new");
+        let proven = |role| builder.prove(role, &new).unwrap();
+        let member = |label| key_of(label).public_key().clone();
+        [
+            (Capability::Burn, builder.burn(root(1))),
+            (Capability::Vote, builder.vote(&[])),
+            (
+                Capability::SecondKey,
+                builder.second_key_register(proven(KeyRole::Second)),
+            ),
+            (
+                Capability::KeyRotation,
+                builder.key_rotate(RotateTarget::Account, proven(KeyRole::Account)),
+            ),
+            (
+                Capability::Multisig,
+                builder.multisig_register(2, &[member("vec/bob"), member("vec/new")]),
+            ),
+            (Capability::Names, builder.name_register("someone")),
+            (Capability::ShareDeclare, builder.share_declare(100, 1, bob)),
+            (
+                Capability::ValidatorRegistration,
+                builder.validator_update(ValidatorKey::Node, proven(KeyRole::Node)),
+            ),
+        ]
+    };
+    for (needed, draft) in drafts(&offline) {
+        match draft.map(|draft| draft.kind()) {
+            Err(Error::Core(iceroot_sdk_core::Error::UnsupportedOnNetwork {
+                capability,
+                profile,
+            })) => assert_eq!((capability, profile.as_str()), (needed, "id-offline")),
+            other => panic!("{needed}: {other:?}"),
+        }
+    }
+    // The same drafts on a network that has them all.
+    for (needed, draft) in drafts(&builder(&alice, 2)) {
+        assert!(draft.is_ok(), "{needed}: {:?}", draft.err());
+    }
 }
 
 #[test]

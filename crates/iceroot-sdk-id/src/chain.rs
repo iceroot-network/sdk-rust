@@ -10,11 +10,16 @@
 //! pins only its chain id; its genesis hash is pinned by the first load that has one, and from
 //! then on a network without it is refused ([`ChainProblem::NoGenesis`]).
 //!
+//! Mainnet's chain id is taken with mainnet's address prefix only, whatever the profile has pinned.
+//! The chain id and the genesis hash are in every signature and the prefix is in none, so a test
+//! network with mainnet's identity would lead to signatures that are valid on mainnet.
+//!
 //! Everything here is offline. A node's answer is checked with [`IdChain::check_identity`], so
 //! that no relay of another chain is believed. The signing scope of a chain is made by
 //! [`IdChain::signing_scope`]; a network without a genesis yet has none.
 
 use heartwood_crypto::managers::Network;
+use heartwood_crypto::managers::seedbed::PUBLIC_CHAIN_IDS;
 use heartwood_primitives::hex;
 use heartwood_primitives::signing::{ChainIdentity, SigningContext, SigningScope};
 use iceroot_sdk_core::profile::{Backend, Hrp, KeyScheme, Profile, Stage};
@@ -56,6 +61,14 @@ impl IdChain {
             return Err(ChainProblem::Prefix {
                 expected: prefix.as_str(),
                 actual: network.hrp.as_str(),
+            }
+            .into());
+        }
+        let [mainnet, _] = PUBLIC_CHAIN_IDS;
+        if network.chain_id == mainnet && prefix != Hrp::Ice {
+            return Err(ChainProblem::Prefix {
+                expected: Hrp::Ice.as_str(),
+                actual: prefix.as_str(),
             }
             .into());
         }

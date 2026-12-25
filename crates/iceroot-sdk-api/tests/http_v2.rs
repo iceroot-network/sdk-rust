@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use iceroot_sdk_api::v2::{
     ChainMismatch, ChainPin, Error, ErrorCode, Hash32, Paging, Submission, Unchecked,
 };
-use iceroot_sdk_api::{Backoff, HttpClient, HttpOptions, RateLimit, Relay, V2SendError};
+use iceroot_sdk_api::{
+    Backoff, CheckedRelay, HttpClient, HttpOptions, RateLimit, Relay, V2SendError,
+};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
@@ -321,6 +323,84 @@ async fn a_second_rate_limit_is_the_error_with_the_wait_asked_for() {
         V2SendError::Answer(Error::RateLimited { retry_after: None })
     );
     assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+/// One client of two relays, both checked, with `rate_limit`.
+async fn two_relays(
+    first: Vec<(u16, String)>,
+    second: Vec<(u16, String)>,
+    rate_limit: RateLimit,
+) -> (HttpClient, CheckedRelay, CheckedRelay) {
+    let configuration = || (200, fixture("network-configuration.answer.json"));
+    let (a, _) = server([vec![configuration()], first].concat()).await;
+    let (b, _) = server([vec![configuration()], second].concat()).await;
+    let (a, b) = (Relay::parse(&a).unwrap(), Relay::parse(&b).unwrap());
+    let options = HttpOptions {
+        rate_limit,
+        ..options(3)
+    };
+    let client = HttpClient::with_options(vec![a.clone(), b.clone()], options).unwrap();
+    let on_a = client.connect_v2(&a, &unchecked()).await.unwrap();
+    let on_b = client.connect_v2(&b, &unchecked()).await.unwrap();
+    (client, on_a, on_b)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_rate_limit_of_one_relay_does_not_hold_back_the_calls_to_another() {
+    // The wait of the stored answer, edited in memory from 60 to 2 seconds.
+    let limited = fixture("rate-limited.answer.json")
+        .replace("\"retry_after_seconds\": 60", "\"retry_after_seconds\": 2");
+    let status = || (200, fixture("network-status.answer.json"));
+    let (client, on_a, on_b) = two_relays(
+        vec![(429, limited), status()],
+        vec![status()],
+        RateLimit::REFERENCE_DEFAULT,
+    )
+    .await;
+    let started = Instant::now();
+    let to_a = async {
+        client.send_v2(&on_a, |api| api.status()).await.unwrap();
+        started.elapsed()
+    };
+    let to_b = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        client.send_v2(&on_b, |api| api.status()).await.unwrap();
+        started.elapsed()
+    };
+    let (a, b) = tokio::join!(to_a, to_b);
+    assert!(
+        a >= Duration::from_secs(2),
+        "the wait of A was cut to {a:?}"
+    );
+    assert!(b < Duration::from_millis(1_500), "B was held back to {b:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_relay_has_an_allowance_of_its_own() {
+    let status = || (200, fixture("network-status.answer.json"));
+    let limit = RateLimit {
+        requests: 3,
+        window: Duration::from_secs(2),
+    };
+    let (client, on_a, on_b) =
+        two_relays(vec![status(), status(), status()], vec![status()], limit).await;
+    let started = Instant::now();
+    for _ in 0..2 {
+        client.send_v2(&on_a, |api| api.status()).await.unwrap();
+    }
+    client.send_v2(&on_b, |api| api.status()).await.unwrap();
+    let b = started.elapsed();
+    assert!(
+        b < Duration::from_secs(1),
+        "B waited for A's allowance: {b:?}"
+    );
+    // The configuration and the two calls used up A's allowance.
+    client.send_v2(&on_a, |api| api.status()).await.unwrap();
+    let a = started.elapsed();
+    assert!(
+        a >= Duration::from_secs(1),
+        "A's allowance was not kept: {a:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

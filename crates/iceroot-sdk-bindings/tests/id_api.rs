@@ -13,8 +13,11 @@
 use std::path::PathBuf;
 
 use iceroot_sdk::Profile;
+use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_bindings::id::api::{PreparedCall, Session, signing_facts, signing_facts_for};
+use iceroot_sdk_bindings::id::build::{Builder, Signed};
 use iceroot_sdk_bindings::id::chain::FeeScheduleHandle;
+use iceroot_sdk_bindings::id::keys::IdKey;
 use iceroot_sdk_bindings::profile;
 use serde_json::{Value, json};
 
@@ -917,5 +920,156 @@ fn a_page_defaults_omitted_offset_and_limit_while_refusing_zero_limit() {
             .prepare("mempool", &args.to_string())
             .expect_err("refused");
         assert_eq!(error.code(), "InvalidArgument", "{args}: {error:?}");
+    }
+}
+
+/// A transaction is read, and a vote built, by the rules the relay's own configuration states, not by the
+/// fresh genesis's: a network with fewer seats takes votes for fewer validators.
+#[test]
+fn a_vote_is_built_and_read_by_the_limits_the_configuration_states() {
+    let mut stated = value("network-configuration.full-milestone.answer.json");
+    stated["milestone"]["vote"] = json!({
+        "minEntries": 1, "maxEntries": 5, "maxBasisPointsPerValidator": 10_000, "maxContentBytes": 1_280,
+    });
+    let mut session = Session::new(&pinned(), "iceroot-devnet").unwrap();
+    session
+        .accept_configuration(200, "", stated.to_string().as_bytes())
+        .unwrap();
+    let facts = session.milestone_facts().unwrap();
+    let key = IdKey::from_seed(&mut [7; 32]).unwrap();
+    let sender = key.address(Hrp::Tice).unwrap();
+    let chain = session.id_chain(&pinned()).unwrap();
+    let builder = |facts| {
+        Builder::new(&chain, &session.fee_schedule().unwrap(), &sender, "1", "")
+            .unwrap()
+            .with_milestone(facts)
+            .unwrap()
+    };
+    let one = r#"[{"validator":"alder","basisPoints":10000}]"#;
+    let signed = builder(facts)
+        .vote(one)
+        .unwrap()
+        .sign(&[(0, &key)])
+        .unwrap();
+    let read = Signed::decode_under(&signed.bytes(), &facts).unwrap();
+    assert_eq!(read.id(), signed.id());
+    // A vote of before, by the fresh genesis's limits, still reads: the configuration is the tip's.
+    let twenty = json!(
+        (b'a'..=b't')
+            .map(|c| json!({ "validator": format!("alder{}", char::from(c)), "basisPoints": 500 }))
+            .collect::<Vec<_>>()
+    );
+    let earlier = builder(iceroot_sdk_id::relay::MilestoneFacts::default())
+        .vote(&twenty.to_string())
+        .unwrap()
+        .sign(&[(0, &key)])
+        .unwrap();
+    assert_eq!(
+        Signed::decode_under(&earlier.bytes(), &facts).unwrap().id(),
+        earlier.id()
+    );
+    // A builder holds to the configuration's own bound, and without one the fresh genesis's limits stay.
+    let six = json!((b'a'..=b'f').map(|c| json!({ "validator": format!("alder{}", char::from(c)), "basisPoints": if c == b'a' { 5_000 } else { 1_000 } })).collect::<Vec<_>>());
+    assert_eq!(
+        builder(facts).vote(&six.to_string()).unwrap_err().code(),
+        "BuildRefused"
+    );
+    let fresh = iceroot_sdk_id::relay::MilestoneFacts::default();
+    assert_eq!(builder(fresh).vote(one).unwrap_err().code(), "BuildRefused");
+    assert!(Signed::decode_under(&signed.bytes(), &fresh).is_err());
+}
+
+/// The longest transaction is the one the configuration states: a builder holds to a shorter limit, and
+/// a reader takes what a longer one allows, and never less than the fresh genesis's.
+#[test]
+fn the_longest_transaction_is_the_one_the_configuration_states() {
+    let with_limit = |bytes: u32| {
+        let mut stated = value("network-configuration.full-milestone.answer.json");
+        stated["milestone"]["block.maxTransactionBytes"] = json!(bytes);
+        let mut session = Session::new(&pinned(), "iceroot-devnet").unwrap();
+        session
+            .accept_configuration(200, "", stated.to_string().as_bytes())
+            .unwrap();
+        session
+    };
+    let key = IdKey::from_seed(&mut [7; 32]).unwrap();
+    let sender = key.address(Hrp::Tice).unwrap();
+    let transfer = |session: &Session| {
+        let chain = session.id_chain(&pinned()).unwrap();
+        Builder::new(&chain, &session.fee_schedule().unwrap(), &sender, "1", "")
+            .unwrap()
+            .with_milestone(session.milestone_facts().unwrap())
+            .unwrap()
+            .transfer(&json!([{ "address": sender, "amount": "1" }]).to_string())
+            .and_then(|draft| draft.sign(&[(0, &key)]))
+    };
+    let (short, usual, long) = (with_limit(1_000), with_limit(32_768), with_limit(65_536));
+    assert!(transfer(&short).is_err());
+    let signed = transfer(&usual).unwrap();
+    for session in [&short, &usual, &long] {
+        let facts = session.milestone_facts().unwrap();
+        assert!(Signed::decode_under(&signed.bytes(), &facts).is_ok());
+    }
+    // 40,000 bytes that are no transaction: only the longer limit gets to what they hold.
+    let reason = |session: &Session| {
+        Signed::decode_under(&vec![0; 40_000], &session.milestone_facts().unwrap())
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(reason(&short), reason(&usual));
+    assert_ne!(reason(&usual), reason(&long));
+}
+
+/// A double-sign record stands in the blocks and in the accused validator's history on a network that
+/// enforces finality. It reads, and it never passes for a signed transaction.
+#[test]
+fn an_evidence_transaction_reads_back_and_does_not_verify() {
+    // Envelope of format 1, type 0/1, nonce 0, the zero sender, no fee, no memo; the object; no witness.
+    let transaction = |first: u8, second: u8| {
+        let mut bytes = vec![0; 64];
+        bytes[0] = 1;
+        bytes[5] = 1;
+        bytes.push(1);
+        for mark in [first, second] {
+            let mut header = [0; 249];
+            header[0] = 1;
+            header[248] = mark;
+            bytes.extend(249_u16.to_le_bytes());
+            bytes.extend(header);
+            bytes.extend([0; 3_312]);
+        }
+        bytes.push(0);
+        bytes
+    };
+    let facts = session().milestone_facts().unwrap();
+    // The object lists its two headers in the order of their ids, so one of the two orders is an object.
+    let read: Vec<_> = [(1, 2), (2, 1)]
+        .into_iter()
+        .map(|(a, b)| Signed::decode_under(&transaction(a, b), &facts))
+        .collect();
+    let refused: Vec<_> = read
+        .iter()
+        .filter_map(|r| r.as_ref().err())
+        .map(ToString::to_string)
+        .collect();
+    let [record] = &read
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one of the two is a record: {refused:?}");
+    };
+    let summary: Value = serde_json::from_str(&record.summary("tice").unwrap()).unwrap();
+    assert_eq!(
+        (&summary["kind"], &summary["signatureCount"]),
+        (&json!("evidence"), &json!(0))
+    );
+    let chain = session().id_chain(&pinned()).unwrap();
+    let key = IdKey::from_seed(&mut [7; 32]).unwrap();
+    for key in [None, Some(&key)] {
+        assert_eq!(
+            record.verify(&chain, None, key).unwrap_err().code(),
+            "InvalidSignature"
+        );
     }
 }

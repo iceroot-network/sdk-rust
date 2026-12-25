@@ -210,7 +210,11 @@ fn the_surcharges_of_the_asset_release_are_read_from_the_milestone() {
 fn the_asset_switch_and_the_name_lists_are_read_from_the_milestone_the_configuration_states() {
     let mut full = configuration("network-configuration.full-milestone.answer.json");
     // A milestone that names neither: the asset release is off and no list version is set.
-    assert_eq!(milestone_facts(&full).unwrap(), MilestoneFacts::default());
+    let neither = MilestoneFacts {
+        max_transaction_bytes: Some(32_768),
+        ..MilestoneFacts::default()
+    };
+    assert_eq!(milestone_facts(&full).unwrap(), neither);
     full.milestone
         .insert("names.listVersion".to_owned(), serde_json::json!(1));
     full.milestone
@@ -224,7 +228,7 @@ fn the_asset_switch_and_the_name_lists_are_read_from_the_milestone_the_configura
                 ..SeedbedFeatures::default()
             },
             name_list_version: Some(1),
-            ..MilestoneFacts::default()
+            ..neither
         }
     );
     // Off is off, and a value of the wrong type is refused by Heartwood Core's loader.

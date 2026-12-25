@@ -138,6 +138,11 @@ pub struct MilestoneFacts {
     /// The version of the name lists (`names.listVersion`), when the milestone sets one
     /// (`NameRules::for_version`).
     pub name_list_version: Option<u32>,
+    /// The milestone's limits on a vote body (`vote.*`), when it sets them: a network with fewer
+    /// seats takes votes that the fresh genesis's limits refuse.
+    pub votes: Option<VoteLimits>,
+    /// The longest transaction in bytes (`block.maxTransactionBytes`), when the milestone sets it.
+    pub max_transaction_bytes: Option<usize>,
 }
 
 /// The facts of [`MilestoneFacts`] the node's configuration states: the milestone in force at
@@ -147,7 +152,12 @@ pub fn milestone_facts(configuration: &Configuration) -> Result<MilestoneFacts, 
     let milestones = tip_milestone(configuration)?;
     let params = milestones.at(1);
     let seedbed = params.seedbed_features();
+    let rules = tx_rules(configuration)?;
     Ok(MilestoneFacts {
+        votes: params.vote.map(|_| rules.votes),
+        max_transaction_bytes: params
+            .max_transaction_bytes
+            .map(|_| rules.max_transaction_bytes),
         assets: seedbed.assets,
         seedbed,
         time_locks: TimeLockBounds::in_force(params),

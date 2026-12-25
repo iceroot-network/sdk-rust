@@ -230,7 +230,8 @@ impl IdBuilder {
     /// [`crate::relay::milestone_facts`]): the name lists of its `names.listVersion`, when it
     /// sets one; the four switches of the asset release (a time-locked transfer, a hash lock or a
     /// swap is built only where its switch is on, as Heartwood Core's decoder reads it); the
-    /// time-lock bounds; `timeLocks.minEntryWholeUnits`, which
+    /// time-lock bounds; the limits on a vote and on the length of a transaction, when it sets
+    /// them; `timeLocks.minEntryWholeUnits`, which
     /// [`IdBuilder::check_time_lock_minimum`] reads; and `htlc.minLockBlocks`, which
     /// [`IdBuilder::check_htlc_expiry`] reads. A version of the name lists this release
     /// does not know is refused.
@@ -243,6 +244,13 @@ impl IdBuilder {
         self.rules.seedbed = facts.seedbed;
         self.rules.seedbed.assets |= assets;
         self.rules.time_locks = facts.time_locks;
+        // A limit the milestone does not set stays as it is, as `with_rules` may have set it.
+        if let Some(votes) = facts.votes {
+            self.rules.votes = votes;
+        }
+        if let Some(bytes) = facts.max_transaction_bytes {
+            self.rules.max_transaction_bytes = bytes;
+        }
         self.time_lock_min_whole_units = facts.time_lock_min_entry_whole_units;
         self.htlc_min_lock_blocks = facts.htlc_min_lock_blocks;
         self.burn_minimum = facts.burn_minimum;

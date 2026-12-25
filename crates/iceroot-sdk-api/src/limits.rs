@@ -8,8 +8,8 @@
 //!
 //! A `Retry-After` is honoured up to [`Backoff::MAX_RETRY_AFTER`] (one minute, the reference
 //! implementation's window). A longer one, which a proxy or a hostile relay may send, is not
-//! waited for: the retries of that relay end there, and the HTTP client tries the next relay or
-//! reports [`crate::ApiError::RateLimited`] with the wait the node asked for.
+//! waited for: the retries of that relay end there, and the HTTP client reports the rate limit
+//! with the wait the node asked for.
 
 use std::collections::VecDeque;
 use std::time::Duration;

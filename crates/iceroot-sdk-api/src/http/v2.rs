@@ -202,7 +202,7 @@ impl HttpClient {
     }
 
     async fn send_once(&self, relay: &Relay, request: &Request) -> Result<Response, V2SendError> {
-        self.spend().await;
+        self.spend(relay).await;
         self.fetch(relay, request)
             .await
             .map_err(V2SendError::Transport)
@@ -233,7 +233,7 @@ impl HttpClient {
                 if self.backoff.max_retries == 0 || wait > Backoff::MAX_RETRY_AFTER {
                     return Err(error.into());
                 }
-                self.block(wait);
+                self.block(relay, wait);
                 request
             }
             _ => {

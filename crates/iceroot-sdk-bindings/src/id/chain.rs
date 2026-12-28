@@ -383,6 +383,7 @@ pub(super) fn floor_detail(detail: Option<&str>) -> Result<FloorDetail> {
         return Ok(facts);
     };
     let object = json::parse_object(text, "the fee floor facts")?;
+    only(&object, &["burnsRoot", "entries"], "the fee floor facts")?;
     if let Some(value) = json::optional(&object, "burnsRoot") {
         facts.burns_root = value
             .as_bool()

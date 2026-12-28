@@ -851,6 +851,9 @@ fn the_floor_of_a_burn_and_a_time_lock_is_asked_with_the_facts_that_decide_it() 
         "{\"burnsRoot\":\"no\"}",
         "{\"entries\":-1}",
         "{\"entries\":4294967296}",
+        // A misspelled fact is not the kind-only floor without notice.
+        "{\"burnRoot\":false}",
+        "{\"burnsRoot\":false,\"entry\":1}",
     ] {
         assert_eq!(
             schedule

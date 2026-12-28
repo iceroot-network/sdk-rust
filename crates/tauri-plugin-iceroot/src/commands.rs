@@ -807,8 +807,9 @@ pub(crate) async fn id_check_htlc_expiry<R: Runtime>(
     id::check_htlc_expiry(&state, &page, link, key, expiry_height).await
 }
 
-/// Whether a swap's offer (its `expiryHeight` from `id_offer_read`) is still open at the next
-/// block's height the relay states; `BuildRefused` when it has expired. Builds nothing.
+/// Whether a swap's offer (its `expiryHeight` from `id_offer_read`) has not expired at the next
+/// block's height the relay states; `BuildRefused` when it has. An offer that was taken or
+/// cancelled passes. Builds nothing.
 #[command]
 pub(crate) async fn id_check_offer_expiry<R: Runtime>(
     webview: Webview<R>,

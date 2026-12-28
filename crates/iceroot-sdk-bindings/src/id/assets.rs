@@ -255,9 +255,11 @@ impl Builder {
             .check_burn_minimum(asset_of(asset)?, Amount::from_base_units(units))?)
     }
 
-    /// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
+    /// Whether a swap's offer has not expired when the next block is at `next_height` (a decimal
     /// string): the node takes a swap only below the offer's `expiryHeight` (`offer_expired`).
     /// Call this with the expiry of [`Offer`'s file](super::offer::Offer) before building the swap.
+    /// An offer that was taken or cancelled passes: compare the maker's confirmed nonce with the
+    /// offer's.
     pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<()> {
         iceroot_sdk_id::relay::check_offer_expiry(height_of(next_height)?, expiry_height)
             .map_err(|problem| BindingError::from(iceroot_sdk_id::Error::from(problem)))

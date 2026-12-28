@@ -108,7 +108,7 @@ pub enum Refusal {
     VerifierUnavailable,
     /// The sender's pending transactions cannot be applied now.
     ViewUnavailable,
-    /// A rule or format code of the transaction (`bad_nonce`, `fee_below_floor`, ...), as the
+    /// A rule or format code of the transaction (`bad_nonce`, `fee_too_low`, ...), as the
     /// node wrote it.
     Rule(String),
 }

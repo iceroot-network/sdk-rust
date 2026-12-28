@@ -424,7 +424,7 @@ pub(crate) async fn check_htlc_expiry(
     Ok(builder.check_htlc_expiry(&next_height.to_string(), expiry_height)?)
 }
 
-/// Whether a swap's offer, which expires at `expiry_height`, is still open at the next block (read
+/// Whether a swap's offer, which expires at `expiry_height`, has not expired at the next block (read
 /// from the relay). See [`check_time_lock_minimum`].
 pub(crate) async fn check_offer_expiry(
     state: &Iceroot,

@@ -12,11 +12,11 @@ The crate forbids unsafe code. It is a workspace of its own, with its own `Cargo
 
 ## Using it
 
-In the application's `src-tauri/Cargo.toml`, at a release tag of this repository:
+In the application's `src-tauri/Cargo.toml`, from the `prod` branch until the first release has a tag (`rev = "<commit>"` pins one commit):
 
 ```toml
 [dependencies]
-tauri-plugin-iceroot = { git = "https://github.com/iceroot-network/sdk-rust", tag = "v0.1.0" }
+tauri-plugin-iceroot = { git = "https://github.com/iceroot-network/sdk-rust", branch = "prod" }
 ```
 
 Register the plugin:
@@ -42,7 +42,7 @@ Grant its commands in a capability (`src-tauri/capabilities/main.json`, listed i
 }
 ```
 
-`iceroot:default` allows every command of the SDK (including `wallet_lock`) except `keystore_decrypt`, which hands the recovery phrase a keystore holds to the page and needs `iceroot:allow-keystore-decrypt` (see [Commands and permissions](#commands-and-permissions)), the desktop-only validator commands (`id_draft_validator_*` and `id_draft_share_declare`), and the other `wallet_*` commands (`wallet_phrase_*`, `wallet_seal_*`, `wallet_unlock`, `wallet_reveal`, `wallet_export`, `wallet_restore`, which a wallet application grants itself). Add Tauri's own permissions (`core:default` and the like) only for what the application's page uses itself. The plugin makes no network request.
+`iceroot:default` allows every command of the SDK (including `wallet_lock`) except `keystore_decrypt`, which hands the recovery phrase a keystore holds to the page and needs `iceroot:allow-keystore-decrypt` (see [Commands and permissions](#commands-and-permissions)), the desktop-only validator commands (`id_draft_validator_*` and `id_draft_share_declare`), and the other `wallet_*` commands (`wallet_phrase_*`, `wallet_seal_*`, `wallet_unlock`, `wallet_reveal`, `wallet_export`, `wallet_restore`, which a wallet application grants itself). Add Tauri's own permissions (`core:default` and the like) only for what the application's page uses itself. The plugin sends requests only to the relay of a link that the page opened (`id_link_open`): the checks of the relay, the reads for a draft, and the submission. The other commands use no network.
 
 The page then uses the SDK as with the WebAssembly entry, awaiting each call; see the Tauri quickstart of sdk-typescript.
 

@@ -470,7 +470,7 @@ impl Link {
                 .into());
             }
             // A refusal of the transaction's own: the node's stable code (`bad_nonce`,
-            // `fee_below_floor` and the like), bounded and escaped by the SDK's reader, never
+            // `fee_too_low` and the like), bounded and escaped by the SDK's reader, never
             // the node's text.
             let refusal = invalid.map(|entry| entry.refusal().code().to_owned());
             let reason = excess

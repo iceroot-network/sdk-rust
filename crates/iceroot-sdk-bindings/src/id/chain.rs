@@ -5,7 +5,7 @@ use iceroot_sdk::Profile;
 use iceroot_sdk::amount::FormatOptions;
 use iceroot_sdk::api::v2::{Configuration, Fees};
 use iceroot_sdk::profile::Hrp;
-use iceroot_sdk_id::wire::{OperationKind, addon_key};
+use iceroot_sdk_id::wire::OperationKind;
 use iceroot_sdk_id::{
     FeeSchedule, FloorDetail, IdAddress, IdCeremony, IdChain, NameRules, amount, relay,
 };
@@ -317,12 +317,13 @@ impl FeeScheduleHandle {
         })
     }
 
-    /// The schedule, in the JSON that [`FeeScheduleHandle::from_json`] reads.
+    /// The schedule, in the JSON that [`FeeScheduleHandle::from_json`] reads. A surcharge that the
+    /// schedule does not state is left out, so that it is not read back as a stated 0.
     pub fn to_json(&self) -> String {
         let mut addon = Map::new();
         for kind in OperationKind::ALL.into_iter().chain(OperationKind::ASSETS) {
-            if addon_key(kind).is_some() {
-                addon.insert(kind.name().into(), json!(self.schedule.addon_bytes(kind)));
+            if let Some(bytes) = self.schedule.stated_addon_bytes(kind) {
+                addon.insert(kind.name().into(), json!(bytes));
             }
         }
         json!({

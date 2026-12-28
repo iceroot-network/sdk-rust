@@ -7,7 +7,7 @@
 pub use heartwood_crypto::assets::{EscrowId, OfferId, TimeLockBounds};
 pub use heartwood_crypto::managers::SeedbedFeatures;
 pub use heartwood_crypto::transactions::builders::BuildError;
-pub use heartwood_crypto::transactions::codec::{Transaction, TxRules, Witness};
+pub use heartwood_crypto::transactions::codec::{MemoError, Transaction, TxRules, Witness};
 pub use heartwood_crypto::transactions::registry::OperationKind;
 pub use heartwood_crypto::transactions::serialiser::encode_unsigned;
 pub use heartwood_crypto::transactions::types::{

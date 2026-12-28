@@ -892,6 +892,36 @@ fn a_vote_of_twenty_validators_and_a_burn() {
     assert_eq!(read(&burned)["operation"]["amount"], "100");
 }
 
+/// Heartwood Core's builder has no code for a memo or a name it refuses: the host gets a reason all
+/// the same, never `null`.
+#[test]
+fn a_refused_memo_and_a_refused_name_have_a_reason() {
+    let voter = key("reasons");
+    let entries: Vec<Value> = (0..20u8)
+        .map(|i| json!({ "validator": format!("V{}", char::from(b'a' + i)), "basisPoints": 500 }))
+        .collect();
+    let name = builder(&voter, "1", "")
+        .vote(&Value::Array(entries).to_string())
+        .err()
+        .unwrap();
+    let outputs = json!([{ "address": address(&voter), "amount": "1" }]).to_string();
+    let memo = Builder::new(
+        &chain(),
+        &FeeScheduleHandle::first_milestone(),
+        &address(&voter),
+        "1",
+        &json!({ "memo": "m".repeat(256) }).to_string(),
+    )
+    .and_then(|builder| builder.transfer(&outputs))
+    .err()
+    .unwrap();
+    for (error, reason) in [(name, "bad_name"), (memo, "memo_too_long")] {
+        assert_eq!(error.code(), "BuildRefused");
+        assert_eq!(error.details()["problem"], "builder");
+        assert_eq!(error.details()["reason"], reason);
+    }
+}
+
 #[test]
 fn the_fee_is_the_floor_unless_chosen_and_never_below_it() {
     let alice = key("fees");

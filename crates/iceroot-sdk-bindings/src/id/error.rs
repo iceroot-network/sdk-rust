@@ -48,14 +48,14 @@
 //! | `offer-maker` | an offer made for another maker than the account that signs it | |
 //! | `swap-self-trade`, `swap-too-large` | a swap whose taker is the maker, or that does not fit a transaction | |
 //! | `offer-file:<code>` | an offer file the specification refuses | `code` (the specification's refusal code) |
-//! | `builder` | Heartwood Core's builder refused | `reason` |
+//! | `builder` | Heartwood Core's builder refused | `reason`: the code of the rule, such as `memo_too_long` or `count_out_of_range` |
 //!
 //! The errors of the core (a recovery phrase, a profile) keep the core's codes, and the node API's
 //! (`InvalidRequest`, `RateLimited`, `Node`, `WrongChain`, `BadResponse`) are described in
 //! [`super::api`] and [`super::indexer`]. A relay of another chain also has the problem `ceremony-id`
 //! (an indexer whose status and configuration name two ceremonies).
 
-use iceroot_sdk_id::wire::VerifyError;
+use iceroot_sdk_id::wire::{BuildError, MemoError, VerifyError};
 use iceroot_sdk_id::{BuildProblem, ChainProblem, Error, FeeProblem};
 use serde_json::{Value, json};
 
@@ -113,12 +113,26 @@ impl From<Error> for BindingError {
             Error::NameList(_) => with("NameListUnavailable", json!({})),
             Error::Build(reason) => with(
                 "BuildRefused",
-                json!({ "problem": "builder", "reason": reason.code() }),
+                json!({ "problem": "builder", "reason": builder_reason(&reason) }),
             ),
             Error::SealedTransaction => with("SealedTransaction", json!({})),
             Error::InvalidHistoryBytes => with("InvalidHistoryBytes", json!({})),
             Error::Decode(reason) => with("DecodeRefused", json!({ "reason": reason.code() })),
             _ => with("BuildRefused", json!({ "problem": "other" })),
+        }
+    }
+}
+
+/// The reason of a refusal of Heartwood Core's builder: the code of its reader or decoder, and a name
+/// of its own where the builder's error carries none (a memo, a name, a signature, the witnesses).
+fn builder_reason(error: &BuildError) -> &'static str {
+    match error {
+        BuildError::Memo(MemoError::TooLong { .. }) => "memo_too_long",
+        BuildError::Memo(MemoError::BadUtf8) => "bad_utf8",
+        BuildError::Name(name) => name.code(),
+        BuildError::Sign(_) => "signing_failed",
+        BuildError::Body(_) | BuildError::Refused(_) => {
+            error.code().unwrap_or("too_many_witnesses")
         }
     }
 }
@@ -240,6 +254,24 @@ mod tests {
 
     fn refused(problem: BuildProblem) -> BindingError {
         BindingError::from(Error::Problem(problem))
+    }
+
+    /// A memo that Heartwood Core's builder refuses has a reason, though the builder's error has no
+    /// code for it.
+    #[test]
+    fn a_refused_memo_has_a_reason() {
+        for (error, reason) in [
+            (
+                BuildError::Memo(MemoError::TooLong { len: 256 }),
+                "memo_too_long",
+            ),
+            (BuildError::Memo(MemoError::BadUtf8), "bad_utf8"),
+        ] {
+            let error = BindingError::from(Error::Build(error));
+            assert_eq!(error.code(), "BuildRefused");
+            assert_eq!(error.details()["problem"], "builder");
+            assert_eq!(error.details()["reason"], reason);
+        }
     }
 
     /// Every refusal of the builders reaches the host as `BuildRefused` with its own name, never

@@ -18,10 +18,9 @@ env:
   CC_wasm32_unknown_unknown: clang-18
   AR_wasm32_unknown_unknown: llvm-ar-18
 
+# The tests can only read. `publish` starts on a fresh machine and runs nothing but the release script.
 jobs:
-  release:
-    permissions:
-      contents: write
+  test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -51,6 +50,21 @@ jobs:
         run: tools/check-deps.sh
       - name: NOTICE matches the dependency tree
         run: node tools/notice.mjs --check
+
+  publish:
+    needs: test
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.21.1'
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

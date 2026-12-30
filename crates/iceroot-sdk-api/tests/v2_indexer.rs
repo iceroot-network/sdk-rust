@@ -2720,3 +2720,91 @@ fn indexer_status_keeps_release() {
     assert_eq!(serde_json::to_value(&status).unwrap(), doc);
     assert_eq!(status.release.as_deref(), Some("v0.2.0-testnet.1"));
 }
+
+#[test]
+fn search_answers_credit_the_recipient_asked_for() {
+    let indexer = indexer();
+    let ask = |search: TransactionSearch| {
+        indexer
+            .search_transactions(&search, page(0, 10))
+            .unwrap()
+            .decode(&answer("indexer-search-transactions.answer.json"))
+    };
+    let by = |recipient: &str| TransactionSearch {
+        recipient: Some(recipient.to_owned()),
+        ..TransactionSearch::default()
+    };
+    // The found transaction credits ALICE and BOB (upper case is the same address).
+    assert!(ask(by(ALICE)).is_ok());
+    assert!(ask(by(&BOB.to_uppercase())).is_ok());
+    // It does not credit EXAMPLEVAL.
+    bad(ask(by(EXAMPLEVAL)));
+}
+
+#[test]
+fn search_recipient_needs_a_credit_not_a_debit() {
+    let indexer = indexer();
+    let search = TransactionSearch {
+        recipient: Some(BOB.to_owned()),
+        ..TransactionSearch::default()
+    };
+    let call = indexer.search_transactions(&search, page(0, 10)).unwrap();
+    bad(call.decode(&plain_value_edit(
+        "indexer-search-transactions.answer.json",
+        |d| {
+            let row = &mut d["transactions"][0]["transaction"]["operations"][1];
+            row["amount"]["value"] = json!("-40000000000000000000000000");
+        },
+    )));
+}
+
+#[test]
+fn search_with_or_needs_one_condition_to_hold() {
+    let indexer = indexer();
+    let ask = |search: TransactionSearch| {
+        indexer
+            .search_transactions(&search, page(0, 10))
+            .unwrap()
+            .decode(&answer("indexer-search-transactions.answer.json"))
+    };
+    let or = TransactionSearch {
+        operator: Some(Operator::Or),
+        ..TransactionSearch::default()
+    };
+    // Neither the sender nor the memo is the one asked for.
+    bad(ask(TransactionSearch {
+        sender: Some(BOB.to_owned()),
+        memo: Some("hello".to_owned()),
+        ..or.clone()
+    }));
+    // One of the two holds; also a condition of an operation, and the recipient.
+    for honest in [
+        TransactionSearch {
+            sender: Some(BOB.to_owned()),
+            account: Some(ALICE.to_owned()),
+            ..or.clone()
+        },
+        TransactionSearch {
+            sender: Some(BOB.to_owned()),
+            recipient: Some(BOB.to_owned()),
+            ..or.clone()
+        },
+        TransactionSearch {
+            memo: Some("hello".to_owned()),
+            success: Some(true),
+            ..or.clone()
+        },
+        TransactionSearch {
+            success: Some(false),
+            operation_type: Some("GENESIS_ISSUE".to_owned()),
+            ..or.clone()
+        },
+        or.clone(),
+        TransactionSearch {
+            min_block: Some(1),
+            ..or.clone()
+        },
+    ] {
+        assert!(ask(honest.clone()).is_ok(), "{honest:?}");
+    }
+}

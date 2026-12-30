@@ -195,6 +195,70 @@ fn operation_meets(operation: &Operation, asked: &super::routes::Asked) -> bool 
             .is_none_or(|want| String::from(operation.kind.clone()) == *want)
 }
 
+/// Whether a transaction credits `want`: a row of the received table exists for each credit of a
+/// transaction, and each credit is an operation with an amount above zero. A block-level
+/// transaction holds rewards and donations, which this search does not count.
+fn credits(found: &super::super::types::Transaction, want: &str) -> bool {
+    matches!(found.metadata, TransactionMetadata::Transaction(_))
+        && found.operations.iter().any(|operation| {
+            operation.account.address.eq_ignore_ascii_case(want)
+                && operation
+                    .amount
+                    .as_ref()
+                    .and_then(|amount| amount.value.non_negative())
+                    .is_some_and(|value| value > 0)
+        })
+}
+
+/// Whether at least one condition given holds, as under `or`: each operation condition on any
+/// operation by itself. No condition given is met by every transaction.
+fn any_condition_holds(
+    found: &super::super::types::Transaction,
+    transaction: Option<crate::v2::Hash32>,
+    asked: &super::routes::Asked,
+) -> bool {
+    let (sender, memo) = match &found.metadata {
+        TransactionMetadata::Transaction(details) => {
+            (Some(details.sender.as_str()), Some(details.memo.as_str()))
+        }
+        TransactionMetadata::Block(_) => (None, None),
+    };
+    let some_operation = |test: &dyn Fn(&Operation) -> bool| found.operations.iter().any(test);
+    let conditions = [
+        transaction.map(|hash| found.transaction_identifier.hash == hash),
+        asked
+            .sender
+            .as_ref()
+            .map(|want| sender.is_some_and(|got| got.eq_ignore_ascii_case(want))),
+        asked.memo.as_ref().map(|want| memo == Some(want.as_str())),
+        asked.recipient.as_ref().map(|want| credits(found, want)),
+        asked.account.as_ref().map(|want| {
+            some_operation(&|operation| operation.account.address.eq_ignore_ascii_case(want))
+        }),
+        asked.address.as_ref().map(|want| {
+            some_operation(&|operation| operation.account.address.eq_ignore_ascii_case(want))
+        }),
+        asked.asset.map(|want| {
+            some_operation(&|operation| {
+                operation
+                    .amount
+                    .as_ref()
+                    .is_some_and(|amount| amount.currency.metadata.asset_id == want)
+            })
+        }),
+        asked
+            .status_success
+            .then(|| some_operation(&|operation| operation.status.as_deref() == Some("SUCCESS"))),
+        asked
+            .operation_type
+            .as_ref()
+            .map(|want| some_operation(&|operation| String::from(operation.kind.clone()) == *want)),
+        asked.success_false.then_some(false),
+    ];
+    let mut given = conditions.into_iter().flatten().peekable();
+    given.peek().is_none() || given.any(|holds| holds)
+}
+
 pub(super) fn transactions(
     response: &Response,
     context: &Context,
@@ -244,7 +308,19 @@ pub(super) fn transactions(
             ),
             "a found transaction is outside the heights asked for",
         )?;
-        if !asked.or {
+        if asked.or {
+            ensure(
+                any_condition_holds(&found.transaction, context.transaction, asked),
+                "a found transaction meets none of the conditions asked for",
+            )?;
+        } else {
+            ensure(
+                asked
+                    .recipient
+                    .as_ref()
+                    .is_none_or(|want| credits(&found.transaction, want)),
+                "a found transaction does not credit the recipient asked for",
+            )?;
             ensure(
                 context
                     .transaction

@@ -161,6 +161,40 @@ fn a_profile_that_pins_nothing_pins_by_the_first_relay() {
 }
 
 #[test]
+fn the_first_relay_configuration_must_use_the_profile_prefix() {
+    let mut relay = Session::new(&pinned(), "iceroot-devnet").unwrap();
+    let mut other = value("network-configuration.answer.json");
+    other["hrp"] = json!("ice");
+    let error = relay
+        .accept_configuration(200, "", other.to_string().as_bytes())
+        .unwrap_err();
+    assert_eq!(error.code(), "WrongChain");
+    assert_eq!(
+        error.details(),
+        &json!({"problem": "address-prefix", "expected": "tice"})
+    );
+    assert!(!relay.is_checked());
+}
+
+#[test]
+fn a_later_relay_configuration_cannot_change_the_profile_prefix() {
+    let mut relay = session();
+    let mut other = value("network-configuration.answer.json");
+    other["hrp"] = json!("ice");
+    let body = other.to_string();
+    let error = relay
+        .accept_configuration(200, "", body.as_bytes())
+        .unwrap_err();
+    assert_eq!(error.code(), "WrongChain");
+    relay.id_chain(&pinned()).unwrap();
+    let call = relay.prepare("networkConfiguration", "{}").unwrap();
+    assert_eq!(
+        call.decode(200, "", body.as_bytes()).unwrap_err().code(),
+        "WrongChain"
+    );
+}
+
+#[test]
 fn a_relay_of_another_chain_is_refused_before_anything_of_it_is_used() {
     for (answer, problem) in [
         (
@@ -709,12 +743,7 @@ fn the_asset_capabilities_are_read_from_the_milestone_the_relay_states() {
 
 #[test]
 fn an_existing_relay_cannot_supply_the_offline_network_file() {
-    let mut configuration = value("network-configuration.answer.json");
-    configuration["hrp"] = json!("ice");
-    let mut relay = Session::new(&pinned(), "iceroot-devnet").unwrap();
-    relay
-        .accept_configuration(200, "", configuration.to_string().as_bytes())
-        .unwrap();
+    let relay = session();
     let offline = Profile::id_offline("27668", GENESIS, iceroot_sdk::profile::Hrp::Ice).unwrap();
     assert!(relay.id_chain(&offline).is_err());
 }

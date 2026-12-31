@@ -26,11 +26,12 @@ use crate::fee::{FeeSchedule, FloorDetail};
 
 const CHAIN_ID_REASON: &str = "a chain id is a decimal number from 1 to 2^64 - 1";
 
-/// The pin of a profile: its chain id and genesis hash, whichever it has. A profile with neither
-/// pins by the first relay it checks.
+/// The profile pins its address prefix on every configuration read and learns any missing
+/// chain id or genesis hash from the first relay it checks.
 pub fn pin_of_profile(profile: &Profile) -> Result<ChainPin, Error> {
     profile.require(Capability::Connect)?;
     pin(
+        profile,
         profile.chain().pinned_chain_id()?,
         profile.chain().pinned_genesis_hash()?,
     )
@@ -39,15 +40,26 @@ pub fn pin_of_profile(profile: &Profile) -> Result<ChainPin, Error> {
 /// The pin of a loaded chain: its chain id and, if it has a genesis, its genesis hash.
 pub fn pin_of_chain(chain: &IdChain) -> Result<ChainPin, Error> {
     chain.profile().require(Capability::Connect)?;
-    pin(Some(chain.chain_id()), chain.genesis_hash())
+    pin(
+        chain.profile(),
+        Some(chain.chain_id()),
+        chain.genesis_hash(),
+    )
 }
 
-fn pin(chain_id: Option<u64>, genesis_hash: Option<[u8; 32]>) -> Result<ChainPin, Error> {
-    ChainPin::new(chain_id, genesis_hash).map_err(|_| {
+fn pin(
+    profile: &Profile,
+    chain_id: Option<u64>,
+    genesis_hash: Option<[u8; 32]>,
+) -> Result<ChainPin, Error> {
+    let pin = ChainPin::new(chain_id, genesis_hash).map_err(|_| {
         iceroot_sdk_core::Error::InvalidProfile {
             reason: CHAIN_ID_REASON,
         }
-        .into()
+    })?;
+    Ok(match profile.chain().hrp {
+        Some(prefix) => pin.with_address_prefix(prefix.as_str()),
+        None => pin,
     })
 }
 

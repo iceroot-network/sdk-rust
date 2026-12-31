@@ -2,7 +2,7 @@
 //! validator measurements and the validator snapshot, as JSON.
 //!
 //! The client is sans-IO like [`super::api`]. An [`IndexerSession`] holds one indexer's state: the
-//! pin it is held to (the profile's chain id and genesis hash, as far as it has them) and, once its
+//! pin it is held to (the profile's prefix, chain id and genesis hash, as far as it has them) and, once its
 //! configuration and its status were both read and agree with each other and with the pin, the
 //! checked client of the routes. Until then the only calls that can be prepared are the
 //! configuration and the status; every other call is refused with `RelayNotChecked`, so an
@@ -11,7 +11,7 @@
 //! field names (`snake_case`), with 64-bit and wider integers as the node writes them.
 //!
 //! Errors keep the codes of the node Session (`InvalidRequest`, `RateLimited`, `Node`,
-//! `WrongChain`, `BadResponse`) and add `Indexer` for an indexer that cannot be used
+//! `WrongChain`, `WrongToken`, `BadResponse`) and add `Indexer` for an indexer that cannot be used
 //! (`details.problem`: `relay-of-other-chain`, `halted` or `behind`, with `needed` and `indexed`).
 //! A request that names a block above the indexed tip is answered `indexer_behind` (4001,
 //! retriable) by the indexer: that is a `Node` error whose `details.retriable` is true.
@@ -131,7 +131,7 @@ impl std::fmt::Debug for IndexerSession {
 
 impl IndexerSession {
     /// A session for an indexer of the network `network` (1 to 64 characters from `a-z`, `0-9` and
-    /// `-`) held to the chain id and genesis hash `profile` pins, whichever it has.
+    /// `-`) held to the prefix, chain id and genesis hash `profile` pins, whichever it has.
     pub fn new(profile: &Profile, network: &str) -> Result<IndexerSession> {
         let pin = relay::pin_of_profile(profile)?;
         Ok(IndexerSession {
@@ -170,8 +170,9 @@ impl IndexerSession {
     }
 
     /// Reads the answer to [`IndexerSession::configuration`] and keeps it: an indexer of another
-    /// chain id, genesis hash or network name is refused (`WrongChain`) before anything else of it
-    /// is returned. On a checked session it is a later read, held to the pin and to the ceremony
+    /// chain id, genesis hash, network name or address prefix is refused (`WrongChain`).
+    /// The token must be ROOT with 18 decimals (`WrongToken`) on every read.
+    /// A later read on a checked session is held to the pin and to the ceremony
     /// the indexer was accepted with; the checks of the routes keep the epoch and ceremony of the
     /// first read.
     pub fn accept_configuration(
@@ -200,6 +201,7 @@ impl IndexerSession {
                 read
             }
         };
+        super::signing::check_token(&read.token.symbol, read.token.decimals)?;
         let text = to_text(&read)?;
         match &mut self.held {
             Held::Unchecked { configuration, .. } => *configuration = Some(Box::new(read)),

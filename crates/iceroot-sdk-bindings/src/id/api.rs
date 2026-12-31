@@ -2,7 +2,7 @@
 //! SDK's Rust client, as JSON.
 //!
 //! The client is sans-IO. A [`Session`] holds one relay's state: first the pin the relay is held to
-//! (the profile's chain id and genesis hash, as far as it has them), and, once the relay's
+//! (the profile's prefix, chain id and genesis hash, as far as it has them), and, once the relay's
 //! configuration was read and checked, the client of the routes. Until then the one call that can
 //! be prepared is the configuration; every other call is refused with `RelayNotChecked`, so an
 //! unchecked relay can only be asked for its configuration. A [`PreparedCall`] gives the request
@@ -15,7 +15,7 @@
 //! waits and sends the same request again, never more than once), `Node` (an error of the node's
 //! table: `details` has `status`, `code`, `message`, `retriable`, and `refusal`, `field`,
 //! `currentRound`, `servedBy` where the node gave them), `WrongChain` (a relay of another chain id,
-//! genesis hash or network: `details.problem` and `expected`/`actual`) and `BadResponse`
+//! genesis hash, prefix or network: `details.problem` and `expected`, also `actual` except for a prefix) and `BadResponse`
 //! (`status`, `detail`).
 //!
 //! | Operation | Arguments | Answer |
@@ -258,7 +258,7 @@ impl std::fmt::Debug for Session {
 
 impl Session {
     /// A session for a relay of the network `network` (1 to 64 characters from `a-z`, `0-9` and
-    /// `-`, from [`PreparedCall::network_list`]) held to the chain id and genesis hash `profile`
+    /// `-`, from [`PreparedCall::network_list`]) held to the prefix, chain id and genesis hash `profile`
     /// pins, whichever it has: a profile with neither pins by the first relay it checks
     /// ([`Session::pin`] says what was found).
     pub fn new(profile: &Profile, network: &str) -> Result<Session> {
@@ -282,8 +282,8 @@ impl Session {
     }
 
     /// Reads the answer to [`Session::configuration`]. A relay of another chain id, genesis hash
-    /// or network name is refused (`WrongChain`) before anything else of it is returned; otherwise
-    /// the session is checked and the configuration is returned in JSON.
+    /// or network name, or with a different address prefix, is refused (`WrongChain`).
+    /// The token must be ROOT with 18 decimals (`WrongToken`) on every read.
     pub fn accept_configuration(
         &mut self,
         status: u16,

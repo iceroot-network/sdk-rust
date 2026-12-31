@@ -225,7 +225,7 @@ pub enum Error {
     Indexer(IndexerProblem),
 
     /// The answer does not have the documented shape, or contradicts what was asked.
-    #[error("bad response (HTTP {status}): {detail}")]
+    #[error("bad response (HTTP {status})")]
     BadResponse {
         /// HTTP status code of the answer.
         status: u16,

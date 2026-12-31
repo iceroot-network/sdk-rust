@@ -312,6 +312,16 @@ fn pages_of_two() -> (Value, Value) {
 }
 
 #[test]
+fn an_invalid_snapshot_name_stays_in_the_details() {
+    let mut page = value("indexer-validator-snapshot.answer.json");
+    page["validators"][0]["name"] = json!("unknown name");
+    let error = fails(vote_snapshot_from_indexer(&json!([page]).to_string()));
+    assert_eq!(error.code(), "InvalidSnapshot");
+    assert!(!error.message().contains("unknown name"));
+    assert_eq!(error.details()["name"], "unknown name");
+}
+
+#[test]
 fn the_pages_of_one_read_make_the_vote_library_snapshot() {
     let one = json!([value("indexer-validator-snapshot.answer.json")]).to_string();
     let snapshot = json_of(&vote_snapshot_from_indexer(&one).unwrap());

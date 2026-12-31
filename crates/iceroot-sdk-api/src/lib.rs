@@ -36,7 +36,7 @@ pub mod v2;
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http;
 
-pub use error::{ApiError, MAX_NODE_TEXT_CHARS};
+pub use error::{ApiError, MAX_NODE_TEXT_CHARS, node_text};
 pub use limits::{Backoff, RateLimit, RequestBudget};
 pub use request::{MAX_RESPONSE_BYTES, Method, Relay, Request, Response};
 pub use types::AssetId;

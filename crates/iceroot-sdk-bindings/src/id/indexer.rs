@@ -649,8 +649,8 @@ fn optional_validator(args: &Map<String, Value>) -> Result<Option<ValidatorId>> 
 /// the end. An answer that is not a paged answer, or whose `next_offset` does not move past the
 /// offset asked for (a loop), is `InvalidArgument`.
 pub fn next_page(answer: &str, asked: &str) -> Result<Option<String>> {
-    let answer: Value = serde_json::from_str(answer)
-        .map_err(|error| BindingError::argument(format!("the answer is not JSON: {error}")))?;
+    let answer: Value =
+        serde_json::from_str(answer).map_err(super::bad_answer("the answer is not JSON"))?;
     let asked = if asked.trim().is_empty() {
         Paging::first()
     } else {

@@ -61,6 +61,18 @@ use serde_json::{Map, Value};
 use crate::error::{BindingError, Result};
 use crate::json;
 
+/// Keep the decoder's explanation of a node answer out of the displayed message.
+fn bad_answer(message: &'static str) -> impl FnOnce(serde_json::Error) -> BindingError {
+    move |error| {
+        let detail = iceroot_sdk::api::node_text(&error.to_string());
+        BindingError::with_details(
+            "InvalidArgument",
+            message,
+            serde_json::json!({ "detail": detail }),
+        )
+    }
+}
+
 /// The `details` of an error: the member `problem` and the members of `extra` (a JSON object, or
 /// nothing). `problem` is written last, so no member of `extra` can replace it.
 pub(crate) fn problem_details(problem: &str, extra: Value) -> Value {

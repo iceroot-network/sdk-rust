@@ -405,12 +405,9 @@ impl Session {
 /// says so. The capability is never assumed from anything else. Provisional, like the rule it
 /// carries: it moves with the decision on where the fact is read.
 pub fn profile_with_finality(profile: &Profile, configuration: &str) -> Result<Profile> {
-    let configuration: FinalityConfiguration =
-        serde_json::from_str(configuration).map_err(|error| {
-            BindingError::argument(format!(
-                "the configuration is not an answer of finalityConfiguration: {error}"
-            ))
-        })?;
+    let configuration: FinalityConfiguration = serde_json::from_str(configuration).map_err(
+        super::bad_answer("the configuration is not an answer of finalityConfiguration"),
+    )?;
     Ok(profile.clone().with_finality(&configuration))
 }
 
@@ -419,11 +416,9 @@ pub fn profile_with_finality(profile: &Profile, configuration: &str) -> Result<P
 /// exactly when the milestone it states has the matching switch on (`seedbed.assets`,
 /// `seedbed.timeLocks`, `seedbed.htlc`, `seedbed.swaps`), off otherwise.
 pub fn profile_with_milestone(profile: &Profile, configuration: &str) -> Result<Profile> {
-    let configuration: Configuration = serde_json::from_str(configuration).map_err(|error| {
-        BindingError::argument(format!(
-            "the configuration is not an answer of networkConfiguration: {error}"
-        ))
-    })?;
+    let configuration: Configuration = serde_json::from_str(configuration).map_err(
+        super::bad_answer("the configuration is not an answer of networkConfiguration"),
+    )?;
     let facts = relay::milestone_facts(&configuration)?;
     Ok(profile.clone().with_asset_release(
         facts.seedbed.assets,
@@ -614,12 +609,11 @@ pub fn signing_facts_for(
     signatures: u32,
     detail: Option<&str>,
 ) -> Result<String> {
-    let details: AccountDetails = serde_json::from_str(details).map_err(|error| {
-        BindingError::argument(format!("the details are not an answer: {error}"))
-    })?;
-    let pending: Vec<Transaction> = serde_json::from_str(pending).map_err(|error| {
-        BindingError::argument(format!("the pending transactions are not answers: {error}"))
-    })?;
+    let details: AccountDetails = serde_json::from_str(details)
+        .map_err(super::bad_answer("the details are not an answer"))?;
+    let pending: Vec<Transaction> = serde_json::from_str(pending).map_err(super::bad_answer(
+        "the pending transactions are not answers",
+    ))?;
     let facts = relay::signing_facts_for(
         &details,
         &pending,

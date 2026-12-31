@@ -750,7 +750,7 @@ impl Signed {
     /// `SealedTransaction` even when the call requested raw bytes.
     pub fn decode_history(transaction: &str) -> Result<Signed> {
         let row = serde_json::from_str(transaction)
-            .map_err(|error| BindingError::argument(error.to_string()))?;
+            .map_err(super::bad_answer("the transaction is not an answer"))?;
         Ok(Signed {
             inner: IdTransaction::decode_history(&row, &TxRules::default())?,
         })

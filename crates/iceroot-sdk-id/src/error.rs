@@ -307,7 +307,7 @@ pub enum Error {
     #[error(transparent)]
     Asset(#[from] AssetError),
     /// The network description was refused.
-    #[error("the network description was refused: {0}")]
+    #[error("the network description was refused: {}", .0.code())]
     Network(#[from] ConfigError),
     /// The network is not the one the profile is bound to, or has no genesis yet.
     #[error("the network is not the profile's: {0}")]

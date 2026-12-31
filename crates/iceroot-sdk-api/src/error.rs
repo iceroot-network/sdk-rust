@@ -57,7 +57,7 @@ pub enum ApiError {
 
     /// The node's answer does not have the documented shape: not JSON, a missing or mistyped field,
     /// a number out of range, or an unexpected status.
-    #[error("bad response (HTTP {status}): {detail}")]
+    #[error("bad response (HTTP {status})")]
     BadResponse {
         /// HTTP status code of the answer.
         status: u16,
@@ -122,7 +122,7 @@ impl ApiError {
 
 /// Text a node chose, as the client keeps it: at most [`MAX_NODE_TEXT_CHARS`] characters,
 /// escaped as [`ApiError`] describes.
-pub(crate) fn node_text(text: &str) -> String {
+pub fn node_text(text: &str) -> String {
     bounded(text, MAX_NODE_TEXT_CHARS)
 }
 

@@ -822,3 +822,35 @@ fn a_multisig_account_is_signed_by_the_members_that_were_planned() {
         .unwrap();
     assert!(sign_checked(&draft, &[(0, &one), (1, &two)], &chain(), &preview).is_err());
 }
+
+#[test]
+fn verification_requires_the_same_members_and_keys_in_any_order() {
+    let (account, a, b, c) = (key("account"), key("first"), key("second"), key("third"));
+    let sign = |keys: &[(u8, &IdKey)]| {
+        let members: Vec<_> = keys.iter().map(|(member, _)| *member).collect();
+        let options = json!({ "signers": members }).to_string();
+        builder_with(&account, "4", &options, all_on())
+            .burn_asset(&"ab".repeat(32), "3")
+            .unwrap()
+            .sign(keys)
+            .unwrap()
+    };
+    let expected = [(0, &a), (2, &c)];
+    let signed = sign(&expected);
+    signed.verify_signers(&chain(), &expected).unwrap();
+    signed
+        .verify_signers(&chain(), &[(2, &c), (0, &a)])
+        .unwrap();
+
+    let pair = sign(&[(0, &a), (1, &a)]);
+    let results = [
+        pair.verify_signers(&chain(), &expected),
+        sign(&[(0, &c)]).verify_signers(&chain(), &[(2, &c)]),
+        sign(&[(0, &a), (1, &a), (2, &c)]).verify_signers(&chain(), &expected),
+        pair.verify_signers(&chain(), &[(0, &a), (1, &b)]),
+    ];
+    assert_eq!(
+        results.map(|result| result.err().map(|error| error.code())),
+        [Some("InvalidSignature"); 4]
+    );
+}

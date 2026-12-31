@@ -819,12 +819,22 @@ impl Signed {
     /// [`Signed::verify`] for a transaction signed by several keys, given as (member, key): a
     /// second key (members 0 and 1) or the members of a multisig account. Every witness entry is
     /// verified against the key of its member, and the members present must be exactly the ones
-    /// given. A single key as member 0 is the same check as [`Signed::verify`] with that key.
+    /// given. A different set of member numbers returns `InvalidSignature` in any order of the
+    /// supplied keys. A single key as member 0 is the same check as [`Signed::verify`] with that key.
     ///
     /// The threshold of a multisig account is the node's to judge, from the account's record:
     /// here the members that signed are the members that were meant to.
     pub fn verify_signers(&self, chain: &IdChainHandle, signers: &[(u8, &IdKey)]) -> Result<()> {
         let record = authentication_of(signers)?;
+        let mut members: Vec<_> = signers.iter().map(|(member, _)| *member).collect();
+        members.sort_unstable();
+        let entries = self.inner.inner().witnesses();
+        if !entries.iter().map(|entry| entry.member).eq(members) {
+            return Err(BindingError::new(
+                "InvalidSignature",
+                "the witness members do not match the signers",
+            ));
+        }
         self.verify_record(chain, None, Some(record))
     }
 

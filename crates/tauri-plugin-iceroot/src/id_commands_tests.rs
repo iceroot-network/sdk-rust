@@ -3082,6 +3082,36 @@ fn a_key_of_one_profile_is_not_used_on_the_link_of_another() {
 }
 
 #[test]
+fn a_lock_while_a_keystore_opens_refuses_the_phrase() {
+    let app = tauri::test::mock_builder()
+        .plugin(crate::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let password = "test keystore password";
+    let stored = run(crate::commands::keystore_encrypt(
+        secret(PHRASE.trim()),
+        secret(password),
+        json!({"memoryKib": 64 * 1024, "iterations": 4, "parallelism": 4}).to_string(),
+    ))
+    .unwrap();
+    let mut opening = std::pin::pin!(crate::commands::keystore_decrypt(
+        window.as_ref().clone(),
+        tauri::Manager::state::<Iceroot>(&app),
+        stored,
+        secret(password),
+        None,
+    ));
+    // Start the work and leave the answer pending until after the lock.
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(opening.as_mut().poll(&mut context).is_pending());
+    crate::lock_all(&app);
+    assert_eq!(run(opening).unwrap_err().code(), "KeyReleased");
+}
+
+#[test]
 fn a_secret_answer_is_handed_over_only_while_no_lock_has_run_since_the_command_began() {
     let state = Iceroot::default();
     let page = state.page("main", "main");

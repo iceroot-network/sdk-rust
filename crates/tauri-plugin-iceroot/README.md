@@ -60,6 +60,8 @@ Each command reads the arguments and writes the answers of the WebAssembly modul
 
 `keystore_decrypt` is the one command that hands a recovery phrase back to the page, so `iceroot:default` leaves it out: an application grants `iceroot:allow-keystore-decrypt` only for a backup screen that shows the phrase.
 
+If the page is locked while the keystore opens, `keystore_decrypt` returns `KeyReleased` and wipes the phrase.
+
 ## Wallet commands, the native lock and saved profiles
 
 An application that keeps wallets grants the `wallet_*` commands instead of the raw phrase and keystore ones (`wallet_lock` is already in `iceroot:default`), so the rules of a keystore are decided here and not by its page:

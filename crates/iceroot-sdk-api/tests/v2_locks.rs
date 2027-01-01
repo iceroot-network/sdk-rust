@@ -297,6 +297,52 @@ fn the_exits_of_an_asset_carry_their_memo() {
 }
 
 #[test]
+fn an_exit_whose_memo_text_is_not_its_bytes_is_refused() {
+    let call = api().asset_exits(hash(ASSET), Paging::first());
+    let decode = |text: &str, hex: &str| {
+        call.decode(&ok(&json!({
+            "block_identifier": stamp(),
+            "timestamp": 1_767_225_608_000_u64,
+            "asset_id": ASSET,
+            "migrated_out": "40",
+            "exits": [{
+                "transaction_identifier": { "hash": TX },
+                "height": 2,
+                "sender": ALICE,
+                "amount": "40",
+                "memo": { "text": text, "hex": hex }
+            }],
+            "total_count": 1,
+            "note": "the chain does not check the memo or the destination"
+        })))
+    };
+    for (text, hex) in [
+        ("", ""),
+        ("a", "61"),
+        ("0xab", "30786162"),
+        ("é\n", "c3a90a"),
+    ] {
+        assert!(decode(text, hex).is_ok(), "{text:?} {hex}");
+    }
+    for (text, hex) in [
+        ("0xab", "30786163"),
+        ("0xab", "307861"),
+        ("0xab", "3078616200"),
+        ("0xab", ""),
+        ("", "30786162"),
+        ("0xab", "3078616"),
+        ("é", "C3A9"),
+        ("ab", "é é"),
+    ] {
+        let refused = decode(text, hex);
+        assert!(
+            matches!(refused, Err(Error::BadResponse { .. })),
+            "{text:?} {hex}: {refused:?}"
+        );
+    }
+}
+
+#[test]
 fn the_asset_list_can_be_filtered_by_creator_and_symbol() {
     let call = api()
         .asset_list_filtered(Paging::first(), Some(ALICE), Some("GOLD"))

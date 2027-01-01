@@ -72,7 +72,7 @@ These eight checks read the header without the password (`inspect`). To decrypt,
 
 9. The kind is one it decrypts (kind 2 is not, in this release). Else `UnsupportedPayload`.
 10. The parameters are within the bounds, in the order parallelism, memory, iterations, work. Else `ParamsOutOfRange`, naming the first parameter out of range.
-11. The password is non-empty and at most 1,024 bytes. Else `InvalidPassword`.
+11. The password is non-empty and at most 1,024 bytes. Else `InvalidPassword`. A writer also refuses a password of zero bytes only (`wiped`): that is what is left of an array an earlier call has wiped. A reader does not, so that a keystore written that way can still be opened and saved under a new password.
 12. The key derivation and the tag. Any failure is `WrongPasswordOrCorrupt`.
 
 The checks before the twelfth depend only on the keystore's bytes, which anyone who holds it can read, and on the password's length, so their specific answers tell an attacker nothing new. The twelfth has one answer for a wrong password and for any change to the salt, nonce, parameters, ciphertext or tag, by design.
@@ -94,7 +94,8 @@ The decoded bytes are then read as above.
 - Keep the keystore where the platform's storage is best: the app's private data directory or the platform's secure storage (Keychain, Keystore-backed storage, the system keyring), `chrome.storage.local` in an extension, IndexedDB in a page.
 - Create keystores with the preset of the platform, and re-encrypt after an unlock when the stored parameters are below it, as above (never to less memory).
 - Show one message for `WrongPasswordOrCorrupt`, and keep the recovery phrase as the way back when a keystore is lost or damaged.
-- Decide the password rules; the format refuses only an empty password.
+- Decide the password rules; the format refuses only an empty password and a new one of zero bytes only.
+- Give each call a password array of its own: every function overwrites the array it is given with zeros, whatever the outcome.
 
 ## Versions
 

@@ -155,13 +155,16 @@ pub(crate) async fn keystore_encrypt(
 /// The recovery phrase a keystore holds, as UTF-8 bytes. The page that asks sees the phrase, so
 /// the default permission set does not allow this command.
 #[command]
-pub(crate) async fn keystore_decrypt(
+pub(crate) async fn keystore_decrypt<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
     keystore: String,
     password: Secret,
     max_memory_kib: Option<u32>,
 ) -> Result<SecretBytes> {
+    let page = page_of(&state, &webview);
     let stored = from_hex(&keystore, "the keystore")?;
-    blocking(move || {
+    let words = blocking(move || {
         let mut password = password;
         let mnemonic =
             self::keystore::keystore_decrypt(&stored, password.bytes_mut(), max_memory_kib)?;
@@ -169,7 +172,8 @@ pub(crate) async fn keystore_decrypt(
             mnemonic.phrase().as_bytes().to_vec(),
         )))
     })
-    .await
+    .await?;
+    state.deliver(&page, words)
 }
 
 /// A keystore's header, in JSON.
@@ -723,6 +727,7 @@ pub(crate) async fn id_draft_htlc_refund<R: Runtime>(
 }
 
 /// Builds and previews the swap that takes the maker's offer file (as `id_offer_sign` answers it).
+/// The offer's signatures are not checked here: the node judges them when the swap is submitted.
 #[command]
 pub(crate) async fn id_draft_swap<R: Runtime>(
     webview: Webview<R>,

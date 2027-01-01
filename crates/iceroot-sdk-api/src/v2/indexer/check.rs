@@ -1,13 +1,15 @@
 //! The readers of the indexer's answers: each holds an answer to what was asked and to the
 //! rules and formulas the specification states.
 
+use std::collections::BTreeSet;
+
 use super::declaration::{Declaration, DeclarationField, MEMO_MAX_BYTES, value_problem};
 use super::models::{
     AccountKeys, BlockEventLog, BlockSearchAnswer, DeclarationRecord, DeclarationSummary,
     DeclarationsAnswer, FundingAnswer, IndexerStatus, IntervalState, KeyEventKind,
-    MissedSlotAnswer, ReceivedAnswer, ReceivedKind, ReliabilityAnswer, ReliabilityWindow,
-    RoundHistory, SharingAnswer, SharingInterval, SnapshotAnswer, TermsEntry, TermsTimeline,
-    TransactionSearchAnswer, VoteSearchAnswer, VoterLine,
+    MissedSlotAnswer, PenaltiesAnswer, ReceivedAnswer, ReceivedKind, ReliabilityAnswer,
+    ReliabilityWindow, RoundHistory, SharingAnswer, SharingInterval, SnapshotAnswer, TermsEntry,
+    TermsTimeline, TransactionSearchAnswer, VoteSearchAnswer, VoterLine,
 };
 use crate::request::Response;
 use crate::v2::error::{ChainMismatch, Error};
@@ -1055,6 +1057,59 @@ fn summary_ok(declaration: &DeclarationSummary) -> bool {
         && declared_ok(DeclarationField::Operator, declaration.operator.as_ref())
         && declared_ok(DeclarationField::Host, declaration.host.as_ref())
         && declared_ok(DeclarationField::Country, declaration.country.as_ref())
+}
+
+pub(super) fn penalties(response: &Response, context: &Context) -> Result<PenaltiesAnswer, Error> {
+    let answer: PenaltiesAnswer = read(response)?;
+    stamp_ok(context, &answer.block_identifier)?;
+    chain_ok(
+        context,
+        answer.penalties.iter().map(|entry| &entry.block_identifier),
+    )?;
+    page_ok(
+        context,
+        answer.penalties.len(),
+        answer.total_count,
+        answer.next_offset,
+    )?;
+    let epoch = context.indexer.epoch_unix;
+    seconds_of(epoch, answer.timestamp)
+        .ok_or_else(|| Error::bad(200, "the stamp is not a whole second"))?;
+    let mut seen_txs = BTreeSet::new();
+    for entry in &answer.penalties {
+        entry_ok(context, &answer.block_identifier, &entry.block_identifier)?;
+        ensure(
+            entry.block_identifier.index >= 2
+                && seconds_of(epoch, entry.timestamp).is_some()
+                && entry.timestamp <= answer.timestamp
+                && (entry.block_identifier.index != answer.block_identifier.index
+                    || entry.timestamp == answer.timestamp)
+                && entry.jail_start_round >= 1
+                && entry.jail_end_round > entry.jail_start_round
+                && entry.withheld_until_round > entry.jail_start_round
+                && seen_txs.insert(entry.transaction_identifier.hash),
+            "a penalty record does not follow the specification",
+        )?;
+    }
+    ensure(
+        rising(
+            answer
+                .penalties
+                .iter()
+                .map(|entry| entry.block_identifier.index),
+        ) && rising(answer.penalties.iter().map(|entry| entry.timestamp))
+            && rising(answer.penalties.iter().map(|entry| entry.jail_start_round))
+            && answer.penalties.windows(2).all(|pair| match pair {
+                [a, b] if a.block_identifier.index == b.block_identifier.index => {
+                    a.block_identifier.hash == b.block_identifier.hash
+                        && a.timestamp == b.timestamp
+                        && a.jail_start_round == b.jail_start_round
+                }
+                _ => true,
+            }),
+        "the penalties are not oldest first",
+    )?;
+    Ok(answer)
 }
 
 pub(super) fn snapshot(response: &Response, context: &Context) -> Result<SnapshotAnswer, Error> {

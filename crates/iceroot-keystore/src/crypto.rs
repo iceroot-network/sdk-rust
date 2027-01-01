@@ -74,6 +74,20 @@ pub(crate) fn password_bytes(password: &str) -> Result<Zeroizing<Vec<u8>>, Error
     Ok(bytes)
 }
 
+/// [`password_bytes`] of the password a keystore is written under, which may not be zero bytes
+/// only: that is what is left of an array an earlier call has wiped, and the keystore would then
+/// open with zeros and not with the holder's password.
+pub(crate) fn new_password_bytes(password: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let bytes = password_bytes(password)?;
+    // Every byte is read, so that the time says nothing about where the first one is.
+    if bytes.iter().fold(0, |seen, byte| seen | byte) == 0 {
+        return Err(Error::InvalidPassword {
+            problem: PasswordProblem::Wiped,
+        });
+    }
+    Ok(bytes)
+}
+
 /// The most UTF-8 bytes of one character's NFKD: 18 characters (for U+FDFA) of at most 4 bytes.
 const MAX_DECOMPOSITION_BYTES: usize = 18 * 4;
 

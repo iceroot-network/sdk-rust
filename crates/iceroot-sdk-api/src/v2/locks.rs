@@ -159,6 +159,15 @@ pub struct ExitMemo {
     pub hex: String,
 }
 
+impl ExitMemo {
+    /// Whether the text and the hexadecimal name the same bytes, written as the node writes them.
+    fn agrees(&self) -> bool {
+        self.text.len().checked_mul(2) == Some(self.hex.len())
+            && (self.text.bytes().zip(self.hex.as_bytes().chunks(2)))
+                .all(|(byte, digits)| format!("{byte:02x}").as_bytes() == digits)
+    }
+}
+
 /// One exit of an asset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetExit {
@@ -396,6 +405,10 @@ impl Api {
                     .iter()
                     .try_fold(0u128, |sum, exit| sum.checked_add(exit.amount))
                     .unwrap_or(u128::MAX);
+                // The text is what a person reads as the destination: it must be the recorded bytes.
+                if !answer.exits.iter().all(|exit| exit.memo.agrees()) {
+                    return Err(disagree("the text of a memo is not its bytes"));
+                }
                 let one_page = u64::try_from(answer.exits.len()).ok() == Some(answer.total_count);
                 // A page that holds every exit adds up to the counter.
                 let adds_up = !one_page || listed == answer.migrated_out;

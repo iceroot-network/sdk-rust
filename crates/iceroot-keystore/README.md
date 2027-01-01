@@ -49,7 +49,7 @@ Every check made with the key derived from the password gives the one error `Wro
 | `UnsupportedPayload` | An unknown payload kind, or the reserved one | `kind` |
 | `ParamsOutOfRange` | A parameter below the floor or above the ceiling | `param` (`memory`, `iterations`, `parallelism`, `work`), `value`, `minimum`, `maximum` |
 | `InvalidPayload` | Secret material of the wrong length for its kind | `kind`, `length` |
-| `InvalidPassword` | An empty or over-long password | `reason` (`empty`, `too-long`), and `bytes`, `maximum` |
+| `InvalidPassword` | An empty or over-long password, or a new one of zero bytes only | `reason` (`empty`, `too-long`, `wiped`), and `bytes`, `maximum` for `too-long` |
 | `OutOfMemory` | The key derivation's memory could not be allocated | `memoryKib` |
 | `RandomnessUnavailable` | The operating system's generator failed | none |
 

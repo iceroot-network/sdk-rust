@@ -553,3 +553,421 @@ fn live_vote_snapshot_overlays_relay_offline_flags_under_the_same_rules() {
     extra.total_count = 3;
     assert_eq!(build(&[extra]), Err(SnapshotProblem::Roster));
 }
+
+#[test]
+fn vote_snapshot_with_penalties_counts_known_records_and_keeps_unknown_unknown() {
+    use iceroot_sdk_api::v2::{PenaltiesAnswer, ValidatorId};
+    use iceroot_sdk_id::vote::{
+        ValidatorPenalties, VoteSnapshotOverlays, vote_snapshot_with_overlays,
+        vote_snapshot_with_penalties,
+    };
+    use iceroot_vote::{
+        Mode, Penalties, PickSource, Reason, SelectRequest, Shortfall, VoteRules, check, evaluate,
+        select,
+    };
+
+    let penalty_page = |name: &str| -> PenaltiesAnswer {
+        let paging = if name.contains(".page.") {
+            Paging::new(0, 1).unwrap()
+        } else {
+            Paging::first()
+        };
+        indexer()
+            .validator_penalties(&ValidatorId::Name("exampleval".to_owned()), None, paging)
+            .unwrap()
+            .decode(&Response::new(200, fixture(name)))
+            .unwrap()
+    };
+
+    let both = page("indexer-validator-snapshot.two.answer.json");
+    let one = page("indexer-validator-snapshot.answer.json");
+
+    // Passing None matches vote_snapshot and leaves every validator unknown.
+    let without = vote_snapshot_with_penalties(std::slice::from_ref(&one), None).unwrap();
+    assert_eq!(without, vote_snapshot(std::slice::from_ref(&one)).unwrap());
+    assert_eq!(without.record("exampleval").unwrap().penalties, None);
+    let eval_unknown = evaluate(&without, Mode::Diversity).unwrap();
+    assert!(eval_unknown[0].eligible);
+    assert!(eval_unknown[0].reasons.contains(&Reason::NoPenaltyRecord));
+
+    // Known-empty penalty page for exampleval (by uppercase address) sets Some(default()),
+    // while omitted zzval stays None (unknown).
+    let empty = penalty_page("indexer-validator-penalties.empty.answer.json");
+    let known_clean = vote_snapshot_with_penalties(
+        std::slice::from_ref(&both),
+        Some(&[ValidatorPenalties {
+            validator: ValidatorId::Address(EXAMPLEVAL.to_ascii_uppercase()),
+            pages: vec![empty.clone()],
+        }]),
+    )
+    .unwrap();
+    assert_eq!(
+        known_clean.record("exampleval").unwrap().penalties,
+        Some(Penalties::default())
+    );
+    assert_eq!(known_clean.record("zzval").unwrap().penalties, None);
+    let clean_div = evaluate(&known_clean, Mode::Diversity).unwrap();
+    assert!(clean_div[0].reasons.contains(&Reason::NoPenaltiesInWindow));
+    assert!(!clean_div[0].reasons.contains(&Reason::NoPenaltyRecord));
+    let clean_new = evaluate(&known_clean, Mode::SupportNewcomers).unwrap();
+    assert!(clean_new[0].reasons.contains(&Reason::NoPenaltiesEver));
+    assert!(!clean_new[0].reasons.contains(&Reason::NoPenaltyRecord));
+
+    // Multi-page penalty assembly: page 1 of 2 + page 2 of 2 matches the whole two-entry answer.
+    let two = penalty_page("indexer-validator-penalties.two.answer.json");
+    let page_one = penalty_page("indexer-validator-penalties.page.answer.json");
+    let mut page_two = two.clone();
+    page_two.penalties.remove(0);
+    let from_joined = vote_snapshot_with_penalties(
+        std::slice::from_ref(&one),
+        Some(&[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![page_one, page_two],
+        }]),
+    )
+    .unwrap();
+    let from_whole = vote_snapshot_with_penalties(
+        std::slice::from_ref(&one),
+        Some(&[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![two],
+        }]),
+    )
+    .unwrap();
+    assert_eq!(from_joined, from_whole);
+
+    // Recorded penalty inside the 30-day window excludes the validator in every mode.
+    let jailed_answer = penalty_page("indexer-validator-penalties.answer.json");
+    let jailed = vote_snapshot_with_penalties(
+        std::slice::from_ref(&one),
+        Some(&[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![jailed_answer.clone()],
+        }]),
+    )
+    .unwrap();
+    assert_eq!(
+        jailed.record("exampleval").unwrap().penalties,
+        Some(Penalties {
+            jailed_in_window: true,
+            equivocation_in_window: true,
+            ever: true,
+        })
+    );
+    for mode in [
+        Mode::Diversity,
+        Mode::Reliability,
+        Mode::MaximumRewards,
+        Mode::SupportNewcomers,
+    ] {
+        let eval = evaluate(&jailed, mode).unwrap();
+        assert!(!eval[0].eligible, "{mode:?} must exclude jailed validator");
+        assert!(
+            eval[0].shortfalls.contains(&Shortfall::PenalizedInWindow {
+                jailed: true,
+                equivocation: true,
+            }),
+            "{mode:?}: {:?}",
+            eval[0].shortfalls
+        );
+    }
+
+    // A penalty recorded more than 30 days before the snapshot (with jail ended before the
+    // window) counts only as "ever": eligible in Diversity/Reliability/MaximumRewards, excluded
+    // in SupportNewcomers.
+    let day_ms = 86_400_000_u64;
+    let mut old_snapshot = one.clone();
+    old_snapshot.timestamp = jailed_answer.penalties[0].timestamp + 40 * day_ms;
+    let mut old_penalties = jailed_answer.clone();
+    old_penalties.timestamp = old_snapshot.timestamp;
+    let old_only = vote_snapshot_with_penalties(
+        std::slice::from_ref(&old_snapshot),
+        Some(&[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![old_penalties],
+        }]),
+    )
+    .unwrap();
+    assert_eq!(
+        old_only.record("exampleval").unwrap().penalties,
+        Some(Penalties {
+            jailed_in_window: false,
+            equivocation_in_window: false,
+            ever: true,
+        })
+    );
+    for mode in [Mode::Diversity, Mode::Reliability, Mode::MaximumRewards] {
+        let eval = evaluate(&old_only, mode).unwrap();
+        assert!(eval[0].eligible, "{mode:?} allows before-window penalty");
+        assert!(eval[0].reasons.contains(&Reason::NoPenaltiesInWindow));
+    }
+    let eval_newcomers = evaluate(&old_only, Mode::SupportNewcomers).unwrap();
+    assert!(!eval_newcomers[0].eligible);
+    assert!(
+        eval_newcomers[0]
+            .shortfalls
+            .contains(&Shortfall::PenalizedEver)
+    );
+
+    // Full check() round-trip on a 25-validator snapshot: a previously picked validator that gets
+    // jailed is excluded from new selections and reported by check().
+    let mut big = one;
+    big.seats = 25;
+    let template = big.validators[0].clone();
+    big.validators = (0..25u8)
+        .map(|i| {
+            let mut v = template.clone();
+            v.name = format!("val{}", char::from(b'a' + i));
+            v.address = format!("tice1addr{:02}", i + 1);
+            v.rank = Some(u32::from(i) + 1);
+            v.seated = true;
+            v
+        })
+        .collect();
+    big.total_count = 25;
+    let before = vote_snapshot_with_penalties(std::slice::from_ref(&big), None).unwrap();
+    let mut prior = select(
+        &before,
+        &SelectRequest {
+            rules: VoteRules::ICEROOT,
+            ..SelectRequest::new(Mode::Diversity, "tice1holder")
+        },
+    )
+    .unwrap();
+    let victim = prior.entries[0].validator.clone();
+    prior.entries[0].source = PickSource::Mode;
+    let after = vote_snapshot_with_overlays(
+        std::slice::from_ref(&big),
+        VoteSnapshotOverlays {
+            roster: None,
+            listed: None,
+            penalties: Some(&[ValidatorPenalties {
+                validator: ValidatorId::Name(victim.clone()),
+                pages: vec![jailed_answer],
+            }]),
+        },
+    )
+    .unwrap();
+    let findings = check(&prior, &after).unwrap();
+    let failing: Vec<_> = findings
+        .iter()
+        .filter(|f| !f.shortfalls.is_empty())
+        .collect();
+    assert_eq!(failing.len(), 1);
+    assert_eq!(failing[0].validator, victim);
+    assert!(
+        failing[0]
+            .shortfalls
+            .contains(&Shortfall::PenalizedInWindow {
+                jailed: true,
+                equivocation: true,
+            })
+    );
+}
+
+#[test]
+fn vote_snapshot_with_overlays_combines_roster_relay_and_penalties_and_refuses_bad_penalties() {
+    use iceroot_sdk_api::v2::{PenaltiesAnswer, RoundAnswer, ValidatorId, ValidatorPage};
+    use iceroot_sdk_id::vote::{
+        ValidatorPenalties, VoteSnapshotOverlays, vote_snapshot_with_overlays,
+        vote_snapshot_with_penalties,
+    };
+    use iceroot_vote::Penalties;
+
+    let mut both = page("indexer-validator-snapshot.two.answer.json");
+    let incumbent = &mut both.validators[1];
+    incumbent.status = iceroot_sdk_api::v2::ValidatorStatus::Active;
+    incumbent.rank = Some(2);
+
+    let mut roster: RoundAnswer =
+        serde_json::from_slice(&fixture("round-validators.answer.json")).unwrap();
+    roster.block_identifier = both.block_identifier;
+    roster.timestamp = both.timestamp;
+    roster.first_height = both.block_identifier.index + 1;
+    roster.validators[0].address.clone_from(&incumbent.address);
+    roster.validators[0].name.clone_from(&incumbent.name);
+    roster.validators[0].blocks_produced = 0;
+
+    let mut listed: ValidatorPage =
+        serde_json::from_slice(&fixture("validator-list.answer.json")).unwrap();
+    listed.block_identifier = both.block_identifier;
+    listed.timestamp = both.timestamp;
+    let template = listed.validators[0].clone();
+    listed.validators = both
+        .validators
+        .iter()
+        .enumerate()
+        .map(|(idx, v)| {
+            let mut item = template.clone();
+            item.name.clone_from(&v.name);
+            item.address.clone_from(&v.address);
+            item.vote_offline = Some(idx == 1);
+            item
+        })
+        .collect();
+    listed.total_count = 2;
+    listed.next_offset = None;
+
+    let jailed: PenaltiesAnswer =
+        serde_json::from_slice(&fixture("indexer-validator-penalties.answer.json")).unwrap();
+    let clean: PenaltiesAnswer =
+        serde_json::from_slice(&fixture("indexer-validator-penalties.empty.answer.json")).unwrap();
+
+    let combined = vote_snapshot_with_overlays(
+        std::slice::from_ref(&both),
+        VoteSnapshotOverlays {
+            roster: Some(&roster),
+            listed: Some(std::slice::from_ref(&listed)),
+            penalties: Some(&[
+                ValidatorPenalties {
+                    validator: ValidatorId::Name("exampleval".to_owned()),
+                    pages: vec![jailed.clone()],
+                },
+                ValidatorPenalties {
+                    validator: ValidatorId::Address(both.validators[1].address.clone()),
+                    pages: vec![clean.clone()],
+                },
+            ]),
+        },
+    )
+    .unwrap();
+    let ex = combined.record("exampleval").unwrap();
+    assert!(!ex.seated);
+    assert_eq!(ex.vote_offline, Some(false));
+    assert_eq!(
+        ex.penalties,
+        Some(Penalties {
+            jailed_in_window: true,
+            equivocation_in_window: true,
+            ever: true,
+        })
+    );
+    let zz = combined.record("zzval").unwrap();
+    assert!(zz.seated);
+    assert_eq!(zz.vote_offline, Some(true));
+    assert_eq!(zz.penalties, Some(Penalties::default()));
+
+    // Refusals of invalid penalty inputs.
+    let check_err = |entries: &[ValidatorPenalties], expected: SnapshotProblem| {
+        assert_eq!(
+            vote_snapshot_with_penalties(std::slice::from_ref(&both), Some(entries)),
+            Err(expected)
+        );
+    };
+
+    // Empty pages list for a validator.
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![],
+        }],
+        SnapshotProblem::NoPages,
+    );
+
+    // Unknown validator name or address.
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("ghost".to_owned()),
+            pages: vec![clean.clone()],
+        }],
+        SnapshotProblem::Penalties,
+    );
+
+    // Duplicate validator (by name and by address).
+    check_err(
+        &[
+            ValidatorPenalties {
+                validator: ValidatorId::Name("exampleval".to_owned()),
+                pages: vec![clean.clone()],
+            },
+            ValidatorPenalties {
+                validator: ValidatorId::Address(EXAMPLEVAL.to_owned()),
+                pages: vec![clean.clone()],
+            },
+        ],
+        SnapshotProblem::Penalties,
+    );
+
+    // Wrong block stamp, wrong timestamp, wrong total across pages.
+    let mut wrong_block = clean.clone();
+    wrong_block.block_identifier.index += 1;
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![wrong_block],
+        }],
+        SnapshotProblem::MixedPages,
+    );
+
+    let mut wrong_time = clean.clone();
+    wrong_time.timestamp += 1_000;
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![wrong_time],
+        }],
+        SnapshotProblem::MixedPages,
+    );
+
+    let page_one: PenaltiesAnswer =
+        serde_json::from_slice(&fixture("indexer-validator-penalties.page.answer.json")).unwrap();
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![page_one.clone()],
+        }],
+        SnapshotProblem::Incomplete { held: 1, total: 2 },
+    );
+
+    let mut trailing = jailed.clone();
+    trailing.next_offset = Some(1);
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![trailing],
+        }],
+        SnapshotProblem::PagesOutOfOrder,
+    );
+
+    // Duplicate tx across pages.
+    let mut dup_second = page_one.clone();
+    dup_second.next_offset = None;
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![page_one.clone(), dup_second],
+        }],
+        SnapshotProblem::PagesOutOfOrder,
+    );
+
+    // Invalid entry fields (height 1, jail_end_round <= jail_start_round, entry above stamp).
+    let mut genesis_entry = jailed.clone();
+    genesis_entry.penalties[0].block_identifier.index = 1;
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![genesis_entry],
+        }],
+        SnapshotProblem::Penalties,
+    );
+
+    let mut bad_jail = jailed.clone();
+    bad_jail.penalties[0].jail_end_round = bad_jail.penalties[0].jail_start_round;
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![bad_jail],
+        }],
+        SnapshotProblem::Penalties,
+    );
+
+    let mut future_entry = jailed;
+    future_entry.penalties[0].block_identifier.index = both.block_identifier.index + 1;
+    check_err(
+        &[ValidatorPenalties {
+            validator: ValidatorId::Name("exampleval".to_owned()),
+            pages: vec![future_entry],
+        }],
+        SnapshotProblem::Penalties,
+    );
+}

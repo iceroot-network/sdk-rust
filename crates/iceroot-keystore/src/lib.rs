@@ -75,8 +75,9 @@ pub use crate::payload::{MAX_PAYLOAD_LEN, Payload, PayloadKind};
 /// in WebAssembly).
 ///
 /// The parameters must lie within [`Bounds::STANDARD`], else [`Error::ParamsOutOfRange`]. The
-/// password is Unicode text, normalized to NFKD; it must not be empty and may have at most
-/// [`MAX_PASSWORD_BYTES`] bytes of UTF-8 ([`Error::InvalidPassword`]). A failing generator gives
+/// password is Unicode text, normalized to NFKD; it must not be empty, may have at most
+/// [`MAX_PASSWORD_BYTES`] bytes of UTF-8, and is not zero bytes only, as an array is once a call has
+/// wiped it ([`Error::InvalidPassword`]). A failing generator gives
 /// [`Error::RandomnessUnavailable`].
 pub fn encrypt(
     payload: &Payload,
@@ -130,7 +131,7 @@ fn seal(
         length: secret.len(),
     })?;
     bounds.check(params)?;
-    let password = crypto::password_bytes(password)?;
+    let password = crypto::new_password_bytes(password)?;
     let header = Header::new(*params, salt, nonce, kind, length);
     let aad = header.to_bytes();
     let key = crypto::derive_key(&password, &salt, params)?;
@@ -228,7 +229,7 @@ pub fn change_password_with_bounds(
     let params = params.into();
     Bounds::STANDARD.check(&params)?;
     bounds.check(&params)?;
-    crypto::password_bytes(new_password)?;
+    crypto::new_password_bytes(new_password)?;
     let payload = decrypt_with_bounds(bytes, old_password, bounds)?;
     encrypt(&payload, new_password, params)
 }

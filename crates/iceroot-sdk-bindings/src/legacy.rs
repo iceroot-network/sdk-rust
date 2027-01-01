@@ -40,9 +40,16 @@ impl From<Error> for BindingError {
 impl ProofKey {
     /// The Solar key of the passphrase in `passphrase` (UTF-8 bytes): the SHA-256 of the exact
     /// text, as the reference implementation derives it. The bytes are overwritten with zeros,
-    /// in the binding's memory and in the caller's buffer, whatever the outcome.
+    /// in the binding's memory and in the caller's buffer, whatever the outcome. A passphrase of
+    /// zero bytes only is refused: it is what is left of a buffer an earlier call has wiped, and it
+    /// would give the key of another address.
     pub fn from_passphrase(passphrase: &mut [u8]) -> Result<ProofKey> {
         let result = match core::str::from_utf8(passphrase) {
+            Ok(text) if !text.is_empty() && text.bytes().fold(0, |seen, byte| seen | byte) == 0 => {
+                Err(BindingError::argument(
+                    "the passphrase is zero bytes only, as an array is once a call has wiped it; give each call an array of its own",
+                ))
+            }
             Ok(text) => SolarKey::from_passphrase(text).map_err(BindingError::from),
             Err(_) => Err(BindingError::argument("the passphrase is not UTF-8")),
         };
@@ -238,6 +245,14 @@ mod tests {
     fn account() -> String {
         // The IceRoot account of the format's own test vectors.
         "ice1xxy02tyls8d0p0jk8dwxnqjqts8ly4e87648j8zqdd7mnfndxsyqv4qs2h".to_owned()
+    }
+
+    #[test]
+    fn a_wiped_passphrase_makes_no_key() {
+        let mut bytes = PASSPHRASE.as_bytes().to_vec();
+        ProofKey::from_passphrase(&mut bytes).unwrap();
+        let again = ProofKey::from_passphrase(&mut bytes).err().unwrap();
+        assert_eq!(again.code(), "InvalidArgument");
     }
 
     #[test]

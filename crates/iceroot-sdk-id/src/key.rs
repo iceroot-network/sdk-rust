@@ -44,12 +44,16 @@ impl MlDsaKey {
         MlDsaKey { seed, public_key }
     }
 
-    /// The key of the seed in `bytes`, which must be 32 bytes long.
+    /// The key of the seed in `bytes`, which must be 32 bytes long and not zero bytes only: that is
+    /// what is left of an array a call has wiped, and everybody knows the key of 32 zero bytes.
     pub fn from_seed_bytes(bytes: &[u8]) -> Result<MlDsaKey, Error> {
         if bytes.len() != SEED_LEN {
             return Err(Error::SeedLength {
                 actual: bytes.len(),
             });
+        }
+        if bytes.iter().fold(0, |seen, byte| seen | byte) == 0 {
+            return Err(Error::WipedSeed);
         }
         // Copied from the caller's bytes straight into the key's own buffer.
         Ok(MlDsaKey::with_seed(Zeroizing::new(Box::from(bytes))))

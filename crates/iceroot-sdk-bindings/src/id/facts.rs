@@ -13,20 +13,24 @@
 //! | [`declaration_from_transaction`] | a `blockTransaction` answer's transaction | the declaration its memo makes, or nothing |
 //! | [`name_facts`] | a `name` answer, the block time | `{ name, address, asOf, registrationHeight, ageBlocks, transferCount, lastClaimHeight, sinceLastClaimBlocks, validator, ageSeconds, sinceLastClaimSeconds }` |
 //! | [`vote_snapshot_from_indexer`] | the pages of one read of the snapshot route, in order | the vote library's snapshot |
+//! | [`vote_snapshot_from_indexer_with_penalties`] | the snapshot pages and optional per-validator penalty pages | the vote library's snapshot |
+//! | [`vote_snapshot_from_indexer_with_overlays`] | the snapshot pages and optional `{ roster?, listed?, penalties? }` overlays | the vote library's snapshot |
 //!
 //! A memo that is not a declaration, or a declaration that cannot be written, is
 //! `InvalidDeclaration` with `details.problem`: `prefix`, `too-long`, `not-ascii`, `grammar`,
 //! `unknown-field`, `duplicate-field` (with `field`) or `value` (with `field` and `reason`:
 //! `empty`, `too-long`, `not-utf8`, `character` with the code point in `character`, `edge-space`,
 //! `not-country-code`). Pages that do not make one read of the snapshot are `SnapshotPages` with
-//! `details.problem`: `no-pages`, `mixed-pages`, `out-of-order` or `incomplete` (with `held` and
-//! `total`), and `other` for a problem a later release adds that this one cannot name; a snapshot the vote library refuses is its own `InvalidSnapshot`.
+//! `details.problem`: `no-pages`, `mixed-pages`, `out-of-order`, `incomplete` (with `held` and
+//! `total`), `roster` or `penalties`, and `other` for a problem a later release adds that this one cannot name; a snapshot the vote library refuses is its own `InvalidSnapshot`.
 
 use iceroot_sdk::api::v2::{
-    Declaration, DeclarationField, DeclarationProblem, NameAnswer, SnapshotAnswer, Transaction,
-    ValueProblem, escape_for_display,
+    Declaration, DeclarationField, DeclarationProblem, NameAnswer, PenaltiesAnswer, RoundAnswer,
+    SnapshotAnswer, Transaction, ValidatorPage, ValueProblem, escape_for_display,
 };
-use iceroot_sdk_id::vote::{SnapshotProblem, vote_snapshot};
+use iceroot_sdk_id::vote::{
+    SnapshotProblem, ValidatorPenalties, VoteSnapshotOverlays, vote_snapshot_with_overlays,
+};
 use serde_json::{Map, Value, json};
 
 use super::{only, problem_details};
@@ -127,9 +131,8 @@ pub fn declaration_escape(text: &str) -> String {
 /// when the memo is unparsed. That the sender is a validator's account, and whether this memo is
 /// the one that applies, are questions of the chain's history (`validatorDeclarations`).
 pub fn declaration_from_transaction(transaction: &str) -> Result<Option<String>> {
-    let transaction: Transaction = serde_json::from_str(transaction).map_err(|error| {
-        BindingError::argument(format!("the transaction is not an answer: {error}"))
-    })?;
+    let transaction: Transaction = serde_json::from_str(transaction)
+        .map_err(super::bad_answer("the transaction is not an answer"))?;
     Declaration::from_transaction(&transaction)
         .map(|read| {
             read.map(|declaration| declaration_value(&declaration).to_string())
@@ -147,8 +150,8 @@ pub fn declaration_from_transaction(transaction: &str) -> Result<Option<String>>
 /// never claimed; a name's age counts blocks, so they are the figures for a chain that keeps its
 /// block time.
 pub fn name_facts(answer: &str, block_time_seconds: Option<u32>) -> Result<String> {
-    let answer: NameAnswer = serde_json::from_str(answer)
-        .map_err(|error| BindingError::argument(format!("the name is not an answer: {error}")))?;
+    let answer: NameAnswer =
+        serde_json::from_str(answer).map_err(super::bad_answer("the name is not an answer"))?;
     let facts = answer.facts();
     let text = |number: Option<u64>| number.map(|number| number.to_string());
     Ok(json!({
@@ -175,10 +178,119 @@ pub fn name_facts(answer: &str, block_time_seconds: Option<u32>) -> Result<Strin
 /// session decoded (`validatorSnapshot` of an accepted indexer): the function judges that they
 /// are the pages of one read, and the pin and the stamp were judged when each was decoded.
 pub fn vote_snapshot_from_indexer(pages: &str) -> Result<String> {
-    let pages: Vec<SnapshotAnswer> = serde_json::from_str(pages).map_err(|error| {
-        BindingError::argument(format!("the pages are not snapshot answers: {error}"))
-    })?;
-    let snapshot = vote_snapshot(&pages).map_err(|problem| match problem {
+    vote_snapshot_from_indexer_with_overlays(pages, None)
+}
+
+/// [`vote_snapshot_from_indexer`] with optional per-validator finality penalty pages.
+///
+/// `penalties` is `None` (or `Some("null")`) when finality is not enforced or no penalty records
+/// were read, leaving `penalties: null` on every record. Otherwise it is a JSON array of
+/// `{ validator: { name } | { address }, pages: [PenaltiesAnswer, ...] }` objects read at the
+/// snapshot's block.
+pub fn vote_snapshot_from_indexer_with_penalties(
+    pages: &str,
+    penalties: Option<&str>,
+) -> Result<String> {
+    let parsed_penalties = match penalties {
+        None => None,
+        Some(text) => {
+            let value: Value = serde_json::from_str(text)
+                .map_err(super::bad_answer("the penalties are not JSON"))?;
+            match value {
+                Value::Null => None,
+                other => Some(parse_penalties(&other)?),
+            }
+        }
+    };
+    build_vote_snapshot(pages, None, None, parsed_penalties.as_deref())
+}
+
+/// [`vote_snapshot_from_indexer`] with optional overlays at the same block:
+/// `overlays` is `None` (or `Some("null")`), or a JSON object `{ roster?, listed?, penalties? }`
+/// where `roster` is a `roundValidators` answer, `listed` is an array of `validatorList` answers,
+/// and `penalties` is an array of `{ validator: { name } | { address }, pages: [PenaltiesAnswer, ...] }`.
+pub fn vote_snapshot_from_indexer_with_overlays(
+    pages: &str,
+    overlays: Option<&str>,
+) -> Result<String> {
+    let mut roster: Option<RoundAnswer> = None;
+    let mut listed: Option<Vec<ValidatorPage>> = None;
+    let mut penalties: Option<Vec<ValidatorPenalties>> = None;
+    if let Some(text) = overlays {
+        let value: Value = serde_json::from_str(text)
+            .map_err(super::bad_answer("the snapshot overlays are not JSON"))?;
+        match value {
+            Value::Null => {}
+            Value::Object(object) => {
+                only(
+                    &object,
+                    &["roster", "listed", "penalties"],
+                    "the snapshot overlays",
+                )?;
+                if let Some(value) = json::optional(&object, "roster") {
+                    roster = Some(
+                        serde_json::from_value(value.clone())
+                            .map_err(super::bad_answer("roster is not a round answer"))?,
+                    );
+                }
+                if let Some(value) = json::optional(&object, "listed") {
+                    listed = Some(serde_json::from_value(value.clone()).map_err(
+                        super::bad_answer("listed is not an array of validator list pages"),
+                    )?);
+                }
+                if let Some(value) = json::optional(&object, "penalties") {
+                    penalties = Some(parse_penalties(value)?);
+                }
+            }
+            _ => {
+                return Err(BindingError::argument(
+                    "the snapshot overlays must be a JSON object or null",
+                ));
+            }
+        }
+    }
+    build_vote_snapshot(
+        pages,
+        roster.as_ref(),
+        listed.as_deref(),
+        penalties.as_deref(),
+    )
+}
+
+fn parse_penalties(value: &Value) -> Result<Vec<ValidatorPenalties>> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| BindingError::argument("penalties must be a JSON array"))?;
+    let mut parsed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let object = json::object(entry, "a validator's penalties")?;
+        only(object, &["validator", "pages"], "a validator's penalties")?;
+        let validator = super::indexer::validator_of(json::member(object, "validator")?)?;
+        let pages: Vec<PenaltiesAnswer> =
+            serde_json::from_value(json::member(object, "pages")?.clone())
+                .map_err(super::bad_answer("pages are not penalty answers"))?;
+        parsed.push(ValidatorPenalties { validator, pages });
+    }
+    Ok(parsed)
+}
+
+fn build_vote_snapshot(
+    pages: &str,
+    roster: Option<&RoundAnswer>,
+    listed: Option<&[ValidatorPage]>,
+    penalties: Option<&[ValidatorPenalties]>,
+) -> Result<String> {
+    let pages: Vec<SnapshotAnswer> = serde_json::from_str(pages)
+        .map_err(super::bad_answer("the pages are not snapshot answers"))?;
+    let snapshot = vote_snapshot_with_overlays(
+        &pages,
+        VoteSnapshotOverlays {
+            roster,
+            listed,
+            penalties,
+        },
+    )
+    .map_err(|problem| match problem {
         SnapshotProblem::NoPages => pages_error("no-pages", &problem, json!({})),
         SnapshotProblem::MixedPages => pages_error("mixed-pages", &problem, json!({})),
         SnapshotProblem::PagesOutOfOrder => pages_error("out-of-order", &problem, json!({})),
@@ -188,7 +300,12 @@ pub fn vote_snapshot_from_indexer(pages: &str) -> Result<String> {
             json!({ "held": held.to_string(), "total": total.to_string() }),
         ),
         SnapshotProblem::Roster => pages_error("roster", &problem, json!({})),
-        SnapshotProblem::Vote(error) => BindingError::from(error),
+        SnapshotProblem::Penalties => pages_error("penalties", &problem, json!({})),
+        SnapshotProblem::Vote(error) => BindingError::with_details(
+            error.code(),
+            "the vote library refuses the snapshot",
+            error.details(),
+        ),
         _ => pages_error("other", &problem, json!({})),
     })?;
     Ok(crate::vote::snapshot_json(&snapshot))

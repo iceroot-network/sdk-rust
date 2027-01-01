@@ -28,6 +28,7 @@ use heartwood_primitives::signing::SigningScope;
 use heartwood_primitives::{AnyPublicKey, AssetId as WireAsset, KeyRole};
 use iceroot_sdk_api::v2::{Transaction as HistoryTransaction, TransactionMetadata};
 use iceroot_sdk_core::amount::{Amount, AssetId};
+use iceroot_sdk_core::profile::{Capability, Profile};
 
 use crate::address::IdAddress;
 use crate::amount::{from_wire, to_wire};
@@ -76,9 +77,32 @@ pub enum Fee {
     Unchecked(Amount),
 }
 
+/// The capability of the profile that the operation `kind` needs. The asset group needs none here:
+/// what is on there is said by the milestone's switches ([`IdBuilder::with_milestone`]).
+fn capability_of(kind: OperationKind) -> Option<Capability> {
+    match kind {
+        OperationKind::Transfer => Some(Capability::Transfer),
+        OperationKind::Burn => Some(Capability::Burn),
+        OperationKind::Vote => Some(Capability::Vote),
+        OperationKind::SecondKeyRegister => Some(Capability::SecondKey),
+        OperationKind::KeyRotate => Some(Capability::KeyRotation),
+        OperationKind::MultisigRegister => Some(Capability::Multisig),
+        OperationKind::NameRegister | OperationKind::NameClaim => Some(Capability::Names),
+        OperationKind::ShareDeclare => Some(Capability::ShareDeclare),
+        OperationKind::ValidatorRegister | OperationKind::ValidatorUpdate => {
+            Some(Capability::ValidatorRegistration)
+        }
+        OperationKind::ValidatorResign => Some(Capability::ValidatorResignation),
+        _ => None,
+    }
+}
+
 /// The builder of the transactions of one account at one nonce.
 #[derive(Debug, Clone)]
 pub struct IdBuilder {
+    /// The profile whose capabilities the drafts keep to; `None` for the genesis block, whose
+    /// operations are a list of their own.
+    profile: Option<Profile>,
     scope: SigningScope,
     rules: TxRules,
     /// `None` for a transaction of the genesis block, which pays no fee.
@@ -116,6 +140,7 @@ impl IdBuilder {
             return Err(BuildProblem::NonceZero.into());
         }
         Ok(IdBuilder {
+            profile: Some(chain.profile().clone()),
             scope: chain.signing_scope()?,
             rules: TxRules::default(),
             fees: Some(fees),
@@ -146,6 +171,7 @@ impl IdBuilder {
             return Err(BuildProblem::NonceZero.into());
         }
         Ok(IdBuilder {
+            profile: None,
             scope: ceremony.signing_scope(),
             rules: TxRules::default().for_genesis(),
             fees: None,
@@ -397,6 +423,11 @@ impl IdBuilder {
         let sized = make(&self.heartwood(0)?)?;
         let (length, signatures) = self.signed_size(&sized)?;
         let kind = sized.operation.kind();
+        if let Some(profile) = &self.profile
+            && let Some(capability) = capability_of(kind)
+        {
+            profile.require(capability)?;
+        }
         let floor = match &self.fees {
             Some(fees) => fees.floor_of(&sized.operation, length, signatures)?,
             None if kind.allowed_in_genesis() => 0,

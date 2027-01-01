@@ -24,9 +24,10 @@ use iceroot_sdk_api::v2::{
     ChainPin, Configuration, Error, ErrorCode, FundingAnswer, Hash32, Indexer, IndexerProblem,
     IndexerState, IndexerStatus, IndexerUnchecked, IntervalState, KeyEventKind, MissedSlotAnswer,
     MissedSlotSearch, OperationStatusFilter, Operator, Paging, PartialBlockIdentifier,
-    ReceivedAnswer, ReceivedKind, ReceivedQuery, ReliabilityAnswer, RoundHistory, SharingAnswer,
-    SharingQuery, SnapshotAnswer, TermsTimeline, TransactionMetadata, TransactionSearch,
-    TransactionSearchAnswer, ValidatorId, ValidatorStatus, VoteSearch, VoteSearchAnswer,
+    PenaltiesAnswer, PenaltyKind, ReceivedAnswer, ReceivedKind, ReceivedQuery, ReliabilityAnswer,
+    RoundHistory, SharingAnswer, SharingQuery, SnapshotAnswer, TermsTimeline, TransactionMetadata,
+    TransactionSearch, TransactionSearchAnswer, ValidatorId, ValidatorStatus, VoteSearch,
+    VoteSearchAnswer,
 };
 use iceroot_sdk_api::{Method, Response};
 use serde::Serialize;
@@ -1420,6 +1421,249 @@ fn validator_reliability_asks_for_windows_and_checks_the_figures_hand_written_fr
             edit,
         )));
     }
+}
+
+// ---- the penalties ----
+
+#[test]
+fn validator_penalties_are_oldest_first_and_checked_hand_written_from_the_spec() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_penalties(&exampleval(), None, Paging::first())
+        .unwrap();
+    sends(
+        &call,
+        "/validator/penalties",
+        json!({
+            "network_identifier": net(),
+            "validator_identifier": { "name": "exampleval" },
+            "offset": 0,
+            "limit": 100
+        }),
+    );
+
+    let one: PenaltiesAnswer = call
+        .decode(&answer("indexer-validator-penalties.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-penalties.answer.json", &one);
+    assert_eq!(one.total_count, 1);
+    assert_eq!(one.next_offset, None);
+    assert_eq!(one.next_paging(Paging::first()).unwrap(), None);
+    assert_eq!(one.penalties.len(), 1);
+    let record = &one.penalties[0];
+    assert_eq!(record.block_identifier.index, 12_500);
+    assert_eq!(record.timestamp, 1_767_325_600_000);
+    assert_eq!(record.kind, PenaltyKind::DoubleForge);
+    assert_eq!(
+        (
+            record.jail_start_round,
+            record.jail_end_round,
+            record.withheld_until_round
+        ),
+        (236, 432, 364)
+    );
+
+    let empty = call
+        .decode(&answer("indexer-validator-penalties.empty.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-penalties.empty.answer.json", &empty);
+    assert!(empty.penalties.is_empty());
+    assert_eq!(empty.total_count, 0);
+    assert_eq!(empty.next_paging(Paging::first()).unwrap(), None);
+
+    let two = call
+        .decode(&answer("indexer-validator-penalties.two.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-penalties.two.answer.json", &two);
+    assert_eq!(two.total_count, 2);
+    assert_eq!(two.penalties[0].kind, PenaltyKind::OverlappingVotes);
+    assert_eq!(two.penalties[1].kind, PenaltyKind::PrevotedDecreased);
+    assert_eq!(two.next_paging(Paging::first()).unwrap(), None);
+
+    // By address, with an explicit block stamp and paging.
+    let named = PartialBlockIdentifier {
+        index: Some(238_126),
+        hash: Some(hash(&"11".repeat(32))),
+    };
+    let by_address = indexer
+        .validator_penalties(
+            &ValidatorId::Address(EXAMPLEVAL.to_owned()),
+            Some(named),
+            page(0, 1),
+        )
+        .unwrap();
+    sends(
+        &by_address,
+        "/validator/penalties",
+        json!({
+            "network_identifier": net(),
+            "validator_identifier": { "address": EXAMPLEVAL },
+            "block_identifier": { "index": 238_126, "hash": "11".repeat(32) },
+            "offset": 0,
+            "limit": 1
+        }),
+    );
+    let first_page = by_address
+        .decode(&answer("indexer-validator-penalties.page.answer.json"))
+        .unwrap();
+    loses_nothing("indexer-validator-penalties.page.answer.json", &first_page);
+    assert_eq!(
+        first_page.next_paging(page(0, 1)).unwrap(),
+        Some(page(1, 1))
+    );
+    // An answer whose next offset lies past 1,000,000 is refused by next_paging.
+    let mut unreachable = first_page.clone();
+    unreachable.next_offset = Some(1_000_001);
+    assert!(matches!(
+        unreachable.next_paging(page(0, 1)),
+        Err(Error::InvalidRequest { .. })
+    ));
+
+    // Request validation refuses invalid validator identifiers.
+    assert!(matches!(
+        indexer.validator_penalties(&ValidatorId::Name(String::new()), None, Paging::first()),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        indexer.validator_penalties(
+            &ValidatorId::Address("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq".to_owned()),
+            None,
+            Paging::first()
+        ),
+        Err(Error::InvalidRequest { .. })
+    ));
+
+    // A stamp that disagrees with the requested block is refused.
+    let other_block = PartialBlockIdentifier {
+        index: Some(1),
+        hash: Some(hash(GENESIS)),
+    };
+    let at_genesis = indexer
+        .validator_penalties(&exampleval(), Some(other_block), Paging::first())
+        .unwrap();
+    bad(at_genesis.decode(&answer("indexer-validator-penalties.answer.json")));
+
+    // Node errors: validator_not_found and indexer_behind.
+    let missing = call
+        .decode(&Response::new(
+            404,
+            bytes("indexer-error-validator-not-found.answer.json"),
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        missing,
+        Error::Node(ref node) if node.code == ErrorCode::ValidatorNotFound && !node.retriable
+    ));
+    let behind = call
+        .decode(&Response::new(
+            503,
+            bytes("indexer-error-indexer-behind.answer.json"),
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        behind,
+        Error::Node(ref node) if node.code == ErrorCode::IndexerBehind && node.retriable
+    ));
+}
+
+#[test]
+fn validator_penalties_refuses_answers_that_break_the_specification() {
+    let indexer = indexer();
+    let call = indexer
+        .validator_penalties(&exampleval(), None, Paging::first())
+        .unwrap();
+
+    // A wrong genesis hash at height 1 is WrongChain even when paging also breaks.
+    let wrong_genesis = plain_value_edit("indexer-validator-penalties.answer.json", |d| {
+        d["penalties"][0]["block_identifier"]["index"] = json!(1);
+        d["total_count"] = json!(0);
+    });
+    assert!(matches!(
+        call.decode(&wrong_genesis),
+        Err(Error::WrongChain(ChainMismatch::GenesisHash { .. }))
+    ));
+
+    // Even with the pinned genesis hash, height 1 cannot carry an EVIDENCE penalty.
+    let at_genesis = plain_value_edit("indexer-validator-penalties.answer.json", |d| {
+        d["penalties"][0]["block_identifier"]["index"] = json!(1);
+        d["penalties"][0]["block_identifier"]["hash"] = json!(GENESIS);
+    });
+    bad(call.decode(&at_genesis));
+
+    // Single-entry rule checks.
+    for edit in [
+        |d: &mut Value| d["penalties"][0]["block_identifier"]["index"] = json!(238_127),
+        |d: &mut Value| d["penalties"][0]["block_identifier"]["index"] = json!(238_126),
+        |d: &mut Value| {
+            d["penalties"][0]["block_identifier"]["index"] = json!(238_126);
+            d["penalties"][0]["block_identifier"]["hash"] = json!("11".repeat(32));
+        },
+        |d: &mut Value| d["penalties"][0]["timestamp"] = json!(1_769_130_601_000_u64),
+        |d: &mut Value| d["penalties"][0]["timestamp"] = json!(1_767_325_600_500_u64),
+        |d: &mut Value| d["penalties"][0]["timestamp"] = json!(1_767_225_599_000_u64),
+        |d: &mut Value| d["timestamp"] = json!(1_769_130_600_500_u64),
+        |d: &mut Value| d["penalties"][0]["kind"] = json!("UnknownContradiction"),
+        |d: &mut Value| d["penalties"][0]["jail_start_round"] = json!(0),
+        |d: &mut Value| d["penalties"][0]["jail_end_round"] = json!(236),
+        |d: &mut Value| d["penalties"][0]["jail_end_round"] = json!(200),
+        |d: &mut Value| d["penalties"][0]["withheld_until_round"] = json!(236),
+        |d: &mut Value| d["penalties"][0]["withheld_until_round"] = json!(200),
+        |d: &mut Value| d["total_count"] = json!(0),
+        |d: &mut Value| d["next_offset"] = json!(1),
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-penalties.answer.json",
+            edit,
+        )));
+    }
+
+    // Two-entry ordering, same-block consistency and uniqueness checks.
+    for edit in [
+        |d: &mut Value| d["penalties"][1]["block_identifier"]["index"] = json!(12_499),
+        |d: &mut Value| d["penalties"][1]["timestamp"] = json!(1_767_325_599_000_u64),
+        |d: &mut Value| d["penalties"][1]["jail_start_round"] = json!(235),
+        // Same height with different block hash.
+        |d: &mut Value| {
+            d["penalties"][1]["block_identifier"]["index"] = json!(12_500);
+            d["penalties"][1]["timestamp"] = json!(1_767_325_600_000_u64);
+            d["penalties"][1]["jail_start_round"] = json!(236);
+        },
+        // Same height and hash with different timestamp.
+        |d: &mut Value| {
+            d["penalties"][1]["block_identifier"]["index"] = json!(12_500);
+            d["penalties"][1]["block_identifier"]["hash"] = json!("66".repeat(32));
+            d["penalties"][1]["jail_start_round"] = json!(236);
+        },
+        // Same height, hash and timestamp with different round.
+        |d: &mut Value| {
+            d["penalties"][1]["block_identifier"]["index"] = json!(12_500);
+            d["penalties"][1]["block_identifier"]["hash"] = json!("66".repeat(32));
+            d["penalties"][1]["timestamp"] = json!(1_767_325_600_000_u64);
+        },
+        // Duplicate transaction identifier.
+        |d: &mut Value| {
+            d["penalties"][1]["transaction_identifier"]["hash"] = json!("77".repeat(32));
+        },
+    ] {
+        bad(call.decode(&plain_value_edit(
+            "indexer-validator-penalties.two.answer.json",
+            edit,
+        )));
+    }
+
+    // Same block with matching hash, timestamp and round and distinct transaction ids is valid.
+    assert!(
+        call.decode(&plain_value_edit(
+            "indexer-validator-penalties.two.answer.json",
+            |d| {
+                d["penalties"][1]["block_identifier"]["index"] = json!(12_500);
+                d["penalties"][1]["block_identifier"]["hash"] = json!("66".repeat(32));
+                d["penalties"][1]["timestamp"] = json!(1_767_325_600_000_u64);
+                d["penalties"][1]["jail_start_round"] = json!(236);
+            }
+        ))
+        .is_ok()
+    );
 }
 
 // ---- the snapshot ----

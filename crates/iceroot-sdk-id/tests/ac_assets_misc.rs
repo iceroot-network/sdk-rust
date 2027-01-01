@@ -233,10 +233,6 @@ fn offer_files_are_written_and_read_as_the_specification_says() {
     let (mut written, mut read, mut refused) = (0, 0, 0);
     for record in of_op(&records, "offer.file") {
         let input = &record["input"];
-        // The SDK has the identity layer's development profile only (prefix `tice`).
-        if input["chain_id"] == 7668 {
-            continue;
-        }
         let chain = id_chain(input["chain_id"].as_u64().unwrap(), GENESIS);
         let fields = &input["offer"];
         let signed = offer_of(fields)
@@ -249,9 +245,6 @@ fn offer_files_are_written_and_read_as_the_specification_says() {
     }
     for record in of_op(&records, "offer.file_parse") {
         let input = &record["input"];
-        if input["chain_id"] == 7668 {
-            continue;
-        }
         let chain = id_chain(input["chain_id"].as_u64().unwrap(), GENESIS);
         let parsed = IdSignedOffer::from_file(&chain, &input["file"].to_string(), 5);
         match record["output"]["error"].as_str() {

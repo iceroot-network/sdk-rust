@@ -442,6 +442,32 @@ fn the_profile_and_the_network_must_agree_on_prefix_and_coin_type() {
 }
 
 #[test]
+fn mainnets_chain_id_is_taken_with_mainnets_prefix_only() {
+    // A test network that gives itself mainnet's identity: its signatures would be valid there.
+    let posing = network_json(7668, "tice", Some(GENESIS), 1);
+    let refused = ChainProblem::Prefix {
+        expected: "ice",
+        actual: "tice",
+    };
+    let pinned = profile().with_chain_id("7668").unwrap();
+    for profile in [profile(), pinned] {
+        assert_eq!(problem(IdChain::load(&profile, &posing)), refused);
+    }
+    // The same without a genesis, which would be pinned later.
+    let early = network_json(7668, "tice", None, 1);
+    assert_eq!(problem(IdChain::load(&profile(), &early)), refused);
+    // With its own prefix it is taken, and so is the public testnet.
+    let rehearsal = Profile::id_offline("7668", GENESIS, Hrp::Ice).unwrap();
+    let own = network_json(7668, "ice", Some(GENESIS), 1);
+    assert_eq!(IdChain::load(&rehearsal, &own).unwrap().chain_id(), 7668);
+    let testnet = network_json(17668, "tice", Some(GENESIS), 1);
+    assert_eq!(
+        IdChain::load(&profile(), &testnet).unwrap().chain_id(),
+        17668
+    );
+}
+
+#[test]
 fn the_signing_scope_is_the_chain_id_and_the_genesis_hash() {
     let chain = IdChain::load(&profile(), &network_json(27668, "tice", Some(GENESIS), 1)).unwrap();
     let scope = chain.signing_scope().unwrap();

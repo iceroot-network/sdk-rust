@@ -2,7 +2,7 @@
 //! validator measurements and the validator snapshot, as JSON.
 //!
 //! The client is sans-IO like [`super::api`]. An [`IndexerSession`] holds one indexer's state: the
-//! pin it is held to (the profile's chain id and genesis hash, as far as it has them) and, once its
+//! pin it is held to (the profile's prefix, chain id and genesis hash, as far as it has them) and, once its
 //! configuration and its status were both read and agree with each other and with the pin, the
 //! checked client of the routes. Until then the only calls that can be prepared are the
 //! configuration and the status; every other call is refused with `RelayNotChecked`, so an
@@ -11,7 +11,7 @@
 //! field names (`snake_case`), with 64-bit and wider integers as the node writes them.
 //!
 //! Errors keep the codes of the node Session (`InvalidRequest`, `RateLimited`, `Node`,
-//! `WrongChain`, `BadResponse`) and add `Indexer` for an indexer that cannot be used
+//! `WrongChain`, `WrongToken`, `BadResponse`) and add `Indexer` for an indexer that cannot be used
 //! (`details.problem`: `relay-of-other-chain`, `halted` or `behind`, with `needed` and `indexed`).
 //! A request that names a block above the indexed tip is answered `indexer_behind` (4001,
 //! retriable) by the indexer: that is a `Node` error whose `details.retriable` is true.
@@ -25,7 +25,7 @@
 //! | `accountReceived` | `address`, `kinds?` (`issue`, `transfer`, `donation`, `reward`), `currency?`, `minBlock?`, `maxBlock?`, `page?` | `ReceivedAnswer` |
 //! | `accountKeys` | `address`, `includeKeys?`, `minBlock?`, `maxBlock?` | `AccountKeys` |
 //! | `validatorRounds` | `validator`, `minRound?`, `maxRound?`, `page?` | `RoundHistory` |
-//! | `validatorTerms`, `validatorDeclarations` | `validator`, `block?`, `page?` | `TermsTimeline`, `DeclarationsAnswer` |
+//! | `validatorTerms`, `validatorDeclarations`, `validatorPenalties` | `validator`, `block?`, `page?` | `TermsTimeline`, `DeclarationsAnswer`, `PenaltiesAnswer` |
 //! | `validatorSharing` | `validator`, `block?`, `voter?`, `windowDays?` (30, 90, 365), `page?` | `SharingAnswer` |
 //! | `validatorFunding` | `validator`, `block?` | `FundingAnswer` |
 //! | `validatorReliability` | `validator`, `block?`, `windows?` | `ReliabilityAnswer` |
@@ -131,7 +131,7 @@ impl std::fmt::Debug for IndexerSession {
 
 impl IndexerSession {
     /// A session for an indexer of the network `network` (1 to 64 characters from `a-z`, `0-9` and
-    /// `-`) held to the chain id and genesis hash `profile` pins, whichever it has.
+    /// `-`) held to the prefix, chain id and genesis hash `profile` pins, whichever it has.
     pub fn new(profile: &Profile, network: &str) -> Result<IndexerSession> {
         let pin = relay::pin_of_profile(profile)?;
         Ok(IndexerSession {
@@ -170,8 +170,9 @@ impl IndexerSession {
     }
 
     /// Reads the answer to [`IndexerSession::configuration`] and keeps it: an indexer of another
-    /// chain id, genesis hash or network name is refused (`WrongChain`) before anything else of it
-    /// is returned. On a checked session it is a later read, held to the pin and to the ceremony
+    /// chain id, genesis hash, network name or address prefix is refused (`WrongChain`).
+    /// The token must be ROOT with 18 decimals (`WrongToken`) on every read.
+    /// A later read on a checked session is held to the pin and to the ceremony
     /// the indexer was accepted with; the checks of the routes keep the epoch and ceremony of the
     /// first read.
     pub fn accept_configuration(
@@ -200,6 +201,7 @@ impl IndexerSession {
                 read
             }
         };
+        super::signing::check_token(&read.token.symbol, read.token.decimals)?;
         let text = to_text(&read)?;
         match &mut self.held {
             Held::Unchecked { configuration, .. } => *configuration = Some(Box::new(read)),
@@ -393,7 +395,9 @@ fn arguments(operation: &str) -> Result<&'static [&'static str]> {
         ],
         "accountKeys" => &["address", "includeKeys", "minBlock", "maxBlock"],
         "validatorRounds" => &["validator", "minRound", "maxRound", "page"],
-        "validatorTerms" | "validatorDeclarations" => &["validator", "block", "page"],
+        "validatorTerms" | "validatorDeclarations" | "validatorPenalties" => {
+            &["validator", "block", "page"]
+        }
         "validatorSharing" => &["validator", "block", "voter", "windowDays", "page"],
         "validatorFunding" => &["validator", "block"],
         "validatorReliability" => &["validator", "block", "windows"],
@@ -486,6 +490,9 @@ fn prepare_own(
         )?),
         "validatorDeclarations" => {
             erase(indexer.validator_declarations(&validator()?, block()?, page()?)?)
+        }
+        "validatorPenalties" => {
+            erase(indexer.validator_penalties(&validator()?, block()?, page()?)?)
         }
         "validatorFunding" => erase(indexer.validator_funding(&validator()?, block()?)?),
         "validatorReliability" => {
@@ -606,7 +613,7 @@ fn windows(args: &Map<String, Value>) -> Result<Vec<u32>> {
 }
 
 /// A validator in the member `validator`: `{ name }` or `{ address }`.
-fn validator_of(value: &Value) -> Result<ValidatorId> {
+pub(super) fn validator_of(value: &Value) -> Result<ValidatorId> {
     let object = json::object(value, "validator")?;
     only(object, &["name", "address"], "validator")?;
     match (
@@ -633,7 +640,7 @@ fn optional_validator(args: &Map<String, Value>) -> Result<Option<ValidatorId>> 
 
 /// The page that follows the one that was asked for, as `{ offset, limit }` JSON, for a host that
 /// reads a listing to its end: `answer` is a paged answer of a route (one with `total_count`:
-/// every search, the rounds, terms, sharing, declarations and snapshot routes) in the node's JSON
+/// every search, the rounds, terms, sharing, declarations, penalties and snapshot routes) in the node's JSON
 /// and `asked` the page it was asked for (`{ offset?, limit? }` as given to `page`, with omitted
 /// fields defaulting to offset 0 and limit 100; empty asks for the first page of 100). `None` when
 /// the list ends.
@@ -642,8 +649,8 @@ fn optional_validator(args: &Map<String, Value>) -> Result<Option<ValidatorId>> 
 /// the end. An answer that is not a paged answer, or whose `next_offset` does not move past the
 /// offset asked for (a loop), is `InvalidArgument`.
 pub fn next_page(answer: &str, asked: &str) -> Result<Option<String>> {
-    let answer: Value = serde_json::from_str(answer)
-        .map_err(|error| BindingError::argument(format!("the answer is not JSON: {error}")))?;
+    let answer: Value =
+        serde_json::from_str(answer).map_err(super::bad_answer("the answer is not JSON"))?;
     let asked = if asked.trim().is_empty() {
         Paging::first()
     } else {

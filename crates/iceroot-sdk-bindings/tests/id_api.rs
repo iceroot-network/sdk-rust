@@ -161,6 +161,40 @@ fn a_profile_that_pins_nothing_pins_by_the_first_relay() {
 }
 
 #[test]
+fn the_first_relay_configuration_must_use_the_profile_prefix() {
+    let mut relay = Session::new(&pinned(), "iceroot-devnet").unwrap();
+    let mut other = value("network-configuration.answer.json");
+    other["hrp"] = json!("ice");
+    let error = relay
+        .accept_configuration(200, "", other.to_string().as_bytes())
+        .unwrap_err();
+    assert_eq!(error.code(), "WrongChain");
+    assert_eq!(
+        error.details(),
+        &json!({"problem": "address-prefix", "expected": "tice"})
+    );
+    assert!(!relay.is_checked());
+}
+
+#[test]
+fn a_later_relay_configuration_cannot_change_the_profile_prefix() {
+    let mut relay = session();
+    let mut other = value("network-configuration.answer.json");
+    other["hrp"] = json!("ice");
+    let body = other.to_string();
+    let error = relay
+        .accept_configuration(200, "", body.as_bytes())
+        .unwrap_err();
+    assert_eq!(error.code(), "WrongChain");
+    relay.id_chain(&pinned()).unwrap();
+    let call = relay.prepare("networkConfiguration", "{}").unwrap();
+    assert_eq!(
+        call.decode(200, "", body.as_bytes()).unwrap_err().code(),
+        "WrongChain"
+    );
+}
+
+#[test]
 fn a_relay_of_another_chain_is_refused_before_anything_of_it_is_used() {
     for (answer, problem) in [
         (
@@ -492,6 +526,57 @@ fn a_verdict_of_a_submission_keeps_its_typed_refusals() {
 }
 
 #[test]
+fn the_decoder_reason_stays_in_the_details() {
+    let text = r#""unexpected-value""#;
+    let error = Session::new(&pinned(), "iceroot-devnet")
+        .unwrap()
+        .accept_configuration(200, "", text.as_bytes())
+        .unwrap_err();
+    assert_eq!(error.code(), "BadResponse");
+    assert_eq!(error.details()["status"], 200);
+    assert!(!error.message().contains("unexpected-value"));
+    assert!(
+        error.details()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("unexpected-value")
+    );
+}
+
+#[test]
+fn the_fee_decoder_reason_stays_in_the_details() {
+    let text = r#""unexpected-value""#;
+    for error in [
+        FeeScheduleHandle::from_configuration(text).unwrap_err(),
+        FeeScheduleHandle::from_next_block_fees(text).unwrap_err(),
+    ] {
+        assert_eq!(error.code(), "InvalidArgument");
+        assert!(!error.message().contains("unexpected-value"));
+        assert!(
+            error.details()["detail"]
+                .as_str()
+                .unwrap()
+                .contains("unexpected-value")
+        );
+    }
+}
+
+#[test]
+fn a_milestone_key_stays_in_the_details() {
+    let mut configuration = value("network-configuration.answer.json");
+    configuration["milestone"]["unexpected-key"] = json!(1);
+    let error = FeeScheduleHandle::from_configuration(&configuration.to_string()).unwrap_err();
+    assert_eq!(error.code(), "InvalidNetwork");
+    assert!(!error.message().contains("unexpected-key"));
+    assert!(
+        error.details()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("unexpected-key")
+    );
+}
+
+#[test]
 fn the_session_gives_the_fee_schedule_of_its_configuration() {
     // The recorded example lists no fee values; a network's configuration does.
     assert_eq!(
@@ -709,12 +794,7 @@ fn the_asset_capabilities_are_read_from_the_milestone_the_relay_states() {
 
 #[test]
 fn an_existing_relay_cannot_supply_the_offline_network_file() {
-    let mut configuration = value("network-configuration.answer.json");
-    configuration["hrp"] = json!("ice");
-    let mut relay = Session::new(&pinned(), "iceroot-devnet").unwrap();
-    relay
-        .accept_configuration(200, "", configuration.to_string().as_bytes())
-        .unwrap();
+    let relay = session();
     let offline = Profile::id_offline("27668", GENESIS, iceroot_sdk::profile::Hrp::Ice).unwrap();
     assert!(relay.id_chain(&offline).is_err());
 }

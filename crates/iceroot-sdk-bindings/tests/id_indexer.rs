@@ -187,6 +187,29 @@ fn the_indexer_is_accepted_when_both_answers_are_read_and_agree() {
 }
 
 #[test]
+fn every_indexer_configuration_must_use_the_profile_prefix() {
+    let mut other = value("network-configuration.answer.json");
+    other["hrp"] = json!("ice");
+    for mut session in [new_session(), checked()] {
+        let error = fails(session.accept_configuration(200, "", other.to_string().as_bytes()));
+        assert_eq!(error.code(), "WrongChain");
+        assert_eq!(error.details()["problem"], "address-prefix");
+    }
+}
+
+#[test]
+fn every_indexer_configuration_must_use_the_expected_token() {
+    for (field, wrong) in [("symbol", json!("COIN")), ("decimals", json!(8))] {
+        let mut other = value("network-configuration.answer.json");
+        other["token"][field] = wrong;
+        for mut session in [new_session(), checked()] {
+            let error = fails(session.accept_configuration(200, "", other.to_string().as_bytes()));
+            assert_eq!(error.code(), "WrongToken", "{field}");
+        }
+    }
+}
+
+#[test]
 fn an_indexer_of_another_chain_is_refused_before_any_fact_of_it_is_used() {
     for (fixture_name, problem) in [
         ("indexer-status.other-chain-id.answer.json", "chain-id"),
@@ -471,6 +494,16 @@ fn routes() -> Vec<Route> {
             answer: "indexer-validator-reliability.answer.json",
         },
         Route {
+            operation: "validatorPenalties",
+            args: json!({ "validator": { "name": "exampleval" } }),
+            target: "/validator/penalties",
+            body: json!({
+                "network_identifier": net(), "validator_identifier": { "name": "exampleval" },
+                "offset": 0, "limit": 100
+            }),
+            answer: "indexer-validator-penalties.answer.json",
+        },
+        Route {
             operation: "validatorSnapshot",
             args: json!({ "page": { "offset": 0, "limit": 100 } }),
             target: "/validator/snapshot",
@@ -510,6 +543,89 @@ fn every_route_sends_the_specifications_request_and_reads_its_answer_back_unchan
             route.operation
         );
     }
+}
+
+#[test]
+fn validator_penalties_route_pages_and_reports_errors() {
+    let session = checked();
+    let call = session
+        .prepare(
+            "validatorPenalties",
+            &json!({
+                "validator": { "address": EXAMPLEVAL },
+                "block": { "index": 238_126, "hash": "11".repeat(32) },
+                "page": { "offset": 0, "limit": 1 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        body(&call),
+        json!({
+            "network_identifier": net(),
+            "validator_identifier": { "address": EXAMPLEVAL },
+            "block_identifier": { "index": 238_126, "hash": "11".repeat(32) },
+            "offset": 0,
+            "limit": 1
+        })
+    );
+    let page_one = call
+        .decode(
+            200,
+            "",
+            fixture("indexer-validator-penalties.page.answer.json").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            &next_page(&page_one, r#"{"offset":0,"limit":1}"#)
+                .unwrap()
+                .unwrap()
+        )
+        .unwrap(),
+        json!({ "offset": 1, "limit": 1 })
+    );
+
+    let full = session
+        .prepare(
+            "validatorPenalties",
+            &json!({ "validator": { "name": "exampleval" } }).to_string(),
+        )
+        .unwrap();
+    let empty = full
+        .decode(
+            200,
+            "",
+            fixture("indexer-validator-penalties.empty.answer.json").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(next_page(&empty, "").unwrap(), None);
+
+    let missing = fails(full.decode(
+        404,
+        "",
+        fixture("indexer-error-validator-not-found.answer.json").as_bytes(),
+    ));
+    assert_eq!(code(&missing), "Node");
+    assert_eq!(missing.details()["code"], 2002);
+    assert_eq!(missing.details()["retriable"], false);
+
+    let behind = fails(full.decode(
+        503,
+        "",
+        fixture("indexer-error-indexer-behind.answer.json").as_bytes(),
+    ));
+    assert_eq!(code(&behind), "Node");
+    assert_eq!(behind.details()["code"], 4001);
+    assert_eq!(behind.details()["retriable"], true);
+
+    assert_eq!(
+        code(&fails(session.prepare(
+            "validatorPenalties",
+            r#"{"validator":{"name":"exampleval"},"extra":1}"#
+        ))),
+        "InvalidArgument"
+    );
 }
 
 #[test]

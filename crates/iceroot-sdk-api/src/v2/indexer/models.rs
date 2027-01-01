@@ -1016,6 +1016,56 @@ pub struct SnapshotAnswer {
     pub next_offset: Option<u64>,
 }
 
+/// The contradiction of two signed headers proven by an `EVIDENCE` transaction
+/// (`docs/finality.md` section 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PenaltyKind {
+    /// Two different headers signed for the same height or slot.
+    DoubleForge,
+    /// Two headers whose implied prevote ranges contradict the finality rules.
+    OverlappingVotes,
+    /// A later header whose maximum height prevoted decreased.
+    PrevotedDecreased,
+}
+
+/// One finality penalty recorded against a validator (`/validator/penalties`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PenaltyRecord {
+    /// The block that recorded the `EVIDENCE` transaction.
+    pub block_identifier: BlockIdentifier,
+    /// That block's time in milliseconds since 1970.
+    pub timestamp: u64,
+    /// The `EVIDENCE` transaction.
+    pub transaction_identifier: TransactionIdentifier,
+    /// Which contradiction the two headers proved.
+    pub kind: PenaltyKind,
+    /// The round of the recording block, where the jail began.
+    pub jail_start_round: u64,
+    /// The first round at which the validator is eligible again.
+    pub jail_end_round: u64,
+    /// The first round whose blocks are no longer withheld.
+    pub withheld_until_round: u64,
+}
+
+/// `/validator/penalties`: every finality penalty recorded against a validator, oldest first.
+///
+/// On a network that does not enforce finality, the indexer returns an empty list (`total_count`
+/// 0) with no `next_offset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PenaltiesAnswer {
+    /// The block the penalties were read at.
+    pub block_identifier: BlockIdentifier,
+    /// Its time in milliseconds since 1970.
+    pub timestamp: u64,
+    /// The penalties on this page, oldest first.
+    pub penalties: Vec<PenaltyRecord>,
+    /// How many penalties are recorded against the validator at or before the stamped block.
+    pub total_count: u64,
+    /// Where the next page starts, when entries remain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
+}
+
 /// The conditions of `/validator/sharing` besides the validator.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SharingQuery {
@@ -1068,5 +1118,6 @@ next_paging!(
     TermsTimeline,
     SharingAnswer,
     DeclarationsAnswer,
+    PenaltiesAnswer,
     SnapshotAnswer,
 );

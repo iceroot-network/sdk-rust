@@ -8,10 +8,13 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::BTreeMap;
+
 use iceroot_vote::{
-    Declarations, IndexerPayouts, IndexerSnapshot, IndexerValidator, Mode, Payouts, Production,
-    RelaySnapshot, RelayValidator, Resignation, SelectRequest, SnapshotError, SnapshotSource,
-    ValidatorStatus, VoteRules, VoteSnapshot, Voter, select,
+    Declarations, IndexerPayouts, IndexerPenalty, IndexerSnapshot, IndexerValidator, Mode, Payouts,
+    Penalties, PickSource, Production, Reason, RelaySnapshot, RelayValidator, Resignation,
+    SelectRequest, Shortfall, SnapshotError, SnapshotSource, ValidatorStatus, VoteRules,
+    VoteSnapshot, Voter, check, evaluate, select,
 };
 
 fn validator(name: &str) -> IndexerValidator {
@@ -377,4 +380,418 @@ fn a_selection_can_be_made_from_an_indexer_snapshot() {
         },
     );
     assert!(picked.is_ok(), "{picked:?}");
+}
+
+#[test]
+fn indexer_penalty_records_distinguish_clean_in_window_jail_overlap_and_ever() {
+    let day_ms = 86_400_000_u64;
+    let snapshot_ms = 1_800_000_000_000_u64;
+    let window_start_ms = snapshot_ms - 30 * day_ms;
+    let seats = 53_u32;
+    let block_time = 8_u32;
+    // One round is 53 * 8 = 424 seconds = 424_000 ms.
+    let round_ms = u64::from(seats) * u64::from(block_time) * 1_000;
+
+    // Empty record is known clean, distinct from None.
+    assert_eq!(
+        Penalties::from_indexer_records(&[], snapshot_ms, 30, seats, block_time),
+        Penalties {
+            jailed_in_window: false,
+            equivocation_in_window: false,
+            ever: false,
+        }
+    );
+
+    // Recorded inside the window (and at its exact lower boundary): jailed, equivocated, and ever.
+    for timestamp_ms in [window_start_ms, snapshot_ms - day_ms] {
+        let in_window = IndexerPenalty {
+            height: 200_000,
+            timestamp_ms,
+            jail_start_round: 100,
+            jail_end_round: 312,
+        };
+        assert_eq!(
+            Penalties::from_indexer_records(&[in_window], snapshot_ms, 30, seats, block_time),
+            Penalties {
+                jailed_in_window: true,
+                equivocation_in_window: true,
+                ever: true,
+            }
+        );
+    }
+
+    // Recorded before the window with jail ending before or exactly at window_start_ms: ever only.
+    let expired_before = IndexerPenalty {
+        height: 10_000,
+        timestamp_ms: window_start_ms - 5 * day_ms,
+        jail_start_round: 10,
+        jail_end_round: 226,
+    };
+    assert_eq!(
+        Penalties::from_indexer_records(&[expired_before], snapshot_ms, 30, seats, block_time),
+        Penalties {
+            jailed_in_window: false,
+            equivocation_in_window: false,
+            ever: true,
+        }
+    );
+    let exact_expiry = IndexerPenalty {
+        height: 10_000,
+        timestamp_ms: window_start_ms - 10 * round_ms,
+        jail_start_round: 10,
+        jail_end_round: 20,
+    };
+    assert_eq!(
+        Penalties::from_indexer_records(&[exact_expiry], snapshot_ms, 30, seats, block_time),
+        Penalties {
+            jailed_in_window: false,
+            equivocation_in_window: false,
+            ever: true,
+        }
+    );
+
+    // Recorded before the window whose jail extends past window_start_ms: jailed in window + ever.
+    let overlapping_jail = IndexerPenalty {
+        height: 15_000,
+        timestamp_ms: window_start_ms - 10 * round_ms + 1_000,
+        jail_start_round: 10,
+        jail_end_round: 20,
+    };
+    assert_eq!(
+        Penalties::from_indexer_records(&[overlapping_jail], snapshot_ms, 30, seats, block_time),
+        Penalties {
+            jailed_in_window: true,
+            equivocation_in_window: false,
+            ever: true,
+        }
+    );
+
+    // Multiple penalties combine by union.
+    let recent = IndexerPenalty {
+        height: 220_000,
+        timestamp_ms: snapshot_ms - day_ms,
+        jail_start_round: 500,
+        jail_end_round: 720,
+    };
+    assert_eq!(
+        Penalties::from_indexer_records(
+            &[expired_before, recent],
+            snapshot_ms,
+            30,
+            seats,
+            block_time
+        ),
+        Penalties {
+            jailed_in_window: true,
+            equivocation_in_window: true,
+            ever: true,
+        }
+    );
+}
+
+#[test]
+fn indexer_penalties_drive_all_modes_reasons_and_check_while_unknown_stays_unknown() {
+    // 30 seated validators covering ranks 44..=63 (in every mode's pool) plus 40..=43 (extra
+    // Diversity/Reliability/MaximumRewards candidates) and 64..=69 (extra SupportNewcomers
+    // candidates) so every mode has >20 eligible validators even after exclusions.
+    let val_name = |i: usize| {
+        format!(
+            "val{}{}",
+            char::from(b'a' + u8::try_from(i % 26).unwrap()),
+            char::from(b'a' + u8::try_from(i / 26).unwrap())
+        )
+    };
+    let jailed_name = val_name(0);
+    let old_name = val_name(1);
+    let clean_name = val_name(2);
+    let unknown_name = val_name(3);
+    let ranks: Vec<u32> = (44..=69).chain(40..=43).collect();
+    let mut validators = Vec::new();
+    for (i, rank) in ranks.into_iter().enumerate() {
+        let mut v = validator("x");
+        v.name = val_name(i);
+        v.address = format!("tice1addr{:02}", i + 1);
+        v.rank = Some(rank);
+        v.seated = true;
+        v.seated_seconds = 2_592_000;
+        v.registration_height = 1;
+        v.production = Production {
+            forged: 1000,
+            assigned: 1000,
+        };
+        v.declarations = Some(Declarations {
+            operator: Some(format!("Operator {i}")),
+            hosting: Some(format!("Host {i}")),
+            country: Some("DE".to_owned()),
+            complete: true,
+        });
+        v.payouts = Some(IndexerPayouts {
+            intervals: 10,
+            per_weight_ppb: Some(1_000_000),
+        });
+        validators.push(v);
+    }
+    // Give the jailed validator the highest payout to verify MaximumRewards also excludes it
+    // from the best-payout baseline.
+    validators[0].payouts = Some(IndexerPayouts {
+        intervals: 10,
+        per_weight_ppb: Some(10_000_000),
+    });
+
+    let mut indexed = snapshot(validators);
+    indexed.seats = 53;
+
+    let mut penalties = BTreeMap::new();
+    // jailed_name: jailed and equivocated in window.
+    penalties.insert(
+        jailed_name.clone(),
+        Penalties {
+            jailed_in_window: true,
+            equivocation_in_window: true,
+            ever: true,
+        },
+    );
+    // old_name: penalized before the window (ever only).
+    penalties.insert(
+        old_name.clone(),
+        Penalties {
+            jailed_in_window: false,
+            equivocation_in_window: false,
+            ever: true,
+        },
+    );
+    // clean_name: known clean (empty penalty record).
+    penalties.insert(clean_name.clone(), Penalties::default());
+    // unknown_name: omitted -> unknown (None); remaining validators: known clean.
+    for i in 4..30usize {
+        penalties.insert(val_name(i), Penalties::default());
+    }
+
+    let built = VoteSnapshot::from_indexer_with_penalties(indexed.clone(), &penalties).unwrap();
+    assert_eq!(
+        built.record(&clean_name).unwrap().penalties,
+        Some(Penalties::default())
+    );
+    assert_eq!(built.record(&unknown_name).unwrap().penalties, None);
+
+    // Every mode excludes jailed_name (jailed in window), both in evaluate and in select.
+    for mode in [
+        Mode::Diversity,
+        Mode::Reliability,
+        Mode::MaximumRewards,
+        Mode::SupportNewcomers,
+    ] {
+        let evaluated = evaluate(&built, mode).unwrap();
+        let by_name = |name: &str| evaluated.iter().find(|c| c.validator == name).unwrap();
+
+        let jailed = by_name(&jailed_name);
+        assert!(!jailed.eligible, "{mode:?} must exclude jailed validator");
+        assert!(
+            jailed.shortfalls.contains(&Shortfall::PenalizedInWindow {
+                jailed: true,
+                equivocation: true,
+            }),
+            "{mode:?}: {:?}",
+            jailed.shortfalls
+        );
+
+        let old = by_name(&old_name);
+        if mode == Mode::SupportNewcomers {
+            assert!(
+                !old.eligible,
+                "SupportNewcomers must exclude ever-penalized"
+            );
+            assert!(old.shortfalls.contains(&Shortfall::PenalizedEver));
+        } else {
+            assert!(old.eligible, "{mode:?} allows before-window penalty");
+            assert!(old.reasons.contains(&Reason::NoPenaltiesInWindow));
+        }
+
+        let clean = by_name(&clean_name);
+        assert!(clean.eligible, "{mode:?} allows known-clean validator");
+        if mode == Mode::SupportNewcomers {
+            assert!(clean.reasons.contains(&Reason::NoPenaltiesEver));
+            assert!(!clean.reasons.contains(&Reason::NoPenaltyRecord));
+        } else {
+            assert!(clean.reasons.contains(&Reason::NoPenaltiesInWindow));
+            assert!(!clean.reasons.contains(&Reason::NoPenaltyRecord));
+        }
+
+        let unknown = by_name(&unknown_name);
+        assert!(
+            unknown.eligible,
+            "{mode:?} keeps unknown validator eligible"
+        );
+        assert!(unknown.reasons.contains(&Reason::NoPenaltyRecord));
+        assert!(!unknown.reasons.contains(&Reason::NoPenaltiesInWindow));
+        assert!(!unknown.reasons.contains(&Reason::NoPenaltiesEver));
+
+        let picked = select(
+            &built,
+            &SelectRequest {
+                rules: VoteRules::ICEROOT,
+                ..SelectRequest::new(mode, "tice1holder")
+            },
+        )
+        .unwrap();
+        assert!(
+            picked.entries.iter().all(|p| p.validator != jailed_name),
+            "{mode:?} selected jailed validator"
+        );
+        if mode == Mode::SupportNewcomers {
+            assert!(
+                picked.entries.iter().all(|p| p.validator != old_name),
+                "SupportNewcomers selected ever-penalized validator"
+            );
+        }
+    }
+
+    // In MaximumRewards, clean_name's payout (1_000_000) is 100% of the best eligible payer
+    // because jailed_name (10_000_000) was excluded by its in-window penalty.
+    let rewards = evaluate(&built, Mode::MaximumRewards).unwrap();
+    let clean_candidate = rewards.iter().find(|c| c.validator == clean_name).unwrap();
+    assert!(clean_candidate.reasons.contains(&Reason::MeasuredPayouts {
+        per_unit_weight: 1_000_000,
+        intervals: 10,
+        of_best_ppm: 1_000_000,
+    }));
+
+    // check() flags a previously selected pick that has since been jailed (both Mode and TopUp),
+    // and flags an ever-penalized pick under SupportNewcomers.
+    let without = VoteSnapshot::from_indexer(indexed).unwrap();
+    let without_eval = evaluate(&without, Mode::Diversity).unwrap();
+    assert!(
+        without_eval
+            .iter()
+            .all(|c| c.reasons.contains(&Reason::NoPenaltyRecord))
+    );
+    assert!(
+        without_eval
+            .iter()
+            .find(|c| c.validator == jailed_name)
+            .unwrap()
+            .eligible
+    );
+
+    let mut prior = select(
+        &without,
+        &SelectRequest {
+            rules: VoteRules::ICEROOT,
+            ..SelectRequest::new(Mode::Diversity, "tice1holder")
+        },
+    )
+    .unwrap();
+    if !prior.entries.iter().any(|p| p.validator == jailed_name) {
+        prior.entries[0].validator = jailed_name.clone();
+    }
+    for entry in &mut prior.entries {
+        if entry.validator == jailed_name {
+            entry.source = PickSource::Mode;
+        }
+    }
+    let findings = check(&prior, &built).unwrap();
+    let failing: Vec<_> = findings
+        .iter()
+        .filter(|f| !f.shortfalls.is_empty())
+        .collect();
+    assert_eq!(failing.len(), 1);
+    assert_eq!(failing[0].validator, jailed_name);
+    assert!(
+        failing[0]
+            .shortfalls
+            .contains(&Shortfall::PenalizedInWindow {
+                jailed: true,
+                equivocation: true,
+            })
+    );
+
+    let mut top_up_prior = prior;
+    top_up_prior.mode = Mode::Reliability;
+    for entry in &mut top_up_prior.entries {
+        if entry.validator == jailed_name {
+            entry.source = PickSource::TopUp;
+        }
+    }
+    let top_up_findings = check(&top_up_prior, &built).unwrap();
+    let top_up_failing: Vec<_> = top_up_findings
+        .iter()
+        .filter(|f| !f.shortfalls.is_empty())
+        .collect();
+    assert_eq!(top_up_failing.len(), 1);
+    assert_eq!(top_up_failing[0].validator, jailed_name);
+    assert!(
+        top_up_failing[0]
+            .shortfalls
+            .contains(&Shortfall::PenalizedInWindow {
+                jailed: true,
+                equivocation: true,
+            })
+    );
+
+    let mut newcomer_prior = select(
+        &without,
+        &SelectRequest {
+            rules: VoteRules::ICEROOT,
+            ..SelectRequest::new(Mode::SupportNewcomers, "tice1holder")
+        },
+    )
+    .unwrap();
+    newcomer_prior
+        .entries
+        .retain(|p| p.validator != jailed_name);
+    if !newcomer_prior
+        .entries
+        .iter()
+        .any(|p| p.validator == old_name)
+    {
+        newcomer_prior.entries[0].validator = old_name.clone();
+        newcomer_prior.entries[0].source = PickSource::Mode;
+    }
+    let newcomer_findings = check(&newcomer_prior, &built).unwrap();
+    let newcomer_failing: Vec<_> = newcomer_findings
+        .iter()
+        .filter(|f| !f.shortfalls.is_empty())
+        .collect();
+    assert_eq!(newcomer_failing.len(), 1);
+    assert_eq!(newcomer_failing[0].validator, old_name);
+    assert!(
+        newcomer_failing[0]
+            .shortfalls
+            .contains(&Shortfall::PenalizedEver)
+    );
+}
+
+#[test]
+fn from_indexer_with_penalties_refuses_unknown_validators_and_inconsistent_flags() {
+    let indexed = snapshot(vec![validator("exampleval")]);
+
+    let mut unknown = BTreeMap::new();
+    unknown.insert("ghost".to_owned(), Penalties::default());
+    let err = VoteSnapshot::from_indexer_with_penalties(indexed.clone(), &unknown).unwrap_err();
+    assert_eq!(
+        err,
+        SnapshotError::Inconsistent {
+            name: "ghost".to_owned(),
+            field: "penalties",
+        }
+    );
+    assert_eq!(err.details()["field"], "penalties");
+
+    let mut bad_flags = BTreeMap::new();
+    bad_flags.insert(
+        "exampleval".to_owned(),
+        Penalties {
+            jailed_in_window: true,
+            equivocation_in_window: false,
+            ever: false,
+        },
+    );
+    let err = VoteSnapshot::from_indexer_with_penalties(indexed, &bad_flags).unwrap_err();
+    assert_eq!(
+        err,
+        SnapshotError::Inconsistent {
+            name: "exampleval".to_owned(),
+            field: "penalties",
+        }
+    );
 }

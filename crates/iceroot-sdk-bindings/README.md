@@ -5,6 +5,7 @@ The boundary the IceRoot SDK's bindings share. The SDK's TypeScript interface ha
 - Arguments and answers are in the JSON forms of the TypeScript API: camel-case fields, amounts, nonces and other integers a JavaScript number cannot hold as decimal strings.
 - Every failure is a `BindingError` with the stable code and structured details of the crate that raised it (the core, the node API client, the vote library, the keystore), plus `InvalidArgument` for a value of the wrong shape.
 - Keys are held by the binding (`id::keys::IdKey`, `legacy::ProofKey`) and wiped where they are held on release or drop; secrets given as bytes are overwritten with zeros.
+- Relay and indexer sessions refuse a configuration with another address prefix (`WrongChain`) or a token other than ROOT with 18 decimals (`WrongToken`), including on later reads.
 - No I/O: `id::api` builds a node request and decodes its answer; the host sends it.
 
 Applications do not depend on this crate. Rust applications use `iceroot-sdk`; web and Tauri applications use the TypeScript package.

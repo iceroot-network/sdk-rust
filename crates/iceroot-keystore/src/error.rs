@@ -133,7 +133,9 @@ impl Error {
                 json!({ "kind": kind.as_str(), "length": length })
             }
             Error::InvalidPassword { problem } => match problem {
-                PasswordProblem::Empty => json!({ "reason": problem.as_str() }),
+                PasswordProblem::Empty | PasswordProblem::Wiped => {
+                    json!({ "reason": problem.as_str() })
+                }
                 PasswordProblem::TooLong { bytes, maximum } => {
                     json!({ "reason": problem.as_str(), "bytes": bytes, "maximum": maximum })
                 }
@@ -242,14 +244,17 @@ pub enum PasswordProblem {
         /// The most bytes allowed.
         maximum: usize,
     },
+    /// A new password holds zero bytes only, as an array does once a call has wiped it.
+    Wiped,
 }
 
 impl PasswordProblem {
-    /// A stable string for the problem: `empty` or `too-long`.
+    /// A stable string for the problem: `empty`, `too-long` or `wiped`.
     pub const fn as_str(self) -> &'static str {
         match self {
             PasswordProblem::Empty => "empty",
             PasswordProblem::TooLong { .. } => "too-long",
+            PasswordProblem::Wiped => "wiped",
         }
     }
 }
@@ -264,6 +269,9 @@ impl fmt::Display for PasswordProblem {
                     "it is {bytes} bytes of UTF-8; at most {maximum} are allowed"
                 )
             }
+            PasswordProblem::Wiped => f.write_str(
+                "it is zero bytes only, as an array is once a call has wiped it; give each call an array of its own",
+            ),
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The validator data a selection is computed from.
 
 use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
@@ -17,6 +18,9 @@ pub const ELECTION_INTERVAL_ROUNDS: u32 = 24;
 
 /// Seconds in a day.
 const SECONDS_PER_DAY: u64 = 86_400;
+
+/// Milliseconds in a day.
+const MILLISECONDS_PER_DAY: u128 = 86_400_000;
 
 /// Where a snapshot's data comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -137,6 +141,20 @@ pub struct Penalties {
     pub ever: bool,
 }
 
+/// One finality penalty event from an indexer's `/validator/penalties` record, in the indexer's
+/// units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IndexerPenalty {
+    /// Height of the block that recorded the `EVIDENCE` transaction.
+    pub height: u64,
+    /// Time of that block in milliseconds since 1970.
+    pub timestamp_ms: u64,
+    /// Round in which the jail began (the round of the recording block).
+    pub jail_start_round: u64,
+    /// First round at which the validator is eligible again.
+    pub jail_end_round: u64,
+}
+
 impl Penalties {
     /// Whether any penalty falls in the window.
     pub const fn in_window(self) -> bool {
@@ -146,6 +164,46 @@ impl Penalties {
     /// Whether any penalty was ever recorded.
     pub const fn any(self) -> bool {
         self.ever || self.in_window()
+    }
+
+    /// Summarize a validator's known finality penalty records as of `snapshot_timestamp_ms` over
+    /// a rolling `window_days`-day window, where each round spans `seats * block_time_seconds`
+    /// seconds.
+    ///
+    /// An empty slice returns [`Penalties::default`] (known clean: all flags `false`), which is
+    /// distinct from `None` (unknown). Every recorded `EVIDENCE` row sets `ever`. A row recorded
+    /// at or after `snapshot_timestamp_ms - window_days * 86_400_000` sets
+    /// `equivocation_in_window`, and also sets `jailed_in_window` when
+    /// `jail_end_round > jail_start_round`. A row recorded before the window sets
+    /// `jailed_in_window` when its jail extends into the window, and otherwise counts only as
+    /// `ever`.
+    pub fn from_indexer_records(
+        records: &[IndexerPenalty],
+        snapshot_timestamp_ms: u64,
+        window_days: u32,
+        seats: u32,
+        block_time_seconds: u32,
+    ) -> Penalties {
+        let window_ms = u128::from(window_days) * MILLISECONDS_PER_DAY;
+        let window_start_ms = u128::from(snapshot_timestamp_ms).saturating_sub(window_ms);
+        let round_ms = u128::from(seats) * u128::from(block_time_seconds) * 1_000;
+        let mut summary = Penalties::default();
+        for entry in records {
+            summary.ever = true;
+            let at_ms = u128::from(entry.timestamp_ms);
+            if at_ms >= window_start_ms {
+                summary.equivocation_in_window = true;
+            }
+            let jail_rounds =
+                u128::from(entry.jail_end_round.saturating_sub(entry.jail_start_round));
+            if jail_rounds > 0
+                && (at_ms >= window_start_ms
+                    || at_ms.saturating_add(jail_rounds.saturating_mul(round_ms)) > window_start_ms)
+            {
+                summary.jailed_in_window = true;
+            }
+        }
+        summary
     }
 }
 
@@ -344,7 +402,8 @@ impl SnapshotError {
     /// The structured details of the error, as a JSON object: `reason` ([`SnapshotError::as_str`])
     /// and the problem's values, `days`, `name`, `address`, `count` and `maximum` for too many
     /// records, or `name` and `field` for an inconsistent record, where `field` is the record's field as the TypeScript SDK names it
-    /// (`rank`, `production`, `seatedDaysInWindow`, `registeredHeight` or `selfFundedWeightBp`).
+    /// (`rank`, `production`, `seatedDaysInWindow`, `registeredHeight`, `selfFundedWeightBp` or
+    /// `penalties`).
     /// The keys of each reason are part of the API.
     pub fn details(&self) -> Value {
         let reason = self.as_str();
@@ -662,11 +721,29 @@ impl VoteSnapshot {
     /// payout per weight in parts per billion, and a validator whose payout per weight the
     /// indexer leaves out (no weight-days, or a value above 2^53 - 1) has no measured payouts
     /// here. The indexer's `/validator/snapshot` route does not include penalty records, so
-    /// `penalties` is left `None` here.
+    /// `penalties` is left `None` here. When penalty records from `/validator/penalties` are
+    /// available on a finality-enforcing network, use [`VoteSnapshot::from_indexer_with_penalties`].
     ///
     /// The snapshot is checked ([`VoteSnapshot::validate`]) before it is returned; a count too
     /// large for its field is [`SnapshotError::Inconsistent`].
     pub fn from_indexer(indexer: IndexerSnapshot) -> Result<VoteSnapshot, SnapshotError> {
+        Self::from_indexer_with_penalties(indexer, &BTreeMap::new())
+    }
+
+    /// Build a snapshot from an indexer's data together with known per-validator penalty
+    /// summaries keyed by validator name.
+    ///
+    /// Validators present in `penalties` receive `Some(summary)`: [`Penalties::default`] records a
+    /// known clean history, distinct from `None` (unknown). Validators absent from `penalties`
+    /// keep `None`, matching [`VoteSnapshot::from_indexer`].
+    ///
+    /// Returns [`SnapshotError::Inconsistent`] (field `"penalties"`) if `penalties` names a
+    /// validator that is not in `indexer.validators`, or supplies an in-window penalty with
+    /// `ever == false`.
+    pub fn from_indexer_with_penalties(
+        indexer: IndexerSnapshot,
+        penalties: &BTreeMap<String, Penalties>,
+    ) -> Result<VoteSnapshot, SnapshotError> {
         let IndexerSnapshot {
             height,
             window_days,
@@ -701,6 +778,7 @@ impl VoteSnapshot {
                 }),
                 _ => None,
             };
+            let record_penalties = penalties.get(&validator.name).copied();
             records.push(ValidatorRecord {
                 name: validator.name.clone(),
                 address: validator.address.clone(),
@@ -712,7 +790,7 @@ impl VoteSnapshot {
                 vote_weight: validator.vote_weight,
                 voters,
                 production: Some(validator.production),
-                penalties: None,
+                penalties: record_penalties,
                 declarations: validator.declarations.clone(),
                 payouts,
                 self_funded_weight_bp: Some(self_funded),
@@ -728,6 +806,21 @@ impl VoteSnapshot {
             records,
         };
         snapshot.validate()?;
+        if !penalties.is_empty() {
+            let known: BTreeSet<&str> = snapshot
+                .records
+                .iter()
+                .map(|record| record.name.as_str())
+                .collect();
+            for (name, summary) in penalties {
+                if !known.contains(name.as_str()) || (summary.in_window() && !summary.ever) {
+                    return Err(SnapshotError::Inconsistent {
+                        name: name.clone(),
+                        field: "penalties",
+                    });
+                }
+            }
+        }
         Ok(snapshot)
     }
 }

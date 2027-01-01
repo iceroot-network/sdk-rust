@@ -36,7 +36,9 @@
 //! [`VoteSnapshot::from_relay`] builds a snapshot from a node's relay data, which has only
 //! lifetime counters, and marks it [`SnapshotSource::RelayApproximate`];
 //! [`VoteSnapshot::from_indexer`] builds one from an indexer's snapshot, which supplies windowed
-//! production, declarations, measured payouts and self-funded shares.
+//! production, declarations, measured payouts and self-funded shares, and
+//! [`VoteSnapshot::from_indexer_with_penalties`] adds known finality penalty summaries from
+//! `/validator/penalties`.
 //!
 //! ```
 //! use iceroot_vote::{Mode, SelectRequest, VoteRules, Voter, select, validate_vote};
@@ -114,8 +116,8 @@ pub use select::{
     SelectRequest, Selection, select,
 };
 pub use snapshot::{
-    Declarations, ELECTION_INTERVAL_ROUNDS, IndexerPayouts, IndexerSnapshot, IndexerValidator,
-    MAX_RECORDS, Payouts, Penalties, Production, RelaySnapshot, RelayValidator, Resignation,
-    SnapshotError, SnapshotSource, ValidatorRecord, ValidatorStatus, VoteSnapshot, Voter,
-    WINDOW_DAYS,
+    Declarations, ELECTION_INTERVAL_ROUNDS, IndexerPayouts, IndexerPenalty, IndexerSnapshot,
+    IndexerValidator, MAX_RECORDS, Payouts, Penalties, Production, RelaySnapshot, RelayValidator,
+    Resignation, SnapshotError, SnapshotSource, ValidatorRecord, ValidatorStatus, VoteSnapshot,
+    Voter, WINDOW_DAYS,
 };

@@ -283,6 +283,11 @@ pub enum Error {
         /// The length given.
         actual: usize,
     },
+    /// A seed holds zero bytes only, as an array does once a call has wiped it.
+    #[error(
+        "the seed is zero bytes only, as an array is once a call has wiped it; give each call an array of its own"
+    )]
+    WipedSeed,
     /// The key derivation failed.
     #[error("the key derivation failed")]
     Derivation,
@@ -302,7 +307,7 @@ pub enum Error {
     #[error(transparent)]
     Asset(#[from] AssetError),
     /// The network description was refused.
-    #[error("the network description was refused: {0}")]
+    #[error("the network description was refused: {}", .0.code())]
     Network(#[from] ConfigError),
     /// The network is not the one the profile is bound to, or has no genesis yet.
     #[error("the network is not the profile's: {0}")]

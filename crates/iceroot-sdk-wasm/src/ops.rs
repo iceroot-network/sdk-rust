@@ -1706,8 +1706,10 @@ pub fn draft_htlc_refund(
     )
 }
 
-/// Builds and previews the swap that takes the maker's offer file `offer_file` (the offer's signatures are checked against the maker's key it carries, or left to the node). Built only where the milestone the relay's checked configuration
-/// states has the operation's switch on. See `draft_with`.
+/// Builds and previews the swap that takes the maker's offer file `offer_file`. The offer's
+/// signatures are not checked here: the node judges them when the swap is submitted, and refuses the
+/// swap when one is wrong. Built only where the milestone the relay's checked configuration states has
+/// the operation's switch on. See `draft_with`.
 pub fn draft_swap(
     link: u32,
     fees: u32,
@@ -1985,7 +1987,8 @@ pub fn draft_release(draft: u32) -> Result<()> {
 
 /// The request that submits a signed transaction to the link's relay, held as a call. The signed
 /// bytes are in the request and nowhere else; the host sends it and gives the answer back to
-/// [`submit_outcome`].
+/// [`submit_outcome`]. Each send needs a request of its own, also when the same transaction is sent
+/// again: only then is it known that an earlier send has had no verdict yet.
 pub fn submit_request(link: u32, signed: u32) -> Result<String> {
     with(|state| {
         let held = state.signed.items.get(&signed).ok_or_else(released)?;
@@ -2079,11 +2082,7 @@ pub fn submit_outcome(
                 if matches!(error.code(), "Node" | "RateLimited") {
                     let open = state.signed.items.get_mut(&signed).is_some_and(|held| {
                         held.asked.retain(|asked| *asked != call);
-                        let open = held.unsettled || !held.asked.is_empty();
-                        if open {
-                            held.unsettled = true;
-                        }
-                        open
+                        held.unsettled || !held.asked.is_empty()
                     });
                     if open {
                         return Err(BindingError::with_details(
@@ -2177,11 +2176,7 @@ pub fn submit_outcome(
             // means the transaction may already have been received.
             let open = state.signed.items.get_mut(&signed).is_some_and(|held| {
                 held.asked.retain(|asked| *asked != call);
-                let open = held.unsettled || !held.asked.is_empty();
-                if open {
-                    held.unsettled = true;
-                }
-                open
+                held.unsettled || !held.asked.is_empty()
             });
             if open {
                 return Err(BindingError::with_details(

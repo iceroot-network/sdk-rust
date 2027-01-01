@@ -693,6 +693,156 @@ fn unknown_submission_outcomes_are_never_told_as_not_sent() {
 }
 
 #[test]
+fn concurrent_refusals_clear_once_every_send_is_refused_while_unanswered_stays_unknown() {
+    let (link, fees, key, _) = linked(&profile());
+    let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();
+    let handle = |value: &Value, name: &str| u32::try_from(value[name].as_u64().unwrap()).unwrap();
+    let sign_tx = |nonce: &str| {
+        let draft = parse(&ops::draft_transfer(link, fees, key, nonce, &outputs, None).unwrap());
+        let signed =
+            parse(&ops::sign(handle(&draft, "draft"), draft["digest"].as_str().unwrap()).unwrap());
+        (
+            handle(&signed, "signed"),
+            signed["id"].as_str().unwrap().to_owned(),
+        )
+    };
+    let send = |signed: u32| handle(&parse(&ops::submit_request(link, signed).unwrap()), "call");
+    let refusal = |id: &str, refusal_code: &str| {
+        json!({
+            "accepted": [],
+            "broadcast": [],
+            "excess": [],
+            "invalid": [{
+                "index": 0,
+                "transaction_identifier": { "hash": id },
+                "error": {
+                    "code": 3000,
+                    "message": "transaction_refused",
+                    "retriable": false,
+                    "details": { "refusal": refusal_code }
+                }
+            }]
+        })
+        .to_string()
+    };
+    let node = |error_code: u32, message: &str, retriable: bool| {
+        json!({ "code": error_code, "message": message, "retriable": retriable }).to_string()
+    };
+    let outcome = |signed: u32, call: u32, status: u16, body: &str| {
+        ops::submit_outcome(signed, call, status, "[]", body.as_bytes())
+    };
+
+    // 1. Two overlapping sends both clearly refused: the first refusal stays unknown while the
+    //    second send has no answer yet; once the second is also clearly refused, the outcome
+    //    becomes `NotSent` (and stays `NotSent` on later refusals).
+    let (signed, id) = sign_tx("1");
+    let c1 = send(signed);
+    let c2 = send(signed);
+    let first = outcome(signed, c1, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&first), "NoVerdict");
+    assert_eq!(first.details()["maybeSent"], true);
+    let second = outcome(signed, c2, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&second), "NotSent");
+    assert_eq!(second.details()["refusal"], "bad_nonce");
+    assert_ne!(second.details()["maybeSent"], true);
+    let c3 = send(signed);
+    let third = outcome(signed, c3, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&third), "NotSent");
+    assert_ne!(third.details()["maybeSent"], true);
+    for c in [c1, c2, c3] {
+        ops::call_release(c).unwrap();
+    }
+
+    // 2. Two overlapping sends mixing a pre-read refusal (`node_syncing` / `429`) and `bad_nonce`,
+    //    in both settlement orders.
+    let (signed, id) = sign_tx("2");
+    let c1 = send(signed);
+    let c2 = send(signed);
+    let first = outcome(signed, c1, 503, &node(4000, "node_syncing", true)).unwrap_err();
+    assert_eq!(code(&first), "NoVerdict");
+    assert_eq!(first.details()["maybeSent"], true);
+    let second = outcome(signed, c2, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&second), "NotSent");
+    assert_ne!(second.details()["maybeSent"], true);
+    for c in [c1, c2] {
+        ops::call_release(c).unwrap();
+    }
+
+    let (signed, id) = sign_tx("3");
+    let c1 = send(signed);
+    let c2 = send(signed);
+    let first = outcome(signed, c1, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&first), "NoVerdict");
+    assert_eq!(first.details()["maybeSent"], true);
+    let second = outcome(signed, c2, 429, &node(5000, "rate_limited", true)).unwrap_err();
+    assert_eq!(code(&second), "RateLimited");
+    assert_ne!(second.details()["maybeSent"], true);
+    let c3 = send(signed);
+    let third = outcome(signed, c3, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&third), "NotSent");
+    assert_ne!(third.details()["maybeSent"], true);
+    for c in [c1, c2, c3] {
+        ops::call_release(c).unwrap();
+    }
+
+    // 3. Safety control: while one send remains unanswered (even if its call handle is released),
+    //    every refusal stays `NoVerdict` with `maybeSent: true`.
+    let (signed, id) = sign_tx("4");
+    let c1 = send(signed);
+    let c2 = send(signed);
+    let first = outcome(signed, c1, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&first), "NoVerdict");
+    assert_eq!(first.details()["maybeSent"], true);
+    ops::call_release(c2).unwrap();
+    let c3 = send(signed);
+    let later = outcome(signed, c3, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&later), "NoVerdict");
+    assert_eq!(later.details()["maybeSent"], true);
+    for c in [c1, c3] {
+        ops::call_release(c).unwrap();
+    }
+
+    // 4. Safety control: when one overlapping send is refused and the other ends with a 503
+    //    `unavailable` (no verdict), later refusals must stay `NoVerdict` with `maybeSent: true`.
+    let (signed, id) = sign_tx("5");
+    let c1 = send(signed);
+    let c2 = send(signed);
+    let first = outcome(signed, c1, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&first), "NoVerdict");
+    assert_eq!(first.details()["maybeSent"], true);
+    let second = outcome(signed, c2, 503, &node(6001, "unavailable", true)).unwrap_err();
+    assert_eq!(code(&second), "NoVerdict");
+    assert_eq!(second.details()["maybeSent"], true);
+    let c3 = send(signed);
+    let later = outcome(signed, c3, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&later), "NoVerdict");
+    assert_eq!(later.details()["maybeSent"], true);
+    for c in [c1, c2, c3] {
+        ops::call_release(c).unwrap();
+    }
+
+    // 5. Safety control: when one overlapping send is refused while the other is accepted, the
+    //    refusal stays `NoVerdict` with `maybeSent: true` and the acceptance still succeeds.
+    let (signed, id) = sign_tx("6");
+    let c1 = send(signed);
+    let c2 = send(signed);
+    let first = outcome(signed, c1, 422, &refusal(&id, "bad_nonce")).unwrap_err();
+    assert_eq!(code(&first), "NoVerdict");
+    assert_eq!(first.details()["maybeSent"], true);
+    let accepted = json!({
+        "accepted": [{ "hash": id }],
+        "broadcast": [{ "hash": id }],
+        "excess": [],
+        "invalid": []
+    })
+    .to_string();
+    let sent = parse(&outcome(signed, c2, 200, &accepted).unwrap());
+    assert_eq!(sent["id"], id);
+    assert_eq!(sent["broadcast"], true);
+    ops::lock().unwrap();
+}
+
+#[test]
 fn a_full_table_of_signed_transactions_refuses_before_the_draft_is_spent() {
     let (link, fees, key, _) = linked(&profile());
     let outputs = json!([{ "address": ADDRESSES[1], "amount": "1000000000000000000" }]).to_string();

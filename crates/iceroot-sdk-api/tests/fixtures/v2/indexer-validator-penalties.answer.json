@@ -1,0 +1,24 @@
+{
+  "block_identifier": {
+    "index": 238126,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "timestamp": 1769130600000,
+  "penalties": [
+    {
+      "block_identifier": {
+        "index": 12500,
+        "hash": "6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "timestamp": 1767325600000,
+      "transaction_identifier": {
+        "hash": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "kind": "DoubleForge",
+      "jail_start_round": 236,
+      "jail_end_round": 432,
+      "withheld_until_round": 364
+    }
+  ],
+  "total_count": 1
+}

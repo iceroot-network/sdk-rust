@@ -85,6 +85,18 @@ fn a_seed_has_exactly_32_bytes() {
     );
 }
 
+/// What a seed array holds after a call has wiped it. Everybody knows the key of 32 zero bytes.
+#[test]
+fn a_wiped_seed_makes_no_key() {
+    assert!(matches!(
+        MlDsaKey::from_seed_bytes(&[0; 32]),
+        Err(Error::WipedSeed)
+    ));
+    let mut last = [0; 32];
+    last[31] = 1;
+    assert!(MlDsaKey::from_seed_bytes(&last).is_ok());
+}
+
 #[test]
 fn a_generated_key_is_new_each_time() {
     let a = MlDsaKey::generate().unwrap();
@@ -188,6 +200,7 @@ fn nothing_prints_a_seed() {
     }
     for error in [
         Error::SeedLength { actual: 31 },
+        Error::WipedSeed,
         Error::Derivation,
         Error::Randomness,
         Error::Signing,

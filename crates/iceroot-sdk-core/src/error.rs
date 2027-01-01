@@ -215,7 +215,7 @@ pub enum Error {
     #[error("the request timed out")]
     Timeout,
     /// The node's response cannot be used.
-    #[error("the node's response cannot be used: {reason}")]
+    #[error("the node's response cannot be used")]
     BadResponse {
         /// What is wrong with it.
         reason: String,
@@ -681,6 +681,18 @@ impl fmt::Display for SignInProblem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bad_response_reason_stays_in_the_details() {
+        let error = ApiError::BadResponse {
+            status: 200,
+            detail: "unexpected-value".into(),
+        };
+        assert!(!error.to_string().contains("unexpected-value"));
+        let error = Error::from(error);
+        assert!(!error.to_string().contains("unexpected-value"));
+        assert_eq!(error.details()["reason"], "HTTP 200: unexpected-value");
+    }
 
     #[test]
     fn codes_and_details() {

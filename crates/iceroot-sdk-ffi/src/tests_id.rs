@@ -745,3 +745,287 @@ fn offline_load_requires_every_pin_and_has_no_endpoint() {
     assert!(call(&mut session, ordinary)["error"].is_object());
     chain(&mut session, "devnet");
 }
+
+#[test]
+fn id_vote_snapshot_from_indexer_round_trips_penalties_through_vote() {
+    let mut session = Session::default();
+    let one: Value = serde_json::from_str(fixture!("indexer-validator-snapshot.answer")).unwrap();
+    let jailed: Value =
+        serde_json::from_str(fixture!("indexer-validator-penalties.answer")).unwrap();
+    let empty: Value =
+        serde_json::from_str(fixture!("indexer-validator-penalties.empty.answer")).unwrap();
+
+    // Without penalties (omitted or null): penalties stays null and evaluate emits no-penalty-record.
+    let plain = call(
+        &mut session,
+        json!({"op":"idVoteSnapshotFromIndexer","pages":[one]}),
+    );
+    assert!(plain["error"].is_null(), "{plain}");
+    assert_eq!(plain["result"]["records"][0]["penalties"], Value::Null);
+    let plain_null = call(
+        &mut session,
+        json!({"op":"idVoteSnapshotFromIndexer","pages":[one],"penalties":null}),
+    );
+    assert_eq!(plain_null["result"], plain["result"]);
+    let eval_plain = call(
+        &mut session,
+        json!({
+            "op":"vote",
+            "operation":"evaluate",
+            "first": plain["result"].to_string(),
+            "second":"diversity",
+            "third":""
+        }),
+    );
+    assert_eq!(eval_plain["result"][0]["eligible"], true, "{eval_plain}");
+    assert!(
+        eval_plain["result"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "no-penalty-record")
+    );
+
+    // Known-empty penalty page sets all flags false and emits no-penalties-in-window / no-penalties-ever.
+    let clean = call(
+        &mut session,
+        json!({
+            "op":"idVoteSnapshotFromIndexer",
+            "pages":[one],
+            "penalties":[{"validator":{"name":"exampleval"},"pages":[empty]}]
+        }),
+    );
+    assert_eq!(
+        clean["result"]["records"][0]["penalties"],
+        json!({"jailedInWindow":false,"equivocationInWindow":false,"ever":false}),
+        "{clean}"
+    );
+    let eval_clean = call(
+        &mut session,
+        json!({
+            "op":"vote",
+            "operation":"evaluate",
+            "first": clean["result"].to_string(),
+            "second":"support-newcomers",
+            "third":""
+        }),
+    );
+    assert!(
+        eval_clean["result"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "no-penalties-ever"),
+        "{eval_clean}"
+    );
+
+    // Jailed validator is excluded in all four modes.
+    let with_jail = call(
+        &mut session,
+        json!({
+            "op":"idVoteSnapshotFromIndexer",
+            "pages":[one],
+            "penalties":[{"validator":{"name":"exampleval"},"pages":[jailed]}]
+        }),
+    );
+    assert!(with_jail["error"].is_null(), "{with_jail}");
+    let validate = call(
+        &mut session,
+        json!({
+            "op":"vote",
+            "operation":"validateSnapshot",
+            "first": with_jail["result"].to_string(),
+            "second":"",
+            "third":""
+        }),
+    );
+    assert!(validate["error"].is_null(), "{validate}");
+    for mode in [
+        "diversity",
+        "reliability",
+        "maximum-rewards",
+        "support-newcomers",
+    ] {
+        let evaluated = call(
+            &mut session,
+            json!({
+                "op":"vote",
+                "operation":"evaluate",
+                "first": with_jail["result"].to_string(),
+                "second": mode,
+                "third":""
+            }),
+        );
+        assert_eq!(
+            evaluated["result"][0]["eligible"], false,
+            "{mode}: {evaluated}"
+        );
+        assert!(
+            evaluated["result"][0]["shortfalls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["kind"] == "penalized-in-window"),
+            "{mode}: {evaluated}"
+        );
+    }
+
+    // Before-window penalty counts only as "ever": eligible in diversity, excluded in support-newcomers.
+    let day_ms = 86_400_000_u64;
+    let old_ts = jailed["penalties"][0]["timestamp"].as_u64().unwrap() + 40 * day_ms;
+    let mut old_one = one.clone();
+    old_one["timestamp"] = json!(old_ts);
+    let mut old_jail = jailed.clone();
+    old_jail["timestamp"] = json!(old_ts);
+    let old_snap = call(
+        &mut session,
+        json!({
+            "op":"idVoteSnapshotFromIndexer",
+            "pages":[old_one],
+            "penalties":[{"validator":{"name":"exampleval"},"pages":[old_jail]}]
+        }),
+    );
+    assert_eq!(
+        old_snap["result"]["records"][0]["penalties"],
+        json!({"jailedInWindow":false,"equivocationInWindow":false,"ever":true}),
+        "{old_snap}"
+    );
+    let eval_old_div = call(
+        &mut session,
+        json!({
+            "op":"vote",
+            "operation":"evaluate",
+            "first": old_snap["result"].to_string(),
+            "second":"diversity",
+            "third":""
+        }),
+    );
+    assert_eq!(
+        eval_old_div["result"][0]["eligible"], true,
+        "{eval_old_div}"
+    );
+    let eval_old_new = call(
+        &mut session,
+        json!({
+            "op":"vote",
+            "operation":"evaluate",
+            "first": old_snap["result"].to_string(),
+            "second":"support-newcomers",
+            "third":""
+        }),
+    );
+    assert_eq!(
+        eval_old_new["result"][0]["eligible"], false,
+        "{eval_old_new}"
+    );
+    assert!(
+        eval_old_new["result"][0]["shortfalls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "penalized-ever"),
+        "{eval_old_new}"
+    );
+
+    // Full select + check round trip across a 25-validator snapshot.
+    let mut big = one;
+    big["seats"] = json!(25);
+    let template = big["validators"][0].clone();
+    let validators: Vec<Value> = (0..25u8)
+        .map(|i| {
+            let mut v = template.clone();
+            v["name"] = json!(format!("val{}", char::from(b'a' + i)));
+            v["address"] = json!(format!("tice1addr{:02}", i + 1));
+            v["rank"] = json!(u32::from(i) + 1);
+            v["seated"] = json!(true);
+            v
+        })
+        .collect();
+    big["validators"] = Value::Array(validators);
+    big["total_count"] = json!(25);
+    let before = call(
+        &mut session,
+        json!({"op":"idVoteSnapshotFromIndexer","pages":[big]}),
+    );
+    let selected = call(
+        &mut session,
+        json!({
+            "op":"vote",
+            "operation":"select",
+            "first": before["result"].to_string(),
+            "second": json!({
+                "mode":"diversity",
+                "account":"tice1holder",
+                "count":20,
+                "draw":0,
+                "rules":{
+                    "minEntries":20,
+                    "maxEntries":53,
+                    "maxEntryBasisPoints":500,
+                    "maxBytes":1280,
+                    "names":"lowercase-letters",
+                    "validatorsMayVote":false
+                }
+            }).to_string(),
+            "third":""
+        }),
+    );
+    let victim = selected["result"]["entries"][0]["validator"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let after = call(
+        &mut session,
+        json!({
+            "op":"idVoteSnapshotFromIndexer",
+            "pages":[big],
+            "penalties":[{"validator":{"name":victim},"pages":[jailed]}]
+        }),
+    );
+    let checked = call(
+        &mut session,
+        json!({
+            "op":"vote",
+            "operation":"check",
+            "first": selected["result"].to_string(),
+            "second": after["result"].to_string(),
+            "third":""
+        }),
+    );
+    let flagged: Vec<&Value> = checked["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| !f["shortfalls"].as_array().unwrap().is_empty())
+        .collect();
+    assert_eq!(flagged.len(), 1, "{checked}");
+    assert_eq!(flagged[0]["validator"], victim);
+    assert!(
+        flagged[0]["shortfalls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "penalized-in-window")
+    );
+
+    // Errors: unknown validator in penalties and unknown field on request.
+    let bad_penalty = call(
+        &mut session,
+        json!({
+            "op":"idVoteSnapshotFromIndexer",
+            "pages":[big],
+            "penalties":[{"validator":{"name":"ghost"},"pages":[empty]}]
+        }),
+    );
+    assert_eq!(
+        bad_penalty["error"]["code"], "SnapshotPages",
+        "{bad_penalty}"
+    );
+    assert_eq!(bad_penalty["error"]["details"]["problem"], "penalties");
+
+    let bad_arg = call(
+        &mut session,
+        json!({"op":"idVoteSnapshotFromIndexer","pages":[big],"extra":1}),
+    );
+    assert_eq!(bad_arg["error"]["code"], "InvalidArgument", "{bad_arg}");
+}

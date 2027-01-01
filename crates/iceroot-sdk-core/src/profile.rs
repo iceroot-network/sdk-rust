@@ -2,15 +2,19 @@
 //!
 //! A [`Profile`] binds the SDK to one chain: which backend talks to it, where its relays are, how
 //! its keys are derived and how its chain is identified. The profile decides what the SDK may do
-//! there, through its [`Capabilities`]: an operation a network lacks fails with
-//! [`Error::UnsupportedOnNetwork`] naming the [`Capability`], and is never faked.
+//! there, through its [`Capabilities`]: a transaction a network lacks is not built and fails with
+//! [`Error::UnsupportedOnNetwork`] naming the [`Capability`], and is never faked. The operations of
+//! the asset release follow the switches of the network's milestone, which the builder is given.
 //!
 //! The built-in profile is [`Profile::id_devnet`]: the IceRoot chain's own formats, with the
 //! capabilities of the builders this release has for them. The chain is a fresh one: the SDK talks
 //! to no other.
 //!
-//! The public testnet and mainnet have no profile yet: each gets its compiled-in chain identity in
-//! the release made when its genesis is fixed, so no application can point at a guessed identity.
+//! The public testnet and mainnet have no profile of their own here. For the public testnet, pin its
+//! chain id and genesis hash with [`IdDevnetOptions`]. A profile without them takes the identity of the
+//! first network it meets, so an application shows that identity and has it confirmed. Mainnet gets its
+//! compiled-in identity in the release made when its genesis is fixed; its chain id is taken only
+//! together with its address prefix, never by a test network.
 
 use std::fmt;
 

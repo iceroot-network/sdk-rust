@@ -916,7 +916,9 @@ pub fn draft_htlc_refund(
     )?)
 }
 
-/// Builds and previews the swap that takes the maker's offer file `offer_file` (the offer's signatures are checked against the maker's key it carries, or left to the node): JSON `{ draft, preview, digest }`.
+/// Builds and previews the swap that takes the maker's offer file `offer_file`: JSON `{ draft,
+/// preview, digest }`. The offer's signatures are not checked here: the node judges them when the
+/// swap is submitted, and refuses the swap when one is wrong.
 #[wasm_bindgen(js_name = draftSwap)]
 pub fn draft_swap(
     link: u32,
@@ -1079,7 +1081,9 @@ pub fn sign_in_sign(
     Ok(ops::sign_in_sign(link, key, message, origin, now_ms)?)
 }
 
-/// The request that submits a signed transaction: JSON `{ call, request }`.
+/// The request that submits a signed transaction: JSON `{ call, request }`. Each send needs a
+/// request of its own, also when the same transaction is sent again: only then does `submitOutcome`
+/// know that an earlier send has had no verdict yet.
 #[wasm_bindgen(js_name = submitRequest)]
 pub fn submit_request(link: u32, signed: u32) -> Result<String, JsValue> {
     Ok(ops::submit_request(link, signed)?)

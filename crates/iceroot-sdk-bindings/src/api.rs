@@ -185,6 +185,7 @@ mod tests {
         );
         let error = response(200, "[]", &long).unwrap_err();
         assert_eq!(error.code(), "BadResponse");
-        assert!(error.message().contains(&detail), "{}", error.message());
+        assert_eq!(error.details()["reason"], format!("HTTP 200: {detail}"));
+        assert!(!error.message().contains(&detail));
     }
 }

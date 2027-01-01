@@ -23,11 +23,12 @@ use crate::request::{Request, Response};
 /// The most fee estimates one request asks for.
 pub const MAX_ESTIMATES: usize = 20;
 
-/// The chain a client is held to: the chain id and the genesis hash, as far as they are known.
+/// The chain a client is held to: the chain id, genesis hash and address prefix, as far as they are known.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChainPin {
     chain_id: Option<u64>,
     genesis_hash: Option<Hash32>,
+    hrp: Option<&'static str>,
 }
 
 impl ChainPin {
@@ -37,6 +38,7 @@ impl ChainPin {
         ChainPin {
             chain_id: None,
             genesis_hash: None,
+            hrp: None,
         }
     }
 
@@ -48,7 +50,14 @@ impl ChainPin {
         Ok(ChainPin {
             chain_id,
             genesis_hash: genesis_hash.map(Hash32::from_bytes),
+            hrp: None,
         })
+    }
+
+    /// Hold every configuration read to the profile's address prefix.
+    pub fn with_address_prefix(mut self, prefix: &'static str) -> Self {
+        self.hrp = Some(prefix);
+        self
     }
 
     /// The pinned chain id, if known.
@@ -358,7 +367,7 @@ impl Unchecked {
     }
 
     /// `/network/configuration`. Its answer is returned only when its chain id, genesis hash and
-    /// network name are the ones this relay is held to.
+    /// network name and any pinned address prefix match.
     pub fn configuration(&self) -> Call<Configuration> {
         configuration_call(self.pin, &self.network)
     }
@@ -370,6 +379,7 @@ impl Unchecked {
         let pin = ChainPin {
             chain_id: Some(configuration.chain_id),
             genesis_hash: Some(configuration.genesis_hash),
+            ..self.pin
         };
         Ok(Api {
             history: Arc::default(),
@@ -410,6 +420,13 @@ fn check_configuration(
         return Err(Error::WrongChain(ChainMismatch::Network {
             expected: network.to_owned(),
             actual: node_text(&configuration.network),
+        }));
+    }
+    if let Some(expected) = pin.hrp
+        && configuration.hrp != expected
+    {
+        return Err(Error::WrongChain(ChainMismatch::AddressPrefix {
+            expected: expected.to_owned(),
         }));
     }
     let heights: Vec<u64> = configuration.milestones.iter().map(|m| m.height).collect();

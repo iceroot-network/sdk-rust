@@ -85,9 +85,8 @@ fn lower(value: Option<&Value>) -> Option<String> {
 /// - `multisig`: the candidates with the ids of the members, the threshold's worth of them,
 ///   lowest member numbers first.
 pub fn plan<H: Copy>(details: &str, hrp: Hrp, candidates: &[(H, &IdKey)]) -> Result<SignerPlan<H>> {
-    let details: Value = serde_json::from_str(details).map_err(|error| {
-        BindingError::argument(format!("the account details are not JSON: {error}"))
-    })?;
+    let details: Value = serde_json::from_str(details)
+        .map_err(super::bad_answer("the account details are not JSON"))?;
     let address = details
         .get("address")
         .and_then(Value::as_str)
@@ -190,9 +189,11 @@ pub fn plan<H: Copy>(details: &str, hrp: Hrp, candidates: &[(H, &IdKey)]) -> Res
             held
         }
         other => {
-            return Err(BindingError::argument(format!(
-                "the authentication state {other:?} is not one this release knows"
-            )));
+            return Err(BindingError::with_details(
+                "InvalidArgument",
+                "the authentication state is not one this release knows",
+                json!({ "state": iceroot_sdk::api::node_text(other) }),
+            ));
         }
     };
     // The details of the node state it as a decimal string; a number is read as well.
@@ -289,6 +290,15 @@ mod tests {
         assert_eq!(one.details()["problem"], "missing-signers");
         let skip = super::plan(&details, Hrp::Tice, &[(10u32, &keys[2]), (11, &keys[0])]).unwrap();
         assert_eq!(skip.members, vec![(0, 11), (2, 10)]);
+    }
+
+    #[test]
+    fn an_unknown_state_stays_in_the_details() {
+        let details = account(json!({ "state": "future" }));
+        let error = plan::<u32>(&details, Hrp::Tice, &[]).unwrap_err();
+        assert_eq!(error.code(), "InvalidArgument");
+        assert!(!error.message().contains("future"));
+        assert_eq!(error.details()["state"], "future");
     }
 
     #[test]

@@ -187,6 +187,29 @@ fn the_indexer_is_accepted_when_both_answers_are_read_and_agree() {
 }
 
 #[test]
+fn every_indexer_configuration_must_use_the_profile_prefix() {
+    let mut other = value("network-configuration.answer.json");
+    other["hrp"] = json!("ice");
+    for mut session in [new_session(), checked()] {
+        let error = fails(session.accept_configuration(200, "", other.to_string().as_bytes()));
+        assert_eq!(error.code(), "WrongChain");
+        assert_eq!(error.details()["problem"], "address-prefix");
+    }
+}
+
+#[test]
+fn every_indexer_configuration_must_use_the_expected_token() {
+    for (field, wrong) in [("symbol", json!("COIN")), ("decimals", json!(8))] {
+        let mut other = value("network-configuration.answer.json");
+        other["token"][field] = wrong;
+        for mut session in [new_session(), checked()] {
+            let error = fails(session.accept_configuration(200, "", other.to_string().as_bytes()));
+            assert_eq!(error.code(), "WrongToken", "{field}");
+        }
+    }
+}
+
+#[test]
 fn an_indexer_of_another_chain_is_refused_before_any_fact_of_it_is_used() {
     for (fixture_name, problem) in [
         ("indexer-status.other-chain-id.answer.json", "chain-id"),

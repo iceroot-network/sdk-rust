@@ -280,11 +280,9 @@ impl FinalityWait {
     /// A `block.finalized` event of the indexer's stream: `data` is the event's data (JSON). A
     /// block at or above the transaction's makes the machine read the transaction again.
     pub fn finalized_block(&mut self, data: &str) -> Result<String> {
-        let notice: FinalizedNotice = serde_json::from_str(data).map_err(|error| {
-            BindingError::argument(format!(
-                "the data is not that of a block.finalized event: {error}"
-            ))
-        })?;
+        let notice: FinalizedNotice = serde_json::from_str(data).map_err(super::bad_answer(
+            "the data is not that of a block.finalized event",
+        ))?;
         let next = self.machine.finalized_block(&notice.block_identifier);
         Ok(next_json(&next, None).to_string())
     }
@@ -292,9 +290,8 @@ impl FinalityWait {
     /// The answer of `finalityStall` (JSON, as the call decodes it): kept for
     /// [`FinalityWait::progress`] and nothing else. A stall does not end the wait.
     pub fn stall(&mut self, answer: &str) -> Result<()> {
-        let stall: FinalityStall = serde_json::from_str(answer).map_err(|error| {
-            BindingError::argument(format!("the answer is not that of finalityStall: {error}"))
-        })?;
+        let stall: FinalityStall = serde_json::from_str(answer)
+            .map_err(super::bad_answer("the answer is not that of finalityStall"))?;
         self.machine.stall(&Ok(stall));
         Ok(())
     }

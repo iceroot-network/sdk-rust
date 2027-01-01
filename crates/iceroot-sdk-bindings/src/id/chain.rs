@@ -296,10 +296,8 @@ impl FeeScheduleHandle {
     /// the tip's; the schedule that judges the next block comes from
     /// [`FeeScheduleHandle::from_next_block_fees`].
     pub fn from_configuration(configuration: &str) -> Result<FeeScheduleHandle> {
-        let configuration: Configuration =
-            serde_json::from_str(configuration).map_err(|error| {
-                BindingError::argument(format!("the configuration is not an answer: {error}"))
-            })?;
+        let configuration: Configuration = serde_json::from_str(configuration)
+            .map_err(super::bad_answer("the configuration is not an answer"))?;
         Ok(FeeScheduleHandle {
             schedule: relay::fee_schedule(&configuration)?,
         })
@@ -309,9 +307,8 @@ impl FeeScheduleHandle {
     /// decoder of that route returns it): the base rate, the allowance and the surcharge of every
     /// operation the answer names. An operation it leaves out is an error (`FeeUnavailable`).
     pub fn from_next_block_fees(fees: &str) -> Result<FeeScheduleHandle> {
-        let fees: Fees = serde_json::from_str(fees).map_err(|error| {
-            BindingError::argument(format!("the fees are not an answer: {error}"))
-        })?;
+        let fees: Fees =
+            serde_json::from_str(fees).map_err(super::bad_answer("the fees are not an answer"))?;
         Ok(FeeScheduleHandle {
             schedule: relay::fee_schedule_for_next_block(&fees)?,
         })

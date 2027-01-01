@@ -76,7 +76,7 @@ pub enum SnapshotProblem {
     #[error("the penalty records do not match the snapshot")]
     Penalties,
     /// The data is not a snapshot the vote library accepts.
-    #[error("the vote library refuses the snapshot: {0}")]
+    #[error("the vote library refuses the snapshot: {}", .0.as_str())]
     Vote(#[from] SnapshotError),
 }
 

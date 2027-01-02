@@ -19,7 +19,7 @@ use iceroot_sdk::api::{HttpClient, Relay};
 use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk::profile::{IdDevnetOptions, Profile};
 use iceroot_sdk_id::amount::parse_base_units;
-use iceroot_sdk_id::relay::fee_schedule;
+use iceroot_sdk_id::relay::fee_schedule_for_next_block;
 use iceroot_sdk_id::{IdAccount, IdBuilder, IdChain, MlDsaKey};
 use serde_json::json;
 
@@ -72,7 +72,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "slip44": 1,
     });
     let chain = IdChain::load(&profile, &description.to_string())?;
-    let schedule = fee_schedule(&configuration)?;
+    // The fees that judge the next block. The configuration states the tip's, which are others when a
+    // milestone starts at the next block.
+    let call = checked.api().fees(&[])?;
+    let fees = client
+        .exchange_v2(&checked, call.request(), |r| call.decode(r))
+        .await?;
+    let schedule = fee_schedule_for_next_block(&fees)?;
 
     // A new post-quantum account from a fresh phrase (a throwaway: it is never printed).
     let phrase = Mnemonic::generate()?;
@@ -129,9 +135,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let call = checked
         .api()
         .submit(&[Submission::signed(signed.bytes())?])?;
+    // From here on an error does not mean "not sent": the node may have the transfer already.
+    let id = signed.id_hex();
     let answer = client
         .exchange_v2(&checked, call.request(), |r| call.decode(r))
-        .await?;
+        .await
+        .map_err(|error| {
+            format!("no clear answer: the node may have taken transaction {id}, look for it before you run this again: {error}")
+        })?;
     println!("submit accepted: {}", answer.any_accepted());
     if !answer.any_accepted() {
         return Err(format!("not accepted: {answer:?}").into());
@@ -143,9 +154,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let call = checked
             .api()
             .account_balance(&new_address, None, &[Currency::root()])?;
-        let after = client
+        // A read that fails says nothing about the transfer: ask again.
+        let after = match client
             .exchange_v2(&checked, call.request(), |r| call.decode(r))
-            .await?;
+            .await
+        {
+            Ok(after) => after,
+            Err(error) => {
+                println!("the balance could not be read, asking again: {error}");
+                continue;
+            }
+        };
         let held = after.balances.first().map_or(0, |b| b.value.magnitude);
         if held > 0 {
             println!(
@@ -157,7 +176,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
-    Err("the transfer was not seen in a block in time".into())
+    Err(format!("the node accepted transaction {id}, but it was not seen in a block in time: look for it before you run this again").into())
 }
 
 fn hex_to_bytes(text: &str) -> Result<Vec<u8>, String> {

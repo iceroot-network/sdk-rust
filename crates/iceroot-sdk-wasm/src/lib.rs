@@ -736,10 +736,11 @@ pub fn draft_multisig_register(
     fees: u32,
     key: u32,
     nonce: &str,
-    threshold: u8,
+    threshold: JsValue,
     members: &str,
     memo: Option<String>,
 ) -> Result<String, JsValue> {
+    let threshold = u8::try_from(whole_number(&threshold, "threshold", 255)?).unwrap_or(u8::MAX);
     Ok(ops::draft_multisig_register(
         link,
         fees,

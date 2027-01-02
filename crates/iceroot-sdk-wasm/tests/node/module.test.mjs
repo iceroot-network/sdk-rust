@@ -306,6 +306,22 @@ test("a count, an index and the sizes of a signing fact outside 0 to 4294967295 
   }
 });
 
+test("the threshold of a multisig account outside 0 to 255 is refused through the glue, not wrapped to another one", () => {
+  // 258 is 2 in eight bits and 2.5 is cut to 2, so either would draft an account that two keys control.
+  const members = JSON.stringify(["00", "01", "02"]);
+  for (const bad of [258, 256, -254, 2.5, Number.NaN, Infinity, "abc", "258", "2.5", "", null, undefined, {}, true]) {
+    assert.throws(
+      () => glue.draftMultisigRegister(0, 0, 0, "1", bad, members),
+      (e) => e.name === "InvalidArgument" && /threshold must be a whole number/.test(e.message),
+      `${String(bad)} is refused`,
+    );
+  }
+  // A threshold in range, as a number or a decimal string, goes on to the released link.
+  for (const good of [0, 2, 255, "2"]) {
+    assert.throws(() => glue.draftMultisigRegister(0, 0, 0, "1", good, members), (e) => e.name === "KeyReleased", String(good));
+  }
+});
+
 test("a refusal of a check has its own named problem code through the glue", () => {
   const refused = (call) => {
     try {

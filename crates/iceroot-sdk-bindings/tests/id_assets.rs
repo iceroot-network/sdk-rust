@@ -804,6 +804,44 @@ fn a_rotated_account_is_built_for_its_address_and_signed_by_its_new_key() {
 }
 
 #[test]
+fn a_surcharge_the_schedule_does_not_state_is_missing_in_its_json_too() {
+    let alice = key("alice");
+    let spec =
+        json!({ "name": "Gold", "symbol": "GOLD", "decimals": 2, "supply": "1000" }).to_string();
+    let create = |schedule: &FeeScheduleHandle| {
+        Builder::new(&chain(), schedule, &address(&alice), "3", "")
+            .unwrap()
+            .with_milestone(all_on())
+            .unwrap()
+            .asset_create(&spec)
+    };
+    // The schedule of the first milestone states no surcharge of the asset release.
+    let bare = FeeScheduleHandle::first_milestone();
+    let written = json_of(&bare.to_json());
+    assert_eq!(written["addonBytes"]["NAME_REGISTER"], 4_000_000);
+    assert!(written["addonBytes"].get("ASSET_CREATE").is_none());
+    let again = FeeScheduleHandle::from_json(&bare.to_json()).unwrap();
+    assert_eq!(again.to_json(), bare.to_json());
+    for schedule in [&bare, &again] {
+        assert!(create(schedule).is_err());
+    }
+    // One that states them, a 0 included, is written and read back whole.
+    let release = FeeScheduleHandle::first_milestone_with_asset_release().unwrap();
+    let read = FeeScheduleHandle::from_json(&release.to_json()).unwrap();
+    assert_eq!(read.to_json(), release.to_json());
+    let fee = |schedule: &FeeScheduleHandle| {
+        json_of(&create(schedule).unwrap().preview_for("tice", None).unwrap())["fee"].clone()
+    };
+    assert!(fee(&release).is_string());
+    assert_eq!(fee(&read), fee(&release));
+    let mut free = json_of(&release.to_json());
+    free["addonBytes"]["ASSET_CREATE"] = json!(0);
+    let free = FeeScheduleHandle::from_json(&free.to_string()).unwrap();
+    assert_eq!(json_of(&free.to_json())["addonBytes"]["ASSET_CREATE"], 0);
+    create(&free).unwrap();
+}
+
+#[test]
 fn a_multisig_account_is_signed_by_the_members_that_were_planned() {
     use iceroot_sdk_bindings::id::signing::sign_checked;
     let (account, one, two, three) = (

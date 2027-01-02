@@ -189,6 +189,27 @@ impl FeeSchedule {
             .unwrap_or(0)
     }
 
+    /// The surcharge that this schedule states for `kind`, a stated 0 included; `None` when it states
+    /// none, where [`FeeSchedule::addon_bytes`] reads 0.
+    pub fn stated_addon_bytes(&self, kind: OperationKind) -> Option<u64> {
+        addon_key(kind)
+            .and_then(|key| self.addon_bytes.get(key))
+            .copied()
+    }
+
+    /// Whether the floor this schedule gives for `kind` can be the network's. It cannot where the
+    /// asset release puts a surcharge on the operation ([`FeeSchedule::with_asset_release`]) and
+    /// this schedule does not state one: [`FeeSchedule::addon_bytes`] then reads 0. A stated 0 is
+    /// a value like any other.
+    pub(crate) fn states(&self, kind: OperationKind) -> bool {
+        addon_key(kind).is_none_or(|key| {
+            self.addon_bytes.contains_key(key)
+                || !AssetFeeKey::ALL
+                    .iter()
+                    .any(|fee| fee.name() == key && fee.release_surcharge_root() != 0)
+        })
+    }
+
     /// The least fee in base units of the transaction that carries `operation`, `length` bytes
     /// long with `signatures` signatures: [`FeeSchedule::floor`] of its kind, except where the
     /// operation and not only its kind decides. A `BURN` of an asset other than ROOT pays the

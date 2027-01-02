@@ -328,6 +328,50 @@ fn a_maker_signs_an_offer_and_a_taker_verifies_and_swaps() {
     assert!(matches!(own, Error::Problem(BuildProblem::SwapSelfTrade)));
 }
 
+#[test]
+fn a_schedule_without_the_surcharges_of_the_release_drafts_no_asset_operation() {
+    let chain = id_chain(27668, GENESIS);
+    let key = key_of("dev/account/0");
+    let first = FeeSchedule::first_milestone();
+    let full = first.clone().with_asset_release().unwrap();
+    let builder = |fees: &FeeSchedule| {
+        IdBuilder::new(&chain, fees.clone(), key.address(), 2)
+            .unwrap()
+            .with_milestone(&facts_all())
+            .unwrap()
+    };
+    let silver = NewAsset {
+        name: "Silver".into(),
+        symbol: "SLV".into(),
+        decimals: 6,
+        supply: Amount::from_base_units(1_000_000),
+        metadata: None,
+        distribution: vec![],
+    };
+    let refused = builder(&first).asset_create(&silver).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::Fee(iceroot_sdk_id::FeeProblem::Unset("dynamicFees.addonBytes"))
+        ),
+        "{refused:?}"
+    );
+    // The release has no surcharge for a refund, so the first milestone's schedule is enough.
+    let gold = AssetId::from_bytes([7; 32]);
+    let lock = EscrowId::from_bytes([1; 32]);
+    assert_eq!(
+        builder(&first).htlc_refund(gold, lock).unwrap().fee(),
+        builder(&full).htlc_refund(gold, lock).unwrap().fee()
+    );
+    // The same operation with the surcharges stated, and with a fee the caller answers for.
+    let stated = builder(&full).asset_create(&silver).unwrap();
+    assert!(stated.fee() > Amount::from_base_units(75 * 10_u128.pow(18)));
+    builder(&first)
+        .with_fee(Fee::Unchecked(Amount::from_base_units(1)))
+        .asset_create(&silver)
+        .unwrap();
+}
+
 fn facts_all() -> MilestoneFacts {
     MilestoneFacts {
         seedbed: all_on(),

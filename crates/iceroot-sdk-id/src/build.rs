@@ -221,6 +221,9 @@ impl IdBuilder {
     ///
     /// This switches on native assets, their authority and the exit only. The time locks, hash
     /// locks and swaps have their own switches ([`IdBuilder::with_milestone`]).
+    ///
+    /// It does not change the fee schedule. One that does not state the surcharges of the release
+    /// ([`FeeSchedule::with_asset_release`] does) drafts no operation that has one.
     pub fn with_assets(mut self) -> IdBuilder {
         self.rules.seedbed.assets = true;
         self
@@ -445,6 +448,13 @@ impl IdBuilder {
                 operation: kind.name(),
             }
             .into());
+        }
+        // A schedule without the release's surcharges would understate the floor (by 75 ROOT for
+        // a new asset), and every node would refuse the signed transaction.
+        if !matches!(self.fee, Fee::Unchecked(_))
+            && self.fees.as_ref().is_some_and(|fees| !fees.states(kind))
+        {
+            return Err(FeeProblem::Unset("dynamicFees.addonBytes").into());
         }
         let fee = match self.fee {
             Fee::Floor => floor,

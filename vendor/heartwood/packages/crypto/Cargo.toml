@@ -21,7 +21,6 @@ migration-drill = []
 [dependencies]
 heartwood-primitives = { path = "../primitives" }
 iceroot-sdk-json = { path = "../../../../crates/iceroot-sdk-json" }
-iceroot-sdk-json.workspace = true
 indexmap = "2.14"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 thiserror = "2"

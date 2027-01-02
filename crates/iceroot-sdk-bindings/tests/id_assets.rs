@@ -487,6 +487,16 @@ fn a_refused_number_is_told_what_is_wrong_with_it() {
         assert_eq!(error.code(), "InvalidArgument");
         assert_eq!(error.message(), message);
     }
+    // Where a JSON number may be given too, one that is refused is not told that it is no string.
+    for (allowance, reason) in [
+        (json!(-1), "is not a whole number of at most 2^64 - 1"),
+        (json!(1.5), "is not a whole number of at most 2^64 - 1"),
+        (json!("05"), form),
+    ] {
+        let schedule = json!({ "minFee": "1", "witnessAllowance": allowance }).to_string();
+        let error = FeeScheduleHandle::from_json(&schedule).err().unwrap();
+        assert_eq!(error.message(), format!("witnessAllowance {reason}"));
+    }
     with(&["makerNonce"], "0").unwrap();
     with(&["makerNonce"], "18446744073709551615").unwrap();
 }

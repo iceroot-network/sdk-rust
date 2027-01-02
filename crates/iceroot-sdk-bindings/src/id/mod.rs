@@ -112,6 +112,17 @@ pub fn decimal_u64(value: &Value, what: &str) -> Result<u64> {
         .map_err(|_| BindingError::argument(format!("{what} is out of range")))
 }
 
+/// As [`decimal_u64`], where a JSON number is accepted too.
+pub fn number_or_decimal_u64(value: &Value, what: &str) -> Result<u64> {
+    match value.as_u64() {
+        Some(number) => Ok(number),
+        None if value.is_string() => decimal_u64(value, what),
+        None => Err(BindingError::argument(format!(
+            "{what} is not a whole number of at most 2^64 - 1"
+        ))),
+    }
+}
+
 /// The amount member `key` of `object`, in the base-unit text of the wire.
 pub fn amount_member(object: &Map<String, Value>, key: &str) -> Result<Amount> {
     decimal(json::member(object, key)?, key).map(Amount::from_base_units)

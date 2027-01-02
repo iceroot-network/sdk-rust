@@ -1323,7 +1323,7 @@ impl Milestones {
 
     /// [`Milestones::load`], with the asset release's rules when `release` names the chain id.
     fn load_checked(text: &str, hrp: Hrp, release: Option<u64>) -> Result<Milestones, ConfigError> {
-        let doc: Value = serde_json::from_str(text)
+        let doc: Value = iceroot_sdk_json::from_str(text)
             .map_err(|failure| error(ConfigCode::BadJson, failure.to_string()))?;
         let list = doc
             .as_object()

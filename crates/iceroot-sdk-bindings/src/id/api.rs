@@ -75,7 +75,7 @@ use serde_json::{Map, Value, json};
 
 use super::build::kind_from_text;
 use super::chain::{FeeScheduleHandle, IdChainHandle, floor_detail};
-use super::{decimal_u64, hex_decode, only};
+use super::{hex_decode, number_or_decimal_u64, only};
 use crate::api::{request_json, response};
 use crate::error::{BindingError, Result};
 use crate::json;
@@ -655,10 +655,7 @@ pub(super) fn flag(args: &Map<String, Value>, key: &str) -> Result<bool> {
 
 /// A height: a number or a decimal string.
 pub(super) fn height(value: &Value) -> Result<u64> {
-    match value.as_u64() {
-        Some(height) => Ok(height),
-        None => decimal_u64(value, "a height"),
-    }
+    number_or_decimal_u64(value, "a height")
 }
 
 pub(super) fn hash(text: &str) -> Result<Hash32> {

@@ -12,7 +12,8 @@ use iceroot_sdk_id::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    decimal, decimal_u64, hex_decode, hex_encode, only, parse_address, parse_hrp, parse_public_key,
+    decimal, decimal_u64, hex_decode, hex_encode, number_or_decimal_u64, only, parse_address,
+    parse_hrp, parse_public_key,
 };
 use crate::error::{BindingError, Result};
 use crate::json;
@@ -270,10 +271,7 @@ impl FeeScheduleHandle {
         )?;
         let min_fee = decimal(json::member(&object, "minFee")?, "minFee")?;
         let allowance = json::member(&object, "witnessAllowance")?;
-        let allowance = match allowance.as_u64() {
-            Some(allowance) => allowance,
-            None => decimal_u64(allowance, "witnessAllowance")?,
-        };
+        let allowance = number_or_decimal_u64(allowance, "witnessAllowance")?;
         let mut schedule =
             FeeSchedule::new(min_fee, allowance).map_err(iceroot_sdk_id::Error::from)?;
         if let Some(addon) = json::optional(&object, "addonBytes") {

@@ -765,15 +765,32 @@ impl Signed {
     }
 
     /// Reads `bytes` under the rules of the milestone `facts` states (the switches of the asset
-    /// release and the time-lock bounds), which a wallet needs to read a transaction of the asset
-    /// group from history. [`Signed::decode`] reads under the fresh genesis's rules and refuses
-    /// every operation of the asset group as `reserved_type`.
+    /// release, the time-lock bounds, and the limits on a vote and on the length of a
+    /// transaction), which a wallet needs to read a transaction from history. A double-sign
+    /// record (`EVIDENCE`) is read too; it has no signature, so [`Signed::verify`] refuses it.
+    /// [`Signed::decode`] reads under the fresh genesis's rules and refuses every operation of
+    /// the asset group, and `EVIDENCE`, as `reserved_type`.
     pub fn decode_under(bytes: &[u8], facts: &MilestoneFacts) -> Result<Signed> {
-        let rules = TxRules {
+        let mut rules = TxRules {
             seedbed: facts.seedbed,
             time_locks: facts.time_locks,
+            // The relay's configuration does not state `finality.rulesFrom`. A reader takes the
+            // type everywhere: only a network that enforces finality has such a transaction.
+            evidence_active: true,
             ..TxRules::default()
         };
+        // The facts are the tip's and history is older: a limit is the wider of the stated one
+        // and the fresh genesis's, so that a changed limit refuses no transaction of before.
+        if let Some(stated) = facts.votes {
+            let votes = &mut rules.votes;
+            votes.min_entries = votes.min_entries.min(stated.min_entries);
+            votes.max_entries = votes.max_entries.max(stated.max_entries);
+            votes.max_basis_points = votes.max_basis_points.max(stated.max_basis_points);
+            votes.max_content_bytes = votes.max_content_bytes.max(stated.max_content_bytes);
+        }
+        if let Some(stated) = facts.max_transaction_bytes {
+            rules.max_transaction_bytes = rules.max_transaction_bytes.max(stated);
+        }
         Ok(Signed {
             inner: IdTransaction::decode(bytes, &rules)?,
         })

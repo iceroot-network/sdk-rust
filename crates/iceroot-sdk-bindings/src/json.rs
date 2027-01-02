@@ -115,6 +115,9 @@ mod tests {
         assert!(amount(&object, "missing").is_err());
         assert!(parse_object("[]", "o").is_err());
         assert!(parse_object("{", "o").is_err());
+        assert!(parse_object(r#"{"a":1,"a":2}"#, "o").is_err());
+        assert!(parse_object(r#"{"nested":{"a":1,"a":2}}"#, "o").is_err());
+        assert!(parse_object(r#"{"items":[{"a":1,"a":2}]}"#, "o").is_err());
         assert!(decimal(&json!("-1"), "x").is_err());
         assert!(decimal(&json!(""), "x").is_err());
         assert!(decimal(&json!("9".repeat(40)), "x").is_err());

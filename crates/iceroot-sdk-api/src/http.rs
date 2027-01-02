@@ -42,10 +42,13 @@ pub use self::v2::{CheckedRelay, V2SendError};
 pub struct HttpOptions {
     /// Time allowed for one request, connection included; must be greater than zero. Default 15 s.
     pub timeout: Duration,
-    /// The allowance to keep to (`requests` at least 1, `window` at least 1 ms). Default: 100
-    /// requests a minute.
+    /// The allowance to keep to with each relay (`requests` at least 1, `window` at least 1 ms).
+    /// A node counts the requests it gets, so the relays of one client do not share it.
+    /// Default: 100 requests a minute.
     pub rate_limit: RateLimit,
-    /// Retries after HTTP 429.
+    /// The wait after HTTP 429. A call is sent again at most once, to the same relay, after the wait
+    /// the node named, else after `initial`: here `max_retries` only says whether it is (not 0) or
+    /// not (0), and `max` has no effect.
     pub backoff: Backoff,
     /// The `User-Agent` header.
     pub user_agent: String,
@@ -101,7 +104,8 @@ impl Default for HttpOptions {
 pub struct HttpClient {
     http: reqwest::Client,
     relays: Vec<Relay>,
-    budget: Mutex<RequestBudget>,
+    /// One allowance for each relay, in the order of `relays`.
+    budgets: Mutex<Vec<RequestBudget>>,
     backoff: Backoff,
     started: Instant,
 }
@@ -180,14 +184,14 @@ impl HttpClient {
         })?;
         Ok(HttpClient {
             http,
+            budgets: Mutex::new(vec![RequestBudget::new(options.rate_limit); relays.len()]),
             relays,
-            budget: Mutex::new(RequestBudget::new(options.rate_limit)),
             backoff: options.backoff,
             started: Instant::now(),
         })
     }
 
-    /// The relays, in the order they are tried.
+    /// The relays of this client. A call goes to the relay it names, and to no other.
     pub fn relays(&self) -> &[Relay] {
         &self.relays
     }
@@ -196,28 +200,37 @@ impl HttpClient {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    async fn spend(&self) {
+    /// The place of `relay` in the list, and so of its own allowance: a node counts the requests
+    /// it gets, so one relay's limit holds back no call to another.
+    fn place(&self, relay: &Relay) -> usize {
+        self.relays.iter().position(|r| r == relay).unwrap_or(0)
+    }
+
+    async fn spend(&self, relay: &Relay) {
+        let place = self.place(relay);
         loop {
             let wait = {
-                let mut budget = match self.budget.lock() {
+                let mut budgets = match self.budgets.lock() {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                match budget.acquire(self.now_ms()) {
-                    Ok(()) => return,
-                    Err(wait) => wait,
+                match budgets.get_mut(place).map(|b| b.acquire(self.now_ms())) {
+                    Some(Err(wait)) => wait,
+                    _ => return,
                 }
             };
             tokio::time::sleep(wait).await;
         }
     }
 
-    fn block(&self, wait: Duration) {
-        let mut budget = match self.budget.lock() {
+    fn block(&self, relay: &Relay, wait: Duration) {
+        let mut budgets = match self.budgets.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        budget.block_for(self.now_ms(), wait);
+        if let Some(budget) = budgets.get_mut(self.place(relay)) {
+            budget.block_for(self.now_ms(), wait);
+        }
     }
 
     async fn fetch(&self, relay: &Relay, call_request: &Request) -> Result<Response, ApiError> {

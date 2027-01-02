@@ -10,7 +10,7 @@ use crate::error::{BindingError, Result};
 
 /// The JSON object in `text`.
 pub fn parse_object(text: &str, what: &str) -> Result<Map<String, Value>> {
-    match serde_json::from_str::<Value>(text) {
+    match iceroot_sdk_json::from_str(text) {
         Ok(Value::Object(object)) => Ok(object),
         Ok(_) => Err(BindingError::argument(format!("{what} is not an object"))),
         Err(error) => Err(BindingError::argument(format!(

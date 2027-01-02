@@ -88,14 +88,21 @@ pub(crate) fn problem_details(problem: &str, extra: Value) -> Value {
 /// sign, no leading zero, at most 2^128 - 1. A JavaScript number is not accepted, since it could
 /// not hold every value.
 pub fn decimal(value: &Value, what: &str) -> Result<u128> {
-    value
+    let text = value
         .as_str()
-        .and_then(|text| iceroot_sdk_id::amount::parse_base_units(text).ok())
+        .ok_or_else(|| BindingError::argument(format!("{what} is not a string")))?;
+    iceroot_sdk_id::amount::parse_base_units(text)
         .map(iceroot_sdk::Amount::base_units)
-        .ok_or_else(|| {
-            BindingError::argument(format!(
-                "{what} is not a decimal integer without a sign or a leading zero"
-            ))
+        .map_err(|_| {
+            // Text of the right form is refused only for its size.
+            let formed = !text.is_empty()
+                && !text.starts_with('0')
+                && text.bytes().all(|byte| byte.is_ascii_digit());
+            BindingError::argument(if formed {
+                format!("{what} is out of range")
+            } else {
+                format!("{what} is not a decimal integer without a sign or a leading zero")
+            })
         })
 }
 

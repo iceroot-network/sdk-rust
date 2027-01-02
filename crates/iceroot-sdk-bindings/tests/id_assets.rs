@@ -435,6 +435,62 @@ fn a_swap_is_an_offer_signed_by_the_maker_and_taken() {
     assembled.verify(Some(&maker), None).unwrap();
 }
 
+/// A number that is refused is refused for what is wrong with it, and every number of an offer's
+/// terms is read by the one rule: decimal text with no sign and no leading zero.
+#[test]
+fn a_refused_number_is_told_what_is_wrong_with_it() {
+    let alice = key("numbers");
+    // 2^128 is a decimal integer without a sign or a leading zero: it is only too large.
+    let too_large = "340282366920938463463374607431768211456";
+    let form = "is not a decimal integer without a sign or a leading zero";
+    for (amount, reason) in [
+        (json!(too_large), "is out of range"),
+        (json!("9".repeat(60)), "is out of range"),
+        (json!(5), "is not a string"),
+        (json!("05"), form),
+        (json!("-5"), form),
+        (json!("5.0"), form),
+        (json!(""), form),
+    ] {
+        let outputs = json!([{ "address": address(&alice), "amount": amount }]).to_string();
+        let error = builder(&alice, "1").transfer(&outputs).unwrap_err();
+        assert_eq!(error.code(), "InvalidArgument");
+        assert_eq!(error.message(), format!("amount {reason}"), "{amount}");
+    }
+    let with = |path: &[&str], value: &str| {
+        let mut terms = json_of(&the_offer(&alice));
+        let place = path.iter().fold(&mut terms, |at, name| &mut at[*name]);
+        *place = json!(value);
+        Offer::new(&chain(), &terms.to_string())
+    };
+    for (path, value, message) in [
+        (
+            &["give", "amount"][..],
+            too_large,
+            "the amount of give is out of range".to_owned(),
+        ),
+        (
+            &["want", "amount"][..],
+            "07",
+            format!("the amount of want {form}"),
+        ),
+        (&["makerNonce"][..], "05", format!("makerNonce {form}")),
+        (
+            &["makerNonce"][..],
+            "18446744073709551616",
+            "makerNonce is out of range".to_owned(),
+        ),
+    ] {
+        let error = with(path, value)
+            .err()
+            .unwrap_or_else(|| panic!("{path:?} took {value}"));
+        assert_eq!(error.code(), "InvalidArgument");
+        assert_eq!(error.message(), message);
+    }
+    with(&["makerNonce"], "0").unwrap();
+    with(&["makerNonce"], "18446744073709551615").unwrap();
+}
+
 #[test]
 fn what_the_milestone_has_not_switched_on_is_not_built() {
     let alice = key("switches");

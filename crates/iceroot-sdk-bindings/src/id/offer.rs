@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::build::{witness_json, witness_of};
 use super::chain::IdChainHandle;
 use super::keys::IdKey;
-use super::{decimal, hex_encode, only, parse_address};
+use super::{decimal, decimal_u64, hex_encode, only, parse_address};
 use crate::error::{BindingError, Result};
 use crate::json;
 
@@ -62,12 +62,15 @@ impl Offer {
             only(side, &["asset", "amount"], key)?;
             Ok((
                 asset_of(json::string(side, "asset")?)?,
-                units(json::string(side, "amount")?, key)?,
+                units(
+                    json::string(side, "amount")?,
+                    &format!("the amount of {key}"),
+                )?,
             ))
         };
         let (give_asset, give_amount) = side("give")?;
         let (want_asset, want_amount) = side("want")?;
-        let nonce = json::decimal_u64(&object, "makerNonce")?;
+        let nonce = decimal_u64(json::member(&object, "makerNonce")?, "makerNonce")?;
         let expiry = u32::try_from(json::unsigned(
             &object,
             "expiryHeight",

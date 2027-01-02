@@ -1273,8 +1273,8 @@ pub fn check_htlc_expiry(
     })
 }
 
-/// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
-/// string; `BuildRefused` with the problem `offer-expired` when not).
+/// Whether a swap's offer has not expired when the next block is at `next_height` (a decimal
+/// string; `BuildRefused` with the problem `offer-expired` when it has).
 pub fn check_offer_expiry(next_height: &str, expiry_height: u32) -> Result<()> {
     Builder::check_offer_expiry(next_height, expiry_height)
 }

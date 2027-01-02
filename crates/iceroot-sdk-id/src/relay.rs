@@ -234,9 +234,11 @@ pub fn check_htlc_expiry(
     Ok(())
 }
 
-/// Whether a swap's offer is still open when the next block is at `next_height`: the node takes
+/// Whether a swap's offer has not expired when the next block is at `next_height`: the node takes
 /// a swap only while the block height is below the offer's `expiry_height` (`offer_expired`,
-/// `docs/spec/assets.md` section 11).
+/// `docs/spec/assets.md` section 11). It does not see whether the offer was taken or cancelled:
+/// that is so once the maker's confirmed nonce is no longer the nonce in the offer
+/// (`offer_nonce_mismatch`).
 pub fn check_offer_expiry(next_height: u64, expiry_height: u32) -> Result<(), BuildProblem> {
     if next_height >= u64::from(expiry_height) {
         return Err(BuildProblem::OfferExpired {

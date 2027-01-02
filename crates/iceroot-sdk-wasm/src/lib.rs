@@ -1009,8 +1009,8 @@ pub fn check_htlc_expiry(
     )?)
 }
 
-/// Whether a swap's offer is still open when the next block is at `next_height` (a decimal
-/// string); an error (`BuildRefused`) when it has expired.
+/// Whether a swap's offer has not expired when the next block is at `next_height` (a decimal
+/// string); an error (`BuildRefused`) when it has. An offer that was taken or cancelled passes.
 #[wasm_bindgen(js_name = checkOfferExpiry)]
 pub fn check_offer_expiry(next_height: &str, expiry_height: JsValue) -> Result<(), JsValue> {
     let expiry_height = whole_number(&expiry_height, "expiryHeight", u32::MAX)?;

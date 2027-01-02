@@ -115,6 +115,9 @@ impl From<Error> for BindingError {
                 if let Some(served_by) = &node.served_by {
                     details.insert("servedBy".into(), json!(served_by));
                 }
+                if let Some(dropped) = &node.dropped {
+                    details.insert("dropped".into(), json!(dropped));
+                }
                 with("Node", Value::Object(details))
             }
             Error::WrongChain(mismatch) => with("WrongChain", mismatch_details(mismatch)),

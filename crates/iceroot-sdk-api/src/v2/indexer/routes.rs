@@ -35,6 +35,7 @@ pub(in crate::v2) struct Asked {
     pub(in crate::v2) min_round: Option<u64>,
     pub(in crate::v2) max_round: Option<u64>,
     pub(in crate::v2) sender: Option<String>,
+    pub(in crate::v2) recipient: Option<String>,
     pub(in crate::v2) memo: Option<String>,
     pub(in crate::v2) success_false: bool,
     pub(in crate::v2) account: Option<String>,
@@ -290,7 +291,7 @@ impl Indexer {
         put(&mut body, "type", search.operation_type.as_ref());
         put(&mut body, "success", search.success);
         put(&mut body, "sender", sender.as_ref());
-        put(&mut body, "recipient", recipient);
+        put(&mut body, "recipient", recipient.as_ref());
         put(&mut body, "memo", search.memo.as_ref());
         self.api.history_field(&mut body, history_version);
         let mut context = self.context(Asked {
@@ -298,6 +299,7 @@ impl Indexer {
             min_block: search.min_block,
             max_block: search.max_block,
             sender,
+            recipient,
             memo: search.memo.clone(),
             success_false: search.success == Some(false),
             account,

@@ -327,7 +327,7 @@ impl IdSignedOffer {
     ) -> Result<IdSignedOffer, Error> {
         let code = |code: &'static str| Error::Problem(BuildProblem::OfferFile(code));
         let malformed = || code("offer_file_malformed");
-        let value: Value = serde_json::from_str(text).map_err(|_| malformed())?;
+        let value: Value = iceroot_sdk_json::from_str(text).map_err(|_| malformed())?;
         let object = value.as_object().ok_or_else(malformed)?;
         // The fields are read one by one in the order of the specification, each one's shape and
         // then its value, so that the first fault in that order is the one reported.

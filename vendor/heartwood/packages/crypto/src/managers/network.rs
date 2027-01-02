@@ -66,7 +66,7 @@ impl Network {
     /// key, then the values in the order of the table (`name`, `chainId`, `hrp`, `genesisHash`,
     /// `epoch`, `token`, `slip44`, `ports`).
     pub fn load(text: &str) -> Result<Network, ConfigError> {
-        let value: Value = serde_json::from_str(text)
+        let value: Value = iceroot_sdk_json::from_str(text)
             .map_err(|error| ConfigError::new(ConfigCode::BadJson, error.to_string()))?;
         let Value::Object(file) = value else {
             return Err(ConfigError::new(ConfigCode::BadJson, "an object"));

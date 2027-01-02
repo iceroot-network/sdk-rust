@@ -16,6 +16,7 @@ heartwood-crypto.workspace = true
 heartwood-primitives.workspace = true
 iceroot-sdk-api.workspace = true
 iceroot-sdk-core.workspace = true
+iceroot-sdk-json.workspace = true
 iceroot-vote.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
